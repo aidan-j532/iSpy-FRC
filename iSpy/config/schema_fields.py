@@ -8,11 +8,15 @@ around).
 Rule (unless a schema explicitly overrides it with ``required``):
 
 * ``nullable: true`` is optional.
-* ``model``, ``source`` and ``browse`` are core artifact fields and are
-  required, even when their default is an empty string.
-* Any other field without a ``default`` is required.
-* A field with a default is optional because it already has a usable value.
-* A field hidden behind an inactive ``gated_by`` is not counted.
+* ``model``, ``source`` and ``browse`` fields are always required because they
+  point at a real artifact.
+* A field with no default is required.  A field whose default is blank is
+  optional; a meaningful default is required, but the default never satisfies
+  completion until the user confirms it (or uses "Use Defaults") and it is
+  written explicitly.  Defaults are shown as ghosts, not saved values.
+* A field hidden behind an inactive ``gated_by`` controller is not counted.
+* Runtime settings loading still merges defaults; only editor completion and
+  validation require an explicit saved value.
 """
 
 from __future__ import annotations
@@ -64,7 +68,12 @@ def setting_is_required(schema: dict, key: str, settings: dict | None = None) ->
         return False
     if defn.get("type") in CORE_ARTIFACT_TYPES:
         return True
-    return "default" not in defn
+    if "default" not in defn:
+        return True
+    # A default makes a blank optional; a meaningful default is still a value
+    # the user must explicitly confirm.  That is what makes ghost values in
+    # the inspector and "Use Defaults" meaningful.
+    return not value_is_blank(defn.get("default"), defn)
 
 
 def required_setting_keys(schema: dict, settings: dict | None = None) -> list[str]:
@@ -104,10 +113,10 @@ def value_is_blank(value: Any, defn: dict | None = None) -> bool:
 def setting_is_complete(
     schema: dict, key: str, settings: dict | None = None
 ) -> bool:
-    """Whether a required field has a usable value (defaults included)."""
-    defn = _defn(schema, key)
-    value = _effective_value(schema, settings or {}, key)
-    return not value_is_blank(value, defn)
+    """Whether a required field is explicitly present with a usable value."""
+    if not isinstance(settings, dict) or key not in settings:
+        return False
+    return not value_is_blank(settings[key], _defn(schema, key))
 
 
 def completion_for_schema(schema: dict, settings: dict | None = None) -> dict:

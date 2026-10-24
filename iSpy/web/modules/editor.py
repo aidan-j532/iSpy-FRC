@@ -1,9 +1,14 @@
-"""Node editor backend.
+"""Lane-based node editor backend.
 
 The editor is deliberately additive: it reads and writes the existing
-``camera_configs`` / ``plugins`` structures, and only keeps canvas metadata in
-the namespaced ``editor_graph`` block.  Runtime objects are never touched, so
-every save reports that a restart is required.
+``camera_configs`` / ``plugins`` structures, and only keeps lane/viewport
+metadata in the namespaced ``editor_graph`` block.  Runtime objects are never
+touched, so every save reports that a restart is required.
+
+The graph is not free-form.  A camera owns one horizontal lane and the columns
+are always Camera -> Frame Processor -> Pipeline -> Tracker -> Utility.  The
+backend is authoritative for that model; the browser only renders the returned
+columns, lanes and edges.
 """
 
 from __future__ import annotations
@@ -13,6 +18,8 @@ import logging
 import math
 import re
 import threading
+import time
+from functools import wraps
 from pathlib import Path
 
 from flask import jsonify, render_template, request
@@ -22,60 +29,66 @@ from iSpy.config.iSpyConfig import (
     default_vision_model,
     get_pipeline_name,
     get_pipeline_settings,
-    iSpyCameraConfig,
     is_model_backed_pipeline,
     normalize_camera_entry,
 )
 from iSpy.config.schema_fields import completion_for_schema
+from iSpy.core.request_auth import remote_denied_message, restart_allowed
 from iSpy.plugins._loader import load_plugins
 from iSpy.plugins.bases import FrameProcessorBase, TrackerBase, UtilityBase
+from iSpy.supervisor.config import allow_remote_restart
+from iSpy.vision.Cameras import CAMERA_TYPE_LABELS, get_camera_classes
+from iSpy.vision.Cameras.OpenCVCamera import OpenCVCamera
+from iSpy.vision.pipelines import get_pipeline_classes
 from iSpy.web.Backend.PluginStatus import (
     _PLUGIN_ROOT,
     _build_vision_pipeline_payloads,
     _coerce_setting_value,
-    require_local_or_token,
 )
 from iSpy.web.Backend.WebModule import WebModule
-from iSpy.vision.Cameras import CAMERA_TYPE_LABELS, get_camera_classes
-from iSpy.vision.pipelines import get_pipeline_classes
 
 logger = logging.getLogger(__name__)
 
-# Fixed category rows.  The frontend draws the same values; the backend keeps
-# them authoritative so a hand-written layout cannot put a camera in the
-# tracker row.
-ROW_Y = {
-    "camera": 40,
-    "frame_processor": 220,
-    "pipeline": 400,
-    "tracker": 580,
-    "utility": 760,
-}
-ROW_LABELS = {
+COLUMNS = ("camera", "frame_processor", "pipeline", "tracker", "utility")
+COLUMN_INDEX = {name: index for index, name in enumerate(COLUMNS)}
+COLUMN_LABELS = {
     "camera": "Camera",
-    "frame_processor": "Frame Processors",
+    "frame_processor": "Frame Processor",
     "pipeline": "Pipeline",
-    "tracker": "Trackers",
-    "utility": "Utilities",
+    "tracker": "Tracker",
+    "utility": "Utility",
 }
+NODE_W = 224
+NODE_H = 104
+COLUMN_X = {
+    "camera": 32,
+    "frame_processor": 316,
+    "pipeline": 600,
+    "tracker": 884,
+    "utility": 1168,
+}
+LANE_TOP = 104
+MIN_LANE_HEIGHT = 144
+LANE_SLOT_GAP = 8
+UTILITY_GAP = 132
+UTILITY_TOP = 104
 
-_EDGE_TARGETS = {
-    "camera": {"frame_processor", "pipeline"},
-    "frame_processor": {"frame_processor", "pipeline"},
-    "pipeline": {"tracker", "utility"},
-    "tracker": {"tracker", "utility"},
-    "utility": set(),
-}
 _PLUGIN_TYPES = {
     "frame_processor": ("frame_processors", FrameProcessorBase),
     "tracker": ("trackers", TrackerBase),
     "utility": ("utilities", UtilityBase),
 }
-_NODE_TYPES = {"camera", "frame_processor", "pipeline", "tracker", "utility"}
+_NODE_TYPES = set(COLUMNS)
 _CAMERA_NAME_RE = re.compile(r"^[^\x00-\x1f]{1,80}$")
-_MODEL_PATH_KEYS = ("file_path", "source_pt", "path")
 _LOCK = threading.RLock()
 _RESTART_REQUIRED = False
+_DEVICE_LOCK = threading.Lock()
+_DEVICE_CACHE: list[dict] = []
+_DEVICE_CACHE_TS = 0.0
+_DEVICE_CACHE_SECONDS = 5.0
+
+_CORE_ARTIFACT_TYPES = frozenset({"model", "source", "browse"})
+_MODEL_PATH_KEYS = ("file_path", "source_pt", "path")
 
 
 def _finite(value, default=0.0) -> float:
@@ -94,15 +107,24 @@ def _deep(value):
     return copy.deepcopy(value)
 
 
+def _label_for(cls, name: str) -> str:
+    return str(
+        getattr(cls, "display_name", None)
+        or getattr(cls, "label", None)
+        or name
+    )
+
+
+def _doc_for(cls) -> str:
+    return (getattr(cls, "__doc__", None) or "").strip()[:400]
+
+
 def _defaults_from_schema(schema: dict, *, pipeline_name: str | None = None) -> dict:
     defaults = {}
     for key, defn in (schema or {}).items():
         if not isinstance(defn, dict) or "default" not in defn:
             continue
         value = _deep(defn["default"])
-        # The model picker has no useful empty default.  Give new nodes the
-        # same default model the rest of iSpy uses so the first pipeline node
-        # is immediately usable.
         if (
             pipeline_name
             and key == "vision_model"
@@ -114,25 +136,13 @@ def _defaults_from_schema(schema: dict, *, pipeline_name: str | None = None) -> 
     return defaults
 
 
-def _merge_defaults(schema: dict, settings: dict | None, *, pipeline_name=None) -> dict:
-    out = _deep(settings) if isinstance(settings, dict) else {}
-    for key, value in _defaults_from_schema(
-        schema, pipeline_name=pipeline_name
-    ).items():
-        out.setdefault(key, _deep(value))
-    return out
-
-
-def _label_for(cls, name: str) -> str:
-    return str(
-        getattr(cls, "display_name", None)
-        or getattr(cls, "label", None)
-        or name
-    )
-
-
-def _doc_for(cls) -> str:
-    return (getattr(cls, "__doc__", None) or "").strip()[:400]
+def _explicit_settings(schema: dict, source: dict | None) -> dict:
+    source = source if isinstance(source, dict) else {}
+    return {
+        key: _deep(source[key])
+        for key in (schema or {})
+        if key in source
+    }
 
 
 def _plugin_catalog() -> dict[str, dict[str, dict]]:
@@ -213,6 +223,7 @@ def _camera_catalog() -> dict[str, dict]:
         entries[cam_type] = {
             "name": cam_type,
             "type": "camera",
+            "camera_type": cam_type,
             "label": CAMERA_TYPE_LABELS.get(cam_type, cam_type),
             "schema": schema,
             "defaults": _defaults_from_schema(schema),
@@ -220,13 +231,103 @@ def _camera_catalog() -> dict[str, dict]:
     return entries
 
 
-def _palette(config) -> dict:
+def _claimed_sources(config) -> set[str]:
+    claimed = set()
+    raw = config.get("camera_configs", {}) if config is not None else {}
+    if not isinstance(raw, dict):
+        return claimed
+    for entry in raw.values():
+        if not isinstance(entry, dict):
+            continue
+        source = entry.get("source")
+        if source is not None:
+            claimed.add(str(source))
+        if source is None and entry.get("path") is not None:
+            claimed.add(str(entry.get("path")))
+    return claimed
+
+
+def _detected_devices(config, *, refresh: bool = False) -> list[dict]:
+    """Probe physical cameras through the same discovery used by Cameras."""
+    global _DEVICE_CACHE, _DEVICE_CACHE_TS
+    now = time.monotonic()
+    with _DEVICE_LOCK:
+        if refresh or not _DEVICE_CACHE or (now - _DEVICE_CACHE_TS) >= _DEVICE_CACHE_SECONDS:
+            try:
+                _DEVICE_CACHE = [
+                    dict(item)
+                    for item in OpenCVCamera.discover(
+                        claimed_sources=_claimed_sources(config)
+                    )
+                    if isinstance(item, dict)
+                ]
+            except Exception:
+                logger.exception("Failed to discover cameras for editor")
+                _DEVICE_CACHE = []
+            _DEVICE_CACHE_TS = now
+        claimed = _claimed_sources(config)
+        return [
+            dict(item)
+            for item in _DEVICE_CACHE
+            if str(item.get("path")) not in claimed
+        ]
+
+
+def _source_value(raw):
+    if isinstance(raw, int):
+        return raw
+    text = str(raw if raw is not None else "").strip()
+    if re.fullmatch(r"-?\d+", text):
+        return int(text)
+    return text
+
+
+def _device_name(device: dict) -> str:
+    return str(device.get("name") or device.get("path") or "Camera").strip()
+
+
+def _unique_name(base: str, used: set[str]) -> str:
+    name = base or "Camera"
+    if name not in used:
+        return name
+    index = 2
+    while f"{name} {index}" in used:
+        index += 1
+    return f"{name} {index}"
+
+
+def _replay_sessions(config) -> list[dict]:
+    raw = config.get("rollback", {}) if config is not None else {}
+    root = Path(str((raw or {}).get("data_dir") or "VideoRecordings"))
+    try:
+        if not root.is_absolute():
+            root = Path.cwd() / root
+        if not root.is_dir():
+            return []
+        sessions = []
+        for child in sorted(root.iterdir(), key=lambda item: item.name):
+            if not child.is_dir():
+                continue
+            cams = []
+            for sidecar in child.glob("*.json"):
+                pass
+            for segment in child.iterdir():
+                if not segment.is_dir():
+                    continue
+                for cam in segment.iterdir():
+                    if cam.is_dir() and cam.name not in cams:
+                        cams.append(cam.name)
+            sessions.append({"name": child.name, "path": str(child), "cameras": cams})
+        return sessions
+    except OSError:
+        return []
+
+
+def _palette(config, *, refresh: bool = False) -> dict:
     pipelines = _pipeline_catalog(config)
     cameras = _camera_catalog()
     catalog = _plugin_catalog()
-    raw_plugins = (
-        config.get("plugins", {}) if hasattr(config, "get") else {}
-    )
+    raw_plugins = config.get("plugins", {}) if hasattr(config, "get") else {}
     raw_plugins = raw_plugins if isinstance(raw_plugins, dict) else {}
     for ptype, bucket in (
         ("frame_processor", "frame_processors"),
@@ -234,23 +335,98 @@ def _palette(config) -> dict:
         ("utility", "utilities"),
     ):
         current_bucket = raw_plugins.get(bucket)
-        current_bucket = (
-            current_bucket if isinstance(current_bucket, dict) else {}
-        )
+        current_bucket = current_bucket if isinstance(current_bucket, dict) else {}
         for name, item in catalog.get(ptype, {}).items():
             current = current_bucket.get(name)
+            item["settings"] = _deep(current) if isinstance(current, dict) else {}
+            merged = _deep(item.get("defaults", {}))
             if isinstance(current, dict):
-                merged = _deep(item.get("defaults", {}))
                 merged.update(_deep(current))
-                item["defaults"] = merged
+            item["defaults"] = merged
+
+    admin = bool(config.get("admin")) if config is not None else False
+    cams = config.get("camera_configs", {}) if config is not None else {}
+    cams = cams if isinstance(cams, dict) else {}
+    used_names = set(cams)
+    device_items = []
+    for device in _detected_devices(config, refresh=refresh):
+        source = _source_value(device.get("path"))
+        device_id = device.get("device_id")
+        base = _device_name(device)
+        name = _unique_name(base, used_names)
+        schema = cameras.get("opencv", {}).get("schema", {})
+        device_items.append(
+            {
+                "name": name,
+                "type": "camera",
+                "kind": "device",
+                "camera_type": "opencv",
+                "label": base,
+                "device_name": base,
+                "device_id": device_id,
+                "source": source,
+                "resolved": device.get("resolution") or device.get("resolution_text"),
+                "schema": schema,
+                "settings": {
+                    "source": source,
+                    "device_id": device_id,
+                    "name": name,
+                },
+                "defaults": cameras.get("opencv", {}).get("defaults", {}),
+                "detected": True,
+            }
+        )
+
+    tello_configured = any(
+        isinstance(entry, dict) and entry.get("camera_type") == "tello"
+        for entry in cams.values()
+    )
+    if admin and not tello_configured:
+        item = _deep(cameras.get("tello", {}))
+        item.update(
+            {
+                "name": "tello",
+                "kind": "tello",
+                "type": "camera",
+                "camera_type": "tello",
+                "label": "Tello EDU",
+                "settings": {},
+                "detected": False,
+            }
+        )
+        device_items.append(item)
+
+    replay_configured = any(
+        isinstance(entry, dict) and entry.get("camera_type") == "replay"
+        for entry in cams.values()
+    )
+    if not replay_configured:
+        item = _deep(cameras.get("replay", {}))
+        item.update(
+            {
+                "name": "replay",
+                "kind": "replay",
+                "type": "camera",
+                "camera_type": "replay",
+                "label": "Replay Session",
+                "settings": {},
+                "detected": False,
+            }
+        )
+        device_items.append(item)
+
     return {
-        "cameras": list(cameras.values()),
+        "cameras": device_items,
         "pipelines": list(pipelines.values()),
         "frame_processors": list(catalog["frame_processor"].values()),
         "trackers": list(catalog["tracker"].values()),
         "utilities": list(catalog["utility"].values()),
-        "rows": ROW_LABELS,
-        "grid": 20,
+        "columns": [
+            {"type": name, "label": COLUMN_LABELS[name], "x": COLUMN_X[name]}
+            for name in COLUMNS
+        ],
+        "replay_sessions": _replay_sessions(config),
+        "admin": admin,
     }
 
 
@@ -265,44 +441,82 @@ def _camera_calibrated(entry: dict) -> bool:
     )
 
 
-def _clean_layout(raw, fallback_nodes: dict | None = None) -> dict:
+def _clean_layout(raw, config=None) -> dict:
     raw = raw if isinstance(raw, dict) else {}
-    grid = int(_clamp(_finite(raw.get("grid"), 20), 8, 80))
     viewport = raw.get("viewport") if isinstance(raw.get("viewport"), dict) else {}
     layout = {
-        "version": 1,
-        "grid": grid,
         "viewport": {
             "x": _finite(viewport.get("x"), 0),
             "y": _finite(viewport.get("y"), 0),
             "zoom": _clamp(_finite(viewport.get("zoom"), 1), 0.25, 2.5),
         },
-        "nodes": {},
+        "lane_order": [],
+        "utility_order": [],
     }
-    raw_nodes = raw.get("nodes") if isinstance(raw.get("nodes"), dict) else {}
-    source = fallback_nodes if fallback_nodes is not None else raw_nodes
-    for node_id, pos in source.items():
-        if not isinstance(node_id, str) or not isinstance(pos, dict):
-            continue
-        layout["nodes"][node_id] = {
-            "x": _finite(pos.get("x"), 0),
-            "y": _finite(pos.get("y"), 0),
-        }
+    lane_order = raw.get("lane_order")
+    if isinstance(lane_order, list):
+        layout["lane_order"] = [
+            str(name) for name in lane_order if isinstance(name, str) and name
+        ]
+    utility_order = raw.get("utility_order")
+    if isinstance(utility_order, list):
+        layout["utility_order"] = [
+            str(name) for name in utility_order if isinstance(name, str) and name
+        ]
+    # Version-1 layouts stored per-node coordinates.  They are intentionally
+    # discarded; only lane/utility order and the viewport survive migration.
     return layout
 
 
 def _layout_from_config(config) -> dict:
-    return _clean_layout(config.get("editor_graph", {}) if config else {})
+    if config is None:
+        return _clean_layout({})
+    return _clean_layout(config.get("editor_graph", {}))
 
 
-def _node_pos(layout: dict, node_id: str, default_x: float, row: str) -> tuple[float, float]:
-    saved = (layout.get("nodes") or {}).get(node_id) or {}
-    x = _finite(saved.get("x"), default_x)
-    return x, float(ROW_Y[row])
+def _camera_order(config, layout: dict | None = None) -> list[str]:
+    raw = config.get("camera_configs", {}) if config is not None else {}
+    names = [name for name in raw if isinstance(name, str)] if isinstance(raw, dict) else []
+    saved = (layout or {}).get("lane_order") or []
+    ordered = [name for name in saved if name in names]
+    ordered.extend(name for name in names if name not in ordered)
+    return ordered
 
 
-def _completion(schema: dict, settings: dict) -> dict:
-    return completion_for_schema(schema, settings)
+def _utility_order(config, layout: dict | None = None) -> list[str]:
+    plugins = config.get("plugins", {}) if config is not None else {}
+    bucket = plugins.get("utilities", {}) if isinstance(plugins, dict) else {}
+    names = [
+        name
+        for name in bucket
+        if isinstance(name, str) and name.lower() not in {"rollback", "roll_back"}
+    ] if isinstance(bucket, dict) else []
+    saved = (layout or {}).get("utility_order") or []
+    ordered = [name for name in saved if name in names]
+    ordered.extend(name for name in names if name not in ordered)
+    return ordered
+
+
+def _utility_sources(config, utility_name: str, cameras: list[str]) -> tuple[list[str], bool]:
+    raw = config.get("utility_sources") if config is not None else None
+    configured = isinstance(raw, dict) and utility_name in raw
+    if not configured:
+        return list(cameras), False
+    values = raw.get(utility_name)
+    if not isinstance(values, list):
+        return list(cameras), False
+    sources = []
+    for value in values:
+        name = str(value or "").strip()
+        if name in cameras and name not in sources:
+            sources.append(name)
+    return sources, True
+
+
+def _node_geometry(column: str, index: int, *, utility_index: int | None = None):
+    if column == "utility":
+        return COLUMN_X[column], UTILITY_TOP + (utility_index or 0) * UTILITY_GAP
+    return COLUMN_X[column], index
 
 
 def _make_node(
@@ -310,183 +524,122 @@ def _make_node(
     node_id: str,
     node_type: str,
     label: str,
-    camera: str | None,
-    plugin: str | None,
-    schema: dict,
-    settings: dict,
-    default_x: float,
-    layout: dict,
-    order: int | None = None,
-    subtitle: str = "",
-    doc: str = "",
-    supported_pipelines=None,
-    builtin: bool = False,
-    warnings=None,
-    extra=None,
+    column: str,
+    lane: int | None,
+    x: float,
+    y: float,
+    schema: dict | None = None,
+    settings: dict | None = None,
+    defaults: dict | None = None,
+    **extra,
 ) -> dict:
-    x, y = _node_pos(layout, node_id, default_x, node_type)
-    progress = _completion(schema, settings)
+    schema = _deep(schema or {})
+    settings = _deep(settings or {})
+    completion = completion_for_schema(schema, settings)
     node = {
         "id": node_id,
         "type": node_type,
-        "category": node_type,
+        "column": column,
+        "column_index": COLUMN_INDEX[column],
+        "lane": lane,
         "label": label,
-        "subtitle": subtitle,
-        "camera": camera,
-        "plugin": plugin,
         "schema": schema,
         "settings": settings,
+        "defaults": _deep(defaults or {}),
+        "completion": completion,
+        "required": completion["required"],
         "x": x,
         "y": y,
-        "row": node_type,
-        "order": order,
-        "completion": progress,
-        "required": progress["required"],
-        "doc": doc,
-        "supported_pipelines": list(supported_pipelines or []),
-        "builtin": bool(builtin),
-        "warnings": list(warnings or []),
+        "w": NODE_W,
+        "h": NODE_H,
     }
-    if extra:
-        node.update(extra)
+    node.update(extra)
     return node
 
 
-def _pipeline_supported_ok(pipeline_name: str, supported: list[str] | None) -> bool:
-    if not supported:
-        return True
-    return pipeline_name in set(supported)
-
-
 def _edge_state(source: dict | None, target: dict | None) -> str:
-    if source is None or target is None:
+    if not source or not target:
         return "invalid"
-    if not source.get("completion", {}).get("complete"):
-        return "dashed"
-    if not target.get("completion", {}).get("complete"):
-        return "half"
-    return "complete"
+    if source.get("completion", {}).get("complete") and target.get("completion", {}).get(
+        "complete"
+    ):
+        return "complete"
+    return "incomplete"
 
 
 def _make_edge(source: dict, target: dict, kind: str, warning: str | None = None) -> dict:
-    return {
-        "id": f"e:{source['id']}->{target['id']}",
+    edge = {
+        "id": f"edge:{source['id']}->{target['id']}",
         "from": source["id"],
         "to": target["id"],
         "kind": kind,
+        "lane": source.get("lane"),
+        "source_column": source.get("column"),
+        "target_column": target.get("column"),
         "state": _edge_state(source, target),
-        "warning": warning,
     }
+    if warning:
+        edge["warning"] = warning
+    return edge
 
 
-def _build_edges(nodes: list[dict]) -> list[dict]:
-    by_id = {node["id"]: node for node in nodes}
+def _derive_edges(nodes: list[dict]) -> list[dict]:
+    cameras = [node for node in nodes if node["type"] == "camera"]
+    pipelines = [node for node in nodes if node["type"] == "pipeline"]
+    processors = [node for node in nodes if node["type"] == "frame_processor"]
+    trackers = [node for node in nodes if node["type"] == "tracker"]
+    utilities = [node for node in nodes if node["type"] == "utility"]
     edges = []
     seen = set()
 
-    def add(source, target, kind="flow", warning=None):
-        if source is None or target is None:
+    def add(source, target, kind):
+        key = (source["id"], target["id"])
+        if key in seen:
             return
-        edge = _make_edge(source, target, kind, warning)
-        if edge["id"] in seen:
-            return
-        seen.add(edge["id"])
-        edges.append(edge)
-
-    cameras = [node for node in nodes if node["type"] == "camera"]
-    pipelines = [node for node in nodes if node["type"] == "pipeline"]
-    trackers = [node for node in nodes if node["type"] == "tracker"]
-    utilities = [node for node in nodes if node["type"] == "utility"]
+        seen.add(key)
+        edges.append(_make_edge(source, target, kind))
 
     for camera in cameras:
-        chain = [camera]
-        chain.extend(
-            sorted(
-                [
-                    node
-                    for node in nodes
-                    if node["type"] == "frame_processor"
-                    and node.get("camera") == camera.get("camera")
-                ],
-                key=lambda node: node.get("order") or 0,
-            )
-        )
-        pipeline = next(
-            (
-                node
-                for node in pipelines
-                if node.get("camera") == camera.get("camera")
-            ),
-            None,
-        )
-        if pipeline is not None:
-            chain.append(pipeline)
-        for index in range(len(chain) - 1):
-            add(chain[index], chain[index + 1])
+        lane = camera.get("lane")
+        lane_fps = [node for node in processors if node.get("lane") == lane]
+        lane_pipes = [node for node in pipelines if node.get("lane") == lane]
+        lane_trackers = [node for node in trackers if node.get("lane") == lane]
+        for processor in lane_fps:
+            add(camera, processor, "camera_frame_processor")
+        for processor in lane_fps:
+            for pipeline in lane_pipes:
+                add(processor, pipeline, "frame_processor_pipeline")
+        for pipeline in lane_pipes:
+            for tracker in lane_trackers:
+                add(pipeline, tracker, "pipeline_tracker")
 
-    active_pipelines = {
-        node.get("plugin") for node in pipelines if node.get("plugin")
-    }
-    if trackers:
-        for pipeline in pipelines:
-            add(
-                pipeline,
-                trackers[0],
-                warning=(
-                    None
-                    if _pipeline_supported_ok(
-                        pipeline.get("plugin"), trackers[0].get("supported_pipelines")
-                    )
-                    else f"Tracker '{trackers[0]['label']}' does not list "
-                    f"pipeline '{pipeline.get('plugin')}' as supported."
-                ),
+    trackers_by_lane = {}
+    for tracker in trackers:
+        trackers_by_lane.setdefault(tracker.get("lane"), []).append(tracker)
+    for utility in utilities:
+        for camera_name in utility.get("sources", []):
+            lane = next(
+                (node.get("lane") for node in cameras if node.get("camera") == camera_name),
+                None,
             )
-        for index in range(len(trackers) - 1):
-            target = trackers[index + 1]
-            bad = sorted(
-                name
-                for name in active_pipelines
-                if not _pipeline_supported_ok(
-                    name, target.get("supported_pipelines")
-                )
-            )
-            add(
-                trackers[index],
-                target,
-                kind="order",
-                warning=(
-                    f"Tracker '{target['label']}' does not list "
-                    f"pipeline(s) {', '.join(bad)} as supported."
-                    if bad
-                    else None
-                ),
-            )
-        utility_source = trackers[-1]
-    else:
-        utility_source = None
-
-    if utilities:
-        sources = [utility_source] if utility_source is not None else pipelines
-        for source in sources:
-            for utility in utilities:
-                bad = sorted(
-                    name
-                    for name in active_pipelines
-                    if not _pipeline_supported_ok(
-                        name, utility.get("supported_pipelines")
-                    )
-                )
-                add(
-                    source,
-                    utility,
-                    warning=(
-                        f"Utility '{utility['label']}' does not list "
-                        f"pipeline(s) {', '.join(bad)} as supported."
-                        if bad
-                        else None
-                    ),
-                )
+            if lane is None:
+                continue
+            for tracker in trackers_by_lane.get(lane, []):
+                add(tracker, utility, "tracker_utility")
     return edges
+
+
+def _column_counts(nodes: list[dict]) -> dict:
+    counts = {}
+    for column in COLUMNS:
+        count = sum(
+            1
+            for node in nodes
+            if node.get("column") == column
+            and (column == "utility" or node.get("lane") is not None)
+        )
+        counts[column] = count
+    return counts
 
 
 def build_graph(config) -> dict:
@@ -499,227 +652,267 @@ def build_graph(config) -> dict:
     pipelines_cat = _pipeline_catalog(config)
     cameras_cat = _camera_catalog()
     addon_cat = _plugin_catalog()
+    lane_order = _camera_order(config, layout)
+    utility_order = _utility_order(config, layout)
 
     nodes = []
-    camera_rows = []
-    for index, (cam_name, raw_entry) in enumerate(raw_cams.items()):
+    lanes_meta = []
+    shared = {}
+    lane_heights = []
+    for lane_index, camera_name in enumerate(lane_order):
+        raw_entry = raw_cams.get(camera_name)
         if not isinstance(raw_entry, dict):
             continue
         entry = _deep(raw_entry)
         normalize_camera_entry(entry)
         cam_type = str(entry.get("camera_type") or "opencv")
-        cam_schema = (cameras_cat.get(cam_type) or {}).get("schema", {})
-        cam_settings = {
-            key: _deep(entry[key])
-            for key in cam_schema
-            if key in entry
-        }
-        cam_settings = _merge_defaults(cam_schema, cam_settings)
-        cam_settings["camera_type"] = cam_type
+        cam_cat = cameras_cat.get(cam_type) or cameras_cat.get("opencv") or {}
+        cam_schema = cam_cat.get("schema", {})
+        cam_settings = _explicit_settings(cam_schema, entry)
         camera_node = _make_node(
-            node_id=f"camera:{cam_name}",
+            node_id=f"camera:{camera_name}",
             node_type="camera",
-            label=cam_name,
-            camera=cam_name,
-            plugin=None,
+            label=camera_name,
+            column="camera",
+            lane=lane_index,
+            x=COLUMN_X["camera"],
+            y=0,
             schema=cam_schema,
             settings=cam_settings,
-            default_x=80 + index * 420,
-            layout=layout,
-            subtitle=f"{CAMERA_TYPE_LABELS.get(cam_type, cam_type)} · {entry.get('source', '')}",
-            extra={
-                "camera_type": cam_type,
-                "calibrated": _camera_calibrated(entry),
-            },
+            defaults=cam_cat.get("defaults", {}),
+            camera=camera_name,
+            plugin=None,
+            camera_type=cam_type,
+            calibrated=_camera_calibrated(entry),
+            camera_subtitle=(
+                str(entry.get("device_id") or entry.get("source") or cam_type)
+            ),
         )
-        nodes.append(camera_node)
-        camera_rows.append((cam_name, entry, camera_node))
-
-        enabled_fps = raw_plugins.get("frame_processors")
-        enabled_fps = enabled_fps if isinstance(enabled_fps, dict) else {}
-        assigned = entry.get("frame_processors")
-        if isinstance(assigned, list):
-            fp_names = [name for name in assigned if isinstance(name, str)]
+        fp_bucket = raw_plugins.get("frame_processors")
+        fp_bucket = fp_bucket if isinstance(fp_bucket, dict) else {}
+        tracker_bucket = raw_plugins.get("trackers")
+        tracker_bucket = tracker_bucket if isinstance(tracker_bucket, dict) else {}
+        fp_names = entry.get("frame_processors")
+        if not isinstance(fp_names, list):
+            fp_names = list(fp_bucket)
         else:
-            fp_names = list(enabled_fps)
-        for order, fp_name in enumerate(fp_names):
-            fp_cat = addon_cat["frame_processor"].get(fp_name)
-            schema = (fp_cat or {}).get("schema", {})
-            stored = (
-                enabled_fps.get(fp_name)
-                if isinstance(enabled_fps.get(fp_name), dict)
-                else {}
+            # The Add-ons page owns enable/disable.  A stale lane assignment
+            # must not resurrect a disabled processor.
+            fp_names = [name for name in fp_names if name in fp_bucket]
+        tracker_names = entry.get("trackers")
+        if not isinstance(tracker_names, list):
+            tracker_names = list(tracker_bucket)
+        else:
+            tracker_names = [
+                name for name in tracker_names if name in tracker_bucket
+            ]
+
+        lane_nodes = [camera_node]
+        for fp_index, name in enumerate(dict.fromkeys(str(n) for n in fp_names if str(n).strip())):
+            cat = addon_cat.get("frame_processor", {}).get(name)
+            if cat is None:
+                continue
+            settings = _explicit_settings(
+                cat.get("schema", {}),
+                (raw_plugins.get("frame_processors") or {}).get(name, {}),
             )
-            settings = _merge_defaults(schema, stored)
-            nodes.append(
+            shared.setdefault(("frame_processor", name), []).append(camera_name)
+            lane_nodes.append(
                 _make_node(
-                    node_id=f"frame_processor:{cam_name}:{fp_name}",
+                    node_id=f"frame_processor:{camera_name}:{name}",
                     node_type="frame_processor",
-                    label=(fp_cat or {}).get("label", fp_name),
-                    camera=cam_name,
-                    plugin=fp_name,
-                    schema=schema,
+                    label=cat.get("label") or name,
+                    column="frame_processor",
+                    lane=lane_index,
+                    x=COLUMN_X["frame_processor"],
+                    y=0,
+                    schema=cat.get("schema", {}),
                     settings=settings,
-                    default_x=400 + index * 420 + order * 240,
-                    layout=layout,
-                    order=order,
-                    subtitle=(fp_cat or {}).get("doc", "")[:90],
-                    doc=(fp_cat or {}).get("doc", ""),
-                    supported_pipelines=(fp_cat or {}).get("supported_pipelines"),
-                    builtin=(fp_cat or {}).get("template", False),
-                    warnings=(
-                        [f"Frame processor '{fp_name}' was not found."]
-                        if fp_cat is None
-                        else []
-                    ),
-                    extra={
-                        "needs_internet": bool(
-                            (fp_cat or {}).get("needs_internet", False)
-                        )
-                    },
+                    defaults=cat.get("defaults", {}),
+                    camera=camera_name,
+                    plugin=name,
+                    slot=fp_index,
+                    subtitle=name,
+                    supported_pipelines=cat.get("supported_pipelines", []),
+                    needs_internet=cat.get("needs_internet", False),
+                    shared_with=[camera_name],
+                    shared_count=1,
                 )
             )
 
         pipeline_name = get_pipeline_name(entry)
-        pipeline_cat = pipelines_cat.get(pipeline_name)
-        pipeline_schema = (pipeline_cat or {}).get("schema", {})
-        pipeline_settings = _merge_defaults(
-            pipeline_schema,
-            get_pipeline_settings(entry),
-            pipeline_name=pipeline_name,
-        )
-        requires_calibration = bool(
-            (pipeline_cat or {}).get("requires_calibration", False)
-        )
-        calibration_warning = None
-        if requires_calibration and not _camera_calibrated(entry):
-            calibration_warning = (
-                f"Camera '{cam_name}' has no usable calibration for this "
-                "pipeline. Calibrate it on the Cameras page."
+        pipeline_settings = get_pipeline_settings(entry)
+        pip_cat = pipelines_cat.get(pipeline_name)
+        if pip_cat is None and pipeline_name:
+            pip_cat = {
+                "name": pipeline_name,
+                "label": pipeline_name,
+                "schema": {},
+                "defaults": {},
+                "supported_pipelines": [],
+                "needs_internet": False,
+            }
+        if pip_cat is not None:
+            lane_nodes.append(
+                _make_node(
+                    node_id=f"pipeline:{camera_name}",
+                    node_type="pipeline",
+                    label=pip_cat.get("label") or pipeline_name,
+                    column="pipeline",
+                    lane=lane_index,
+                    x=COLUMN_X["pipeline"],
+                    y=0,
+                    schema=pip_cat.get("schema", {}),
+                    settings=_explicit_settings(pip_cat.get("schema", {}), pipeline_settings),
+                    defaults=pip_cat.get("defaults", {}),
+                    camera=camera_name,
+                    plugin=pipeline_name,
+                    subtitle=pipeline_name,
+                    supported_pipelines=pip_cat.get("supported_pipelines", []),
+                    needs_internet=pip_cat.get("needs_internet", False),
+                )
             )
-        nodes.append(
-            _make_node(
-                node_id=f"pipeline:{cam_name}",
-                node_type="pipeline",
-                label=(pipeline_cat or {}).get("label", pipeline_name),
-                camera=cam_name,
-                plugin=pipeline_name,
-                schema=pipeline_schema,
-                settings=pipeline_settings,
-                default_x=820 + index * 420,
-                layout=layout,
-                subtitle=pipeline_name,
-                doc=(pipeline_cat or {}).get("class_name", ""),
-                supported_pipelines=None,
-                warnings=(
-                    [f"Unknown pipeline '{pipeline_name}'."]
-                    if pipeline_cat is None
-                    else ([calibration_warning] if calibration_warning else [])
-                ),
-                extra={
-                    "calibration_sections": list(
-                        (pipeline_cat or {}).get("calibration_sections") or []
-                    ),
-                    "requires_calibration": requires_calibration,
-                    "calibrated": _camera_calibrated(entry),
-                    "beta": bool((pipeline_cat or {}).get("beta", False)),
-                    "show_common_fields": bool(
-                        (pipeline_cat or {}).get("show_common_fields", True)
-                    ),
-                    "needs_internet": bool(
-                        (pipeline_cat or {}).get("needs_internet", False)
-                    ),
-                },
-            )
-        )
 
-    tracker_raw = raw_plugins.get("trackers")
-    tracker_raw = tracker_raw if isinstance(tracker_raw, dict) else {}
-    for order, (name, stored) in enumerate(tracker_raw.items()):
-        if not isinstance(name, str) or name.lower() in {"rollback", "roll_back"}:
+        for tracker_index, name in enumerate(
+            dict.fromkeys(str(n) for n in tracker_names if str(n).strip())
+        ):
+            cat = addon_cat.get("tracker", {}).get(name)
+            if cat is None:
+                continue
+            settings = _explicit_settings(
+                cat.get("schema", {}),
+                (raw_plugins.get("trackers") or {}).get(name, {}),
+            )
+            shared.setdefault(("tracker", name), []).append(camera_name)
+            lane_nodes.append(
+                _make_node(
+                    node_id=f"tracker:{camera_name}:{name}",
+                    node_type="tracker",
+                    label=cat.get("label") or name,
+                    column="tracker",
+                    lane=lane_index,
+                    x=COLUMN_X["tracker"],
+                    y=0,
+                    schema=cat.get("schema", {}),
+                    settings=settings,
+                    defaults=cat.get("defaults", {}),
+                    camera=camera_name,
+                    plugin=name,
+                    slot=tracker_index,
+                    subtitle=name,
+                    supported_pipelines=cat.get("supported_pipelines", []),
+                    needs_internet=cat.get("needs_internet", False),
+                    shared_with=[camera_name],
+                    shared_count=1,
+                )
+            )
+
+        slot_count = max(
+            1,
+            len([node for node in lane_nodes if node["type"] == "frame_processor"]),
+            len([node for node in lane_nodes if node["type"] == "tracker"]),
+        )
+        lane_height = max(MIN_LANE_HEIGHT, slot_count * (NODE_H + LANE_SLOT_GAP) + 32)
+        lane_top = LANE_TOP + sum(lane_heights)
+        lane_heights.append(lane_height)
+        for node in lane_nodes:
+            slot = int(node.get("slot", 0) or 0)
+            node["y"] = lane_top + 16 + slot * (NODE_H + LANE_SLOT_GAP)
+        lanes_meta.append(
+            {
+                "camera": camera_name,
+                "label": camera_name,
+                "index": lane_index,
+                "y": lane_top,
+                "height": lane_height,
+            }
+        )
+        nodes.extend(lane_nodes)
+
+    all_camera_names = [meta["camera"] for meta in lanes_meta]
+    utility_lookup = addon_cat.get("utility", {})
+    utility_nodes = []
+    for utility_index, name in enumerate(utility_order):
+        cat = utility_lookup.get(name)
+        if cat is None:
             continue
-        cat = addon_cat["tracker"].get(name)
-        schema = (cat or {}).get("schema", {})
-        settings = _merge_defaults(
-            schema, stored if isinstance(stored, dict) else {}
+        settings = _explicit_settings(
+            cat.get("schema", {}),
+            (raw_plugins.get("utilities") or {}).get(name, {}),
         )
-        nodes.append(
-            _make_node(
-                node_id=f"tracker:{name}",
-                node_type="tracker",
-                label=(cat or {}).get("label", name),
-                camera=None,
-                plugin=name,
-                schema=schema,
-                settings=settings,
-                default_x=80 + order * 280,
-                layout=layout,
-                order=order,
-                subtitle=(cat or {}).get("doc", "")[:90],
-                doc=(cat or {}).get("doc", ""),
-                supported_pipelines=(cat or {}).get("supported_pipelines"),
-                builtin=(cat or {}).get("template", False),
-                warnings=([f"Tracker '{name}' was not found."] if cat is None else []),
-                extra={
-                    "needs_internet": bool(
-                        (cat or {}).get("needs_internet", False)
-                    )
-                },
-            )
+        sources, configured = _utility_sources(config, name, all_camera_names)
+        shared.setdefault(("utility", name), []).extend(sources)
+        node = _make_node(
+            node_id=f"utility:{name}",
+            node_type="utility",
+            label=cat.get("label") or name,
+            column="utility",
+            lane=None,
+            x=COLUMN_X["utility"],
+            y=UTILITY_TOP + utility_index * UTILITY_GAP,
+            schema=cat.get("schema", {}),
+            settings=settings,
+            defaults=cat.get("defaults", {}),
+            camera=None,
+            plugin=name,
+            utility_index=utility_index,
+            subtitle=name,
+            sources=sources,
+            sources_configured=configured,
+            needs_internet=cat.get("needs_internet", False),
+            shared_with=list(sources),
+            shared_count=len(sources),
         )
+        utility_nodes.append(node)
+    nodes.extend(utility_nodes)
 
-    utility_raw = raw_plugins.get("utilities")
-    utility_raw = utility_raw if isinstance(utility_raw, dict) else {}
-    for order, (name, stored) in enumerate(utility_raw.items()):
-        if not isinstance(name, str) or name.lower() in {"rollback", "roll_back"}:
-            continue
-        cat = addon_cat["utility"].get(name)
-        schema = (cat or {}).get("schema", {})
-        settings = _merge_defaults(
-            schema, stored if isinstance(stored, dict) else {}
-        )
-        nodes.append(
-            _make_node(
-                node_id=f"utility:{name}",
-                node_type="utility",
-                label=(cat or {}).get("label", name),
-                camera=None,
-                plugin=name,
-                schema=schema,
-                settings=settings,
-                default_x=80 + order * 280,
-                layout=layout,
-                order=order,
-                subtitle=(cat or {}).get("doc", "")[:90],
-                doc=(cat or {}).get("doc", ""),
-                supported_pipelines=(cat or {}).get("supported_pipelines"),
-                builtin=(cat or {}).get("template", False),
-                warnings=([f"Utility '{name}' was not found."] if cat is None else []),
-                extra={
-                    "needs_internet": bool(
-                        (cat or {}).get("needs_internet", False)
-                    )
-                },
-            )
-        )
+    for node in nodes:
+        key = (node["type"], node.get("plugin"))
+        if node["type"] in {"frame_processor", "tracker"}:
+            names = shared.get(key, [])
+            node["shared_with"] = list(dict.fromkeys(names))
+            node["shared_count"] = len(node["shared_with"])
+        elif node["type"] == "utility":
+            names = list(dict.fromkeys(shared.get(key, [])))
+            node["shared_with"] = names
+            node["shared_count"] = len(names)
 
-    edges = _build_edges(nodes)
-    saved_layout = (
-        config.get("editor_graph", {}) if hasattr(config, "get") else {}
-    )
-    return {
-        "version": 1,
+    edges = _derive_edges(nodes)
+    max_lane = LANE_TOP + sum(lane_heights)
+    max_utility = UTILITY_TOP + max(1, len(utility_nodes)) * UTILITY_GAP
+    graph = {
         "nodes": nodes,
         "edges": edges,
-        "layout": {
-            "grid": layout["grid"],
-            "viewport": layout["viewport"],
+        "lanes": lanes_meta,
+        "utilities": [node["id"] for node in utility_nodes],
+        "columns": [
+            {
+                "type": column,
+                "label": COLUMN_LABELS[column],
+                "index": COLUMN_INDEX[column],
+                "x": COLUMN_X[column],
+                "count": _column_counts(nodes)[column],
+            }
+            for column in COLUMNS
+        ],
+        "utility_sources": {
+            node["plugin"]: list(node["sources"]) for node in utility_nodes
         },
+        "viewport": _deep(layout["viewport"]),
+        "lane_order": list(lane_order),
+        "utility_order": [node["plugin"] for node in utility_nodes],
         "layout_saved": bool(
-            isinstance(saved_layout, dict) and saved_layout
+            config is not None
+            and isinstance(config.get("editor_graph"), dict)
+            and bool(config.get("editor_graph"))
         ),
-        "rows": ROW_LABELS,
+        "lane_height": max_lane,
+        "canvas": {
+            "width": COLUMN_X["utility"] + NODE_W + 48,
+            "height": max(max_lane, max_utility) + 48,
+        },
     }
+    return graph
 
 
 def _coerce_settings(
@@ -751,155 +944,304 @@ def _normalize_model(settings: dict) -> None:
 
 
 def _model_paths(settings: dict) -> list[str]:
-    value = settings.get("vision_model")
-    if not isinstance(value, dict):
+    model = settings.get("vision_model") if isinstance(settings, dict) else None
+    if isinstance(model, str):
+        return [model] if model.strip() else []
+    if not isinstance(model, dict):
         return []
     paths = []
     for key in _MODEL_PATH_KEYS:
-        path = value.get(key)
-        if isinstance(path, str) and path.strip():
-            paths.append(path.strip())
+        value = model.get(key)
+        if isinstance(value, str) and value.strip() and value.strip() not in paths:
+            paths.append(value.strip())
     return paths
 
 
-def _edge_allowed(source: dict, target: dict) -> bool:
-    return target["type"] in _EDGE_TARGETS.get(source["type"], set())
+def _node_camera(raw: dict, node_type: str) -> str:
+    camera = raw.get("camera")
+    if isinstance(camera, str) and camera.strip():
+        return camera.strip()
+    node_id = str(raw.get("id") or "")
+    parts = node_id.split(":")
+    if node_type == "pipeline" and len(parts) >= 2:
+        return parts[1]
+    if node_type in {"frame_processor", "tracker"} and len(parts) >= 3:
+        return parts[1]
+    return ""
 
 
-def _validate_edges(edges, nodes_by_id: dict, active_pipelines: set) -> list[dict]:
+def _node_plugin(raw: dict) -> str:
+    plugin = raw.get("plugin")
+    if isinstance(plugin, str) and plugin.strip():
+        return plugin.strip()
+    node_id = str(raw.get("id") or "")
+    parts = node_id.split(":")
+    return parts[-1].strip() if parts else ""
+
+
+def _source_is_url_or_file(source) -> bool:
+    text = str(source if source is not None else "").strip()
+    if not text:
+        return False
+    lower = text.lower()
+    if lower.startswith(("rtsp://", "http://", "https://", "udp://", "tcp://")):
+        return True
+    suffixes = {
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".bmp",
+        ".webp",
+        ".tif",
+        ".tiff",
+        ".avi",
+        ".mp4",
+        ".mov",
+        ".mkv",
+    }
+    if Path(text).suffix.lower() in suffixes:
+        return True
+    try:
+        return Path(text).expanduser().is_file()
+    except OSError:
+        return False
+
+
+def _camera_is_detected(config, *, source, device_id) -> bool:
+    if _source_is_url_or_file(source):
+        return True
+    if device_id:
+        for device in _detected_devices(config):
+            if str(device.get("device_id") or "") == str(device_id):
+                return True
+    source_text = str(source if source is not None else "").strip()
+    for device in _detected_devices(config):
+        if str(device.get("path") or "").strip() == source_text:
+            return True
+    return False
+
+
+def _validate_edges(
+    edges,
+    nodes_by_id: dict,
+    active_pipelines: set | None = None,
+) -> list[dict]:
+    """Validate edge direction, lane ownership, support, and cycles."""
     errors = []
-    seen = set()
-    adjacency = {node_id: [] for node_id in nodes_by_id}
+    if not isinstance(edges, list):
+        return [{"code": "edges_invalid", "message": "edges must be a list."}]
+    valid_edges = []
     for index, edge in enumerate(edges):
         if not isinstance(edge, dict):
             errors.append(
-                {"code": "edge_invalid", "message": f"Connection {index + 1} is invalid."}
+                {
+                    "code": "edge_invalid",
+                    "message": f"Connection {index + 1} is invalid.",
+                }
             )
             continue
-        source_id = edge.get("from")
-        target_id = edge.get("to")
-        source = nodes_by_id.get(source_id)
-        target = nodes_by_id.get(target_id)
+        source = nodes_by_id.get(edge.get("from"))
+        target = nodes_by_id.get(edge.get("to"))
         if source is None or target is None:
             errors.append(
                 {
-                    "code": "edge_endpoint",
-                    "message": "A connection points at a node that is not in the graph.",
-                    "edge": {"from": source_id, "to": target_id},
+                    "code": "edge_endpoint_missing",
+                    "message": "Connection references a node that does not exist.",
                 }
             )
             continue
-        key = (source_id, target_id)
-        if key in seen:
-            errors.append(
-                {
-                    "code": "edge_duplicate",
-                    "message": f"Duplicate connection {source['label']} → {target['label']}.",
-                    "edge": {"from": source_id, "to": target_id},
-                }
-            )
-            continue
-        seen.add(key)
-        if not _edge_allowed(source, target):
+        source_column = source.get("column") or source.get("type")
+        target_column = target.get("column") or target.get("type")
+        source_index = COLUMN_INDEX.get(source_column)
+        target_index = COLUMN_INDEX.get(target_column)
+        if source_index is None or target_index is None:
             errors.append(
                 {
                     "code": "edge_type",
-                    "message": (
-                        f"Can't connect {source['type'].replace('_', ' ')} "
-                        f"'{source['label']}' to {target['type'].replace('_', ' ')} "
-                        f"'{target['label']}'. Only camera → frame processor/pipeline, "
-                        "frame processor → frame processor/pipeline, pipeline → "
-                        "tracker/utility, and tracker → tracker/utility are valid."
-                    ),
-                    "edge": {"from": source_id, "to": target_id},
+                    "message": "Connection uses an unsupported node type.",
+                    "node": source.get("id"),
                 }
             )
             continue
-        if source["type"] in ("camera", "frame_processor") and target["type"] in (
-            "frame_processor",
-            "pipeline",
-        ):
-            if source.get("camera") != target.get("camera"):
-                errors.append(
-                    {
-                        "code": "edge_camera",
-                        "message": (
-                            f"'{source['label']}' and '{target['label']}' belong to "
-                            "different cameras. A frame-processor chain cannot cross cameras."
-                        ),
-                        "edge": {"from": source_id, "to": target_id},
-                    }
-                )
-                continue
-        if source["type"] == "frame_processor" and target["type"] == "pipeline":
+        if source_column == "utility":
+            errors.append(
+                {
+                    "code": "edge_wrong_direction",
+                    "message": "Utility nodes have no output. Edges must move left to right.",
+                    "node": source.get("id"),
+                }
+            )
+            continue
+        if target_index <= source_index:
+            errors.append(
+                {
+                    "code": "edge_wrong_direction",
+                    "message": "Edges must move left to right to the next column.",
+                    "node": source.get("id"),
+                }
+            )
+            continue
+        if target_index > source_index + 1:
+            errors.append(
+                {
+                    "code": "edge_skipped_column",
+                    "message": (
+                        "Edges cannot skip a column. Connect "
+                        f"{COLUMN_LABELS[source_column]} directly to the next column."
+                    ),
+                    "node": source.get("id"),
+                }
+            )
+            continue
+        same_lane = source.get("lane") == target.get("lane")
+        allowed_cross_lane = source_column == "tracker" and target_column == "utility"
+        if not same_lane and not allowed_cross_lane:
+            errors.append(
+                {
+                    "code": "edge_cross_lane",
+                    "message": (
+                        "Edges may only connect nodes in the same camera lane, "
+                        "except a Tracker -> Utility connection."
+                    ),
+                    "node": source.get("id"),
+                }
+            )
+            continue
+        if source_column == "frame_processor":
             supported = source.get("supported_pipelines") or []
-            if supported and target.get("plugin") not in set(supported):
+            pipeline = target.get("plugin") or ""
+            if supported and pipeline and pipeline not in supported:
                 errors.append(
                     {
                         "code": "edge_pipeline_unsupported",
                         "message": (
-                            f"Frame processor '{source['label']}' does not support "
-                            f"pipeline '{target.get('plugin')}'."
+                            f"Frame processor '{source.get('plugin')}' does not "
+                            f"support pipeline '{pipeline}'."
                         ),
-                        "edge": {"from": source_id, "to": target_id},
+                        "node": source.get("id"),
                     }
                 )
                 continue
-        if target["type"] in ("tracker", "utility"):
-            supported = target.get("supported_pipelines") or []
-            if supported:
-                names = (
-                    {source.get("plugin")}
-                    if source["type"] == "pipeline"
-                    else active_pipelines
-                )
-                bad = sorted(
-                    name for name in names if name and name not in set(supported)
-                )
-                if bad:
-                    errors.append(
-                        {
-                            "code": "edge_pipeline_unsupported",
-                            "message": (
-                                f"{target['type'].title()} '{target['label']}' does not "
-                                f"support pipeline(s) {', '.join(bad)}."
-                            ),
-                            "edge": {"from": source_id, "to": target_id},
-                        }
-                    )
-                    continue
-        adjacency.setdefault(source_id, []).append(target_id)
+        valid_edges.append((source, target))
 
-    # A cycle would make the visual flow impossible to execute as drawn.
-    state = {}
+    # Cycle detection over the structurally valid connections.
+    adjacency = {}
+    for source, target in valid_edges:
+        adjacency.setdefault(source["id"], []).append(target["id"])
 
-    def visit(node_id, trail):
-        state[node_id] = 1
+    def visit(node_id, visiting, visited):
+        if node_id in visiting:
+            return True
+        if node_id in visited:
+            return False
+        visiting.add(node_id)
         for nxt in adjacency.get(node_id, []):
-            if state.get(nxt) == 1:
-                cycle = " → ".join(trail + [nxt])
-                errors.append(
-                    {
-                        "code": "edge_cycle",
-                        "message": f"Connections form a cycle: {cycle}.",
-                    }
-                )
+            if visit(nxt, visiting, visited):
                 return True
-            if state.get(nxt, 0) == 0 and visit(nxt, trail + [nxt]):
-                return True
-        state[node_id] = 2
+        visiting.remove(node_id)
+        visited.add(node_id)
         return False
 
+    visiting = set()
+    visited = set()
     for node_id in list(adjacency):
-        if state.get(node_id, 0) == 0 and visit(node_id, [node_id]):
+        if visit(node_id, visiting, visited):
+            errors.append(
+                {
+                    "code": "edge_cycle",
+                    "message": "This connection would create a cycle.",
+                    "node": node_id,
+                }
+            )
             break
     return errors
 
 
-def _normalize_graph(payload: dict, config) -> tuple[dict, list[dict], list[dict]]:
-    """Validate and turn a graph payload into executable config structures."""
+def _duplicate_errors(nodes: list[dict]) -> list[dict]:
     errors = []
-    warnings = []
+    seen = {}
+    for node in nodes:
+        key = (node.get("column"), node.get("id"))
+        seen.setdefault(key, []).append(node)
+    cameras = {}
+    for node in nodes:
+        if node.get("type") == "camera":
+            name = node.get("camera")
+            if name in cameras:
+                errors.append(
+                    {
+                        "code": "duplicate_camera",
+                        "message": f"Camera '{name}' is declared more than once.",
+                        "node": node.get("id"),
+                    }
+                )
+            cameras[name] = node
+    lane_counts = {}
+    for node in nodes:
+        if node.get("column") == "utility":
+            key = ("utility", node.get("plugin"))
+        else:
+            key = (node.get("lane"), node.get("column"))
+        lane_counts.setdefault(key, []).append(node)
+    for (lane, column), items in lane_counts.items():
+        if len(items) <= 1:
+            continue
+        camera = next((item.get("camera") for item in items if item.get("camera")), "")
+        label = COLUMN_LABELS.get(column, column)
+        if column == "utility":
+            errors.append(
+                {
+                    "code": "duplicate_utility",
+                    "message": (
+                        f"Utility '{items[0].get('plugin')}' can only be placed once."
+                    ),
+                    "node": items[0].get("id"),
+                }
+            )
+        else:
+            errors.append(
+                {
+                    "code": "duplicate_column",
+                    "message": (
+                        f"Lane '{camera}' has more than one {label} node. "
+                        "Keep exactly one node per column."
+                    ),
+                    "node": items[-1].get("id"),
+                }
+            )
+    return errors
+
+
+def _settings_completion_errors(node: dict) -> list[dict]:
+    progress = node.get("completion") or completion_for_schema(
+        node.get("schema", {}), node.get("settings", {})
+    )
+    if progress.get("complete"):
+        return []
+    label = {
+        "camera": f"Camera '{node.get('camera')}'",
+        "pipeline": f"Pipeline '{node.get('plugin')}' on camera '{node.get('camera')}'",
+        "frame_processor": f"Frame processor '{node.get('plugin')}'",
+        "tracker": f"Tracker '{node.get('plugin')}'",
+        "utility": f"Utility '{node.get('plugin')}'",
+    }.get(node.get("type"), node.get("label") or node.get("id"))
+    return [
+        {
+            "code": "settings_incomplete",
+            "message": (
+                f"{label} is missing required field(s): "
+                f"{', '.join(progress.get('missing_labels') or progress.get('missing') or [])}."
+            ),
+            "node": node.get("id"),
+            "missing": progress.get("missing", []),
+        }
+    ]
+
+
+def _normalize_graph(payload: dict, config) -> tuple[dict, list[dict], list[dict]]:
+    """Validate a lane graph and turn it into executable config structures."""
+    errors: list[dict] = []
+    warnings: list[dict] = []
     payload = payload if isinstance(payload, dict) else {}
     raw_nodes = payload.get("nodes")
     if not isinstance(raw_nodes, list):
@@ -912,453 +1254,523 @@ def _normalize_graph(payload: dict, config) -> tuple[dict, list[dict], list[dict
     existing_cams = existing_cams if isinstance(existing_cams, dict) else {}
     existing_plugins = config.get("plugins", {}) if config else {}
     existing_plugins = existing_plugins if isinstance(existing_plugins, dict) else {}
-    existing_fps = existing_plugins.get("frame_processors")
-    existing_fps = existing_fps if isinstance(existing_fps, dict) else {}
+    admin = bool(config.get("admin")) if config is not None else False
 
-    declared_cameras = set()
-    for raw in raw_nodes:
+    parsed = []
+    camera_entries = []
+    raw_camera_nodes = []
+    for raw_index, raw in enumerate(raw_nodes):
         if not isinstance(raw, dict):
-            continue
-        if str(raw.get("type") or raw.get("category") or "") == "camera":
-            name = str(raw.get("camera") or raw.get("name") or "").strip()
-            if name:
-                declared_cameras.add(name)
-
-    nodes = []
-    nodes_by_id = {}
-    camera_nodes = {}
-    pipeline_nodes = {}
-    fp_by_camera = {}
-    fp_plugins = {}
-    tracker_nodes = []
-    utility_nodes = []
-
-    for index, raw in enumerate(raw_nodes):
-        if not isinstance(raw, dict):
-            errors.append(
-                {"code": "node_invalid", "message": f"Node {index + 1} is not an object."}
-            )
-            continue
-        node_type = str(raw.get("type") or raw.get("category") or "")
-        if node_type not in _NODE_TYPES:
             errors.append(
                 {
-                    "code": "node_type",
-                    "message": f"Node {index + 1} has unknown type '{node_type}'.",
+                    "code": "node_invalid",
+                    "message": f"Node {raw_index + 1} is not an object.",
                 }
             )
             continue
-        node_id = str(raw.get("id") or "")
-        if not node_id:
-            errors.append(
-                {"code": "node_id", "message": f"Node {index + 1} has no id."}
-            )
-            continue
-        if node_id in nodes_by_id:
+        node_type = str(raw.get("type") or raw.get("category") or "").strip()
+        if node_type not in _NODE_TYPES:
             errors.append(
                 {
-                    "code": "node_duplicate",
-                    "message": f"Duplicate node id '{node_id}'.",
+                    "code": "node_type_invalid",
+                    "message": f"Node '{raw.get('id') or raw_index + 1}' has an unsupported type.",
+                    "node": raw.get("id"),
+                }
+            )
+            continue
+        if node_type == "camera":
+            name = str(raw.get("camera") or raw.get("name") or raw.get("label") or "").strip()
+            raw["_camera_name"] = name
+            raw["_input_index"] = raw_index
+            raw_camera_nodes.append(raw)
+        parsed.append(raw)
+
+    raw_camera_nodes.sort(
+        key=lambda item: (
+            _finite(item.get("lane"), item.get("_input_index", 0)),
+            item.get("_input_index", 0),
+        )
+    )
+    lane_by_camera = {}
+    used_camera_names = set()
+    for lane, raw in enumerate(raw_camera_nodes):
+        name = raw.get("_camera_name") or ""
+        node_id = str(raw.get("id") or f"camera:{name}")
+        if not _CAMERA_NAME_RE.match(name):
+            errors.append(
+                {
+                    "code": "camera_name_invalid",
+                    "message": "Camera names must be 1-80 visible characters.",
                     "node": node_id,
                 }
             )
             continue
+        if name in used_camera_names:
+            errors.append(
+                {
+                    "code": "duplicate_camera",
+                    "message": f"Camera '{name}' is declared more than once.",
+                    "node": node_id,
+                }
+            )
+            continue
+        used_camera_names.add(name)
+        lane_by_camera[name] = lane
+        camera_entries.append((lane, name, raw))
 
+    # Build normalized nodes by column.
+    nodes: list[dict] = []
+    nodes_by_id: dict[str, dict] = {}
+    camera_nodes: dict[str, dict] = {}
+    pipeline_nodes: dict[str, dict] = {}
+    fp_nodes: list[dict] = []
+    tracker_nodes: list[dict] = []
+    utility_nodes: list[dict] = []
+    settings_by_plugin: dict[tuple[str, str], dict] = {}
+
+    for raw in parsed:
+        node_type = str(raw.get("type") or "").strip()
+        if node_type == "camera":
+            continue
+        node_id = str(raw.get("id") or "")
+        if not node_id:
+            node_id = f"{node_type}:{raw.get('camera') or ''}:{_node_plugin(raw)}"
+        if node_id in nodes_by_id:
+            errors.append(
+                {
+                    "code": "duplicate_node",
+                    "message": f"Node id '{node_id}' is used more than once.",
+                    "node": node_id,
+                }
+            )
+            continue
+        camera = _node_camera(raw, node_type)
+        if node_type == "utility":
+            camera = ""
+        if node_type != "utility" and camera not in lane_by_camera:
+            errors.append(
+                {
+                    "code": "camera_missing",
+                    "message": (
+                        f"{COLUMN_LABELS.get(node_type, node_type)} '{node_id}' "
+                        f"references unknown camera '{camera}'."
+                    ),
+                    "node": node_id,
+                }
+            )
+            continue
+        lane = lane_by_camera.get(camera) if node_type != "utility" else None
         node = {
             "id": node_id,
             "type": node_type,
-            "label": str(raw.get("label") or node_type),
-            "camera": raw.get("camera"),
-            "plugin": raw.get("plugin"),
-            "settings": raw.get("settings")
-            if isinstance(raw.get("settings"), dict)
-            else {},
-            "x": raw.get("x"),
-            "y": raw.get("y"),
-            "order": (
-                raw.get("order")
-                if isinstance(raw.get("order"), int)
-                else index
+            "column": node_type,
+            "column_index": COLUMN_INDEX[node_type],
+            "camera": camera,
+            "lane": lane,
+            "plugin": _node_plugin(raw),
+            "settings": _deep(raw.get("settings") if isinstance(raw.get("settings"), dict) else {}),
+            "schema": {},
+            "defaults": {},
+            "sources_provided": (
+                node_type == "utility" and isinstance(raw.get("sources"), list)
+            ),
+            "sources": (
+                [
+                    str(value).strip()
+                    for value in raw.get("sources", [])
+                    if str(value).strip()
+                ]
+                if node_type == "utility"
+                else []
             ),
         }
-        if node_type == "camera":
-            name = str(raw.get("camera") or raw.get("name") or "").strip()
-            if not name or not _CAMERA_NAME_RE.match(name):
+        if node_type == "pipeline":
+            if camera in pipeline_nodes:
                 errors.append(
                     {
-                        "code": "camera_name",
-                        "message": f"Camera node '{node_id}' needs a valid name.",
-                        "node": node_id,
-                    }
-                )
-                continue
-            cam_type = str(
-                raw.get("camera_type")
-                or node["settings"].get("camera_type")
-                or (existing_cams.get(name) or {}).get("camera_type")
-                or "opencv"
-            )
-            cam_cat = cameras_cat.get(cam_type)
-            if cam_cat is None:
-                errors.append(
-                    {
-                        "code": "camera_type",
-                        "message": f"Camera '{name}' has unknown type '{cam_type}'.",
-                        "node": node_id,
-                    }
-                )
-                continue
-            if name in camera_nodes:
-                errors.append(
-                    {
-                        "code": "camera_duplicate",
-                        "message": f"Camera '{name}' appears more than once.",
-                        "node": node_id,
-                    }
-                )
-                continue
-            existing = _deep(existing_cams.get(name) or {})
-            settings = _coerce_settings(
-                cam_cat["schema"],
-                node["settings"],
-                {
-                    key: existing[key]
-                    for key in cam_cat["schema"]
-                    if key in existing
-                },
-            )
-            settings = _merge_defaults(cam_cat["schema"], settings)
-            settings["camera_type"] = cam_type
-            node["camera"] = name
-            node["camera_type"] = cam_type
-            node["schema"] = cam_cat["schema"]
-            node["settings"] = settings
-            progress = _completion(cam_cat["schema"], settings)
-            if not progress["complete"]:
-                errors.append(
-                    {
-                        "code": "settings_incomplete",
+                        "code": "duplicate_column",
                         "message": (
-                            f"Camera '{name}' is missing required field(s): "
-                            f"{', '.join(progress['missing_labels'])}."
+                            f"Lane '{camera}' has more than one Pipeline node. "
+                            "Keep exactly one node per column."
                         ),
                         "node": node_id,
-                        "missing": progress["missing"],
-                    }
-                )
-            camera_nodes[name] = node
-        elif node_type in ("frame_processor", "pipeline"):
-            camera = str(raw.get("camera") or "").strip()
-            plugin = str(raw.get("plugin") or "").strip()
-            if (
-                not camera
-                or camera not in existing_cams
-                and camera not in declared_cameras
-            ):
-                errors.append(
-                    {
-                        "code": "camera_missing",
-                        "message": f"{node_type.replace('_', ' ').title()} '{node_id}' references unknown camera '{camera}'.",
-                        "node": node_id,
                     }
                 )
                 continue
-            node["camera"] = camera
-            if node_type == "pipeline":
-                cat = pipelines_cat.get(plugin)
-                if cat is None:
-                    errors.append(
-                        {
-                            "code": "plugin_unknown",
-                            "message": f"Unknown pipeline '{plugin}'.",
-                            "node": node_id,
-                        }
-                    )
-                    continue
-                if camera in pipeline_nodes:
-                    errors.append(
-                        {
-                            "code": "pipeline_duplicate",
-                            "message": f"Camera '{camera}' already has a pipeline.",
-                            "node": node_id,
-                        }
-                    )
-                    continue
-                existing_pipeline = (
-                    existing_cams.get(camera) or {}
-                )
-                existing_name = get_pipeline_name(existing_pipeline)
-                existing_settings = (
-                    get_pipeline_settings(existing_pipeline)
-                    if existing_name == plugin
-                    else {}
-                )
-                schema = cat["schema"]
-                settings = _coerce_settings(
-                    schema, node["settings"], existing_settings
-                )
-                settings = _merge_defaults(
-                    schema, settings, pipeline_name=plugin
-                )
-                _normalize_model(settings)
-                node["plugin"] = plugin
-                node["schema"] = schema
-                node["settings"] = settings
-                progress = _completion(schema, settings)
-                if not progress["complete"]:
-                    errors.append(
-                        {
-                            "code": "settings_incomplete",
-                            "message": (
-                                f"Pipeline '{cat.get('label', plugin)}' on camera "
-                                f"'{camera}' is missing required field(s): "
-                                f"{', '.join(progress['missing_labels'])}."
-                            ),
-                            "node": node_id,
-                            "missing": progress["missing"],
-                        }
-                    )
-                for path in _model_paths(settings):
-                    try:
-                        if not Path(path).expanduser().exists():
-                            warnings.append(
-                                {
-                                    "code": "model_path_missing",
-                                    "message": (
-                                        f"Pipeline '{plugin}' references model '{path}', "
-                                        "which does not exist on this machine yet."
-                                    ),
-                                    "node": node_id,
-                                }
-                            )
-                    except OSError:
-                        pass
-                pipeline_nodes[camera] = node
-            else:
-                cat = addon_cat["frame_processor"].get(plugin)
-                if cat is None:
-                    errors.append(
-                        {
-                            "code": "plugin_unknown",
-                            "message": f"Unknown frame processor '{plugin}'.",
-                            "node": node_id,
-                        }
-                    )
-                    continue
-                schema = cat["schema"]
-                existing = (
-                    existing_fps.get(plugin)
-                    if isinstance(existing_fps.get(plugin), dict)
-                    else {}
-                )
-                settings = _coerce_settings(schema, node["settings"], existing)
-                settings = _merge_defaults(schema, settings)
-                node["plugin"] = plugin
-                node["schema"] = schema
-                node["settings"] = settings
-                node["supported_pipelines"] = list(
-                    cat.get("supported_pipelines") or []
-                )
-                node["needs_internet"] = bool(cat.get("needs_internet"))
-                progress = _completion(schema, settings)
-                if not progress["complete"]:
-                    errors.append(
-                        {
-                            "code": "settings_incomplete",
-                            "message": (
-                                f"Frame processor '{cat.get('label', plugin)}' is missing "
-                                f"required field(s): {', '.join(progress['missing_labels'])}."
-                            ),
-                            "node": node_id,
-                            "missing": progress["missing"],
-                        }
-                    )
-                if any(
-                    previous["plugin"] == plugin
-                    for previous in fp_by_camera.get(camera, [])
-                ):
-                    errors.append(
-                        {
-                            "code": "frame_processor_duplicate",
-                            "message": (
-                                f"Frame processor '{plugin}' is assigned to camera "
-                                f"'{camera}' more than once."
-                            ),
-                            "node": node_id,
-                        }
-                    )
-                fp_by_camera.setdefault(camera, []).append(node)
-                if plugin in fp_plugins:
-                    if fp_plugins[plugin]["settings"] != settings:
-                        errors.append(
-                            {
-                                "code": "frame_processor_shared_settings",
-                                "message": (
-                                    f"Frame processor '{plugin}' is shared by multiple "
-                                    "cameras and must use the same settings."
-                                ),
-                                "node": node_id,
-                            }
-                        )
-                else:
-                    fp_plugins[plugin] = node
-        elif node_type in ("tracker", "utility"):
-            plugin = str(raw.get("plugin") or "").strip()
-            if plugin.lower() in {"rollback", "roll_back"}:
-                errors.append(
-                    {
-                        "code": "rollback_node",
-                        "message": "RollBack is a core service and can never be a node.",
-                        "node": node_id,
-                    }
-                )
-                continue
-            cat = addon_cat[node_type].get(plugin)
+            cat = pipelines_cat.get(node["plugin"])
             if cat is None:
                 errors.append(
                     {
                         "code": "plugin_unknown",
-                        "message": f"Unknown {node_type} '{plugin}'.",
+                        "message": f"Unknown pipeline '{node['plugin']}'.",
                         "node": node_id,
                     }
                 )
                 continue
-            schema = cat["schema"]
-            existing_group = existing_plugins.get(
-                "trackers" if node_type == "tracker" else "utilities"
-            )
-            existing_group = (
-                existing_group if isinstance(existing_group, dict) else {}
-            )
-            existing = (
-                existing_group.get(plugin)
-                if isinstance(existing_group.get(plugin), dict)
-                else {}
-            )
-            settings = _coerce_settings(schema, node["settings"], existing)
-            settings = _merge_defaults(schema, settings)
-            node["plugin"] = plugin
-            node["schema"] = schema
-            node["settings"] = settings
-            node["supported_pipelines"] = list(
-                cat.get("supported_pipelines") or []
-            )
+            node["schema"] = cat.get("schema", {})
+            node["defaults"] = cat.get("defaults", {})
+            node["settings"] = _coerce_settings(node["schema"], node["settings"])
+            _normalize_model(node["settings"])
+            node["label"] = cat.get("label") or node["plugin"]
+            node["supported_pipelines"] = cat.get("supported_pipelines", [])
             node["needs_internet"] = bool(cat.get("needs_internet"))
-            progress = _completion(schema, settings)
-            if not progress["complete"]:
+            pipeline_nodes[camera] = node
+        elif node_type == "frame_processor":
+            cat = addon_cat.get("frame_processor", {}).get(node["plugin"])
+            if cat is None:
                 errors.append(
                     {
-                        "code": "settings_incomplete",
+                        "code": "plugin_unknown",
+                        "message": f"Unknown frame processor '{node['plugin']}'.",
+                        "node": node_id,
+                    }
+                )
+                continue
+            node["schema"] = cat.get("schema", {})
+            node["defaults"] = cat.get("defaults", {})
+            node["settings"] = _coerce_settings(node["schema"], node["settings"])
+            node["label"] = cat.get("label") or node["plugin"]
+            node["supported_pipelines"] = cat.get("supported_pipelines", [])
+            node["needs_internet"] = bool(cat.get("needs_internet"))
+            fp_nodes.append(node)
+        elif node_type == "tracker":
+            cat = addon_cat.get("tracker", {}).get(node["plugin"])
+            if cat is None:
+                errors.append(
+                    {
+                        "code": "plugin_unknown",
+                        "message": f"Unknown tracker '{node['plugin']}'.",
+                        "node": node_id,
+                    }
+                )
+                continue
+            node["schema"] = cat.get("schema", {})
+            node["defaults"] = cat.get("defaults", {})
+            node["settings"] = _coerce_settings(node["schema"], node["settings"])
+            node["label"] = cat.get("label") or node["plugin"]
+            node["supported_pipelines"] = cat.get("supported_pipelines", [])
+            node["needs_internet"] = bool(cat.get("needs_internet"))
+            tracker_nodes.append(node)
+        else:
+            if any(
+                item.get("plugin") == node["plugin"] for item in utility_nodes
+            ):
+                errors.append(
+                    {
+                        "code": "duplicate_utility",
                         "message": (
-                            f"{node_type.title()} '{cat.get('label', plugin)}' is missing "
-                            f"required field(s): {', '.join(progress['missing_labels'])}."
+                            f"Utility '{node['plugin']}' can only be placed once."
                         ),
                         "node": node_id,
-                        "missing": progress["missing"],
                     }
                 )
-            group = tracker_nodes if node_type == "tracker" else utility_nodes
-            if any(previous["plugin"] == plugin for previous in group):
+                continue
+            cat = addon_cat.get("utility", {}).get(node["plugin"])
+            if cat is None:
                 errors.append(
                     {
-                        "code": "node_duplicate",
-                        "message": f"{node_type.title()} '{plugin}' appears more than once.",
+                        "code": "plugin_unknown",
+                        "message": f"Unknown utility '{node['plugin']}'.",
                         "node": node_id,
                     }
                 )
                 continue
-            group.append(node)
-        nodes.append(node)
+            node["schema"] = cat.get("schema", {})
+            node["defaults"] = cat.get("defaults", {})
+            node["settings"] = _coerce_settings(node["schema"], node["settings"])
+            node["label"] = cat.get("label") or node["plugin"]
+            node["needs_internet"] = bool(cat.get("needs_internet"))
+            utility_nodes.append(node)
+
+        if node["plugin"] and node_type in {"frame_processor", "tracker", "utility"}:
+            settings_by_plugin.setdefault((node_type, node["plugin"]), {}).update(
+                _deep(node["settings"])
+            )
         nodes_by_id[node_id] = node
+        nodes.append(node)
 
-    if not camera_nodes:
-        errors.append(
-            {"code": "no_cameras", "message": "Add at least one camera to the graph."}
-        )
-    for camera in camera_nodes:
-        if camera not in pipeline_nodes:
-            errors.append(
-                {
-                    "code": "pipeline_missing",
-                    "message": f"Camera '{camera}' needs exactly one pipeline.",
-                    "node": f"camera:{camera}",
-                }
-            )
-    for camera, fp_nodes in fp_by_camera.items():
-        if camera not in camera_nodes:
-            errors.append(
-                {
-                    "code": "camera_missing",
-                    "message": f"Frame processors reference unknown camera '{camera}'.",
-                }
-            )
-        orders = [fp.get("order", 0) for fp in fp_nodes]
-        if len(set(orders)) != len(orders):
-            errors.append(
-                {
-                    "code": "frame_processor_order",
-                    "message": f"Camera '{camera}' has duplicate frame-processor order values.",
-                }
-            )
+    # Shared plugin settings are global by plugin name, exactly like the Add-ons
+    # page.  Merge explicit keys from every lane before completion is checked.
+    for node in nodes:
+        if node["type"] in {"frame_processor", "tracker", "utility"}:
+            merged = settings_by_plugin.get((node["type"], node["plugin"]))
+            if merged is not None:
+                node["settings"] = _deep(merged)
 
-    edges = payload.get("edges")
-    if edges is None:
-        edges = []
-        for camera in camera_nodes.values():
-            chain = [camera]
-            chain.extend(fp_by_camera.get(camera["camera"], []))
-            if camera["camera"] in pipeline_nodes:
-                chain.append(pipeline_nodes[camera["camera"]])
-            for index in range(len(chain) - 1):
-                edges.append(
+    for lane, name, raw in camera_entries:
+        node_id = str(raw.get("id") or f"camera:{name}")
+        if node_id in nodes_by_id:
+            errors.append(
+                {
+                    "code": "duplicate_node",
+                    "message": f"Node id '{node_id}' is used more than once.",
+                    "node": node_id,
+                }
+            )
+            continue
+        renamed_from = str(raw.get("renamed_from") or "").strip()
+        existing = _deep(existing_cams.get(name) or existing_cams.get(renamed_from) or {})
+        cam_type = str(
+            raw.get("camera_type")
+            or (raw.get("settings") or {}).get("camera_type")
+            or existing.get("camera_type")
+            or "opencv"
+        ).strip()
+        if cam_type not in cameras_cat:
+            errors.append(
+                {
+                    "code": "camera_type_unknown",
+                    "message": f"Unknown camera type '{cam_type}'.",
+                    "node": node_id,
+                }
+            )
+            continue
+        is_existing = name in existing_cams or bool(existing)
+        if cam_type == "tello" and not admin:
+            if is_existing and existing.get("camera_type") == "tello":
+                warnings.append(
                     {
-                        "from": chain[index]["id"],
-                        "to": chain[index + 1]["id"],
+                        "code": "camera_tello_legacy",
+                        "message": (
+                            f"Camera '{name}' is an existing Tello camera. Tello "
+                            "cameras are hidden unless admin mode is enabled."
+                        ),
+                        "node": node_id,
                     }
                 )
-        active_pipelines = {
-            node["plugin"] for node in pipeline_nodes.values() if node.get("plugin")
-        }
-        if tracker_nodes:
-            for pipeline in pipeline_nodes.values():
-                edges.append(
-                    {"from": pipeline["id"], "to": tracker_nodes[0]["id"]}
-                )
-            for index in range(len(tracker_nodes) - 1):
-                edges.append(
+            else:
+                errors.append(
                     {
-                        "from": tracker_nodes[index]["id"],
-                        "to": tracker_nodes[index + 1]["id"],
+                        "code": "camera_tello_admin",
+                        "message": "Tello EDU cameras require admin mode.",
+                        "node": node_id,
                     }
                 )
-            source_nodes = [tracker_nodes[-1]]
-        else:
-            source_nodes = list(pipeline_nodes.values())
-        for source in source_nodes:
-            for utility in utility_nodes:
-                edges.append({"from": source["id"], "to": utility["id"]})
-    else:
-        active_pipelines = {
-            node["plugin"] for node in pipeline_nodes.values() if node.get("plugin")
+                continue
+        schema = cameras_cat[cam_type].get("schema", {})
+        settings = _coerce_settings(schema, raw.get("settings"))
+        source = settings.get("source")
+        device_id = settings.get("device_id")
+        if not is_existing and cam_type == "opencv":
+            if not _camera_is_detected(config, source=source, device_id=device_id):
+                errors.append(
+                    {
+                        "code": "camera_undetected",
+                        "message": (
+                            f"Camera '{name}' is not a detected device. Refresh "
+                            "devices and pick one from the palette."
+                        ),
+                        "node": node_id,
+                    }
+                )
+        node = {
+            "id": node_id,
+            "type": "camera",
+            "column": "camera",
+            "column_index": 0,
+            "camera": name,
+            "lane": lane,
+            "plugin": None,
+            "camera_type": cam_type,
+            "renamed_from": renamed_from,
+            "schema": schema,
+            "defaults": cameras_cat[cam_type].get("defaults", {}),
+            "settings": settings,
+            "label": name,
+            "calibrated": _camera_calibrated(existing),
         }
+        camera_nodes[name] = node
+        nodes_by_id[node_id] = node
+        nodes.append(node)
 
-    if not isinstance(edges, list):
+    replay_nodes = [node for node in camera_nodes.values() if node.get("camera_type") == "replay"]
+    for extra in replay_nodes[1:]:
         errors.append(
-            {"code": "edges_invalid", "message": "edges must be a list."}
+            {
+                "code": "camera_replay_limit",
+                "message": "Only one replay camera is allowed.",
+                "node": extra["id"],
+            }
         )
-        edges = []
-    errors.extend(_validate_edges(edges, nodes_by_id, active_pipelines))
 
-    # Build executable structures.  Camera/pipeline/frame-processor nodes are
-    # keyed by camera; trackers/utilities are global and keep node order.
+    errors.extend(_duplicate_errors(list(nodes_by_id.values())))
+
+    # Completion is explicit-value based.  Defaults never count until the
+    # browser confirms them or the user presses "Use Defaults".
+    for node in nodes_by_id.values():
+        node["completion"] = completion_for_schema(
+            node.get("schema", {}), node.get("settings", {})
+        )
+        node["required"] = node["completion"]["required"]
+        errors.extend(_settings_completion_errors(node))
+
+    # Lane completeness: one Camera, Frame Processor, Pipeline and Tracker per
+    # lane.  Utilities are shared and validated separately below.
+    for lane, name, raw in camera_entries:
+        camera_node = camera_nodes.get(name)
+        if camera_node is None:
+            continue
+        lane_fps = [node for node in fp_nodes if node.get("camera") == name]
+        lane_pipes = [node for node in pipeline_nodes.values() if node.get("camera") == name]
+        lane_trackers = [node for node in tracker_nodes if node.get("camera") == name]
+        if not lane_fps:
+            errors.append(
+                {
+                    "code": "lane_missing_frame_processor",
+                    "message": (
+                        f"Lane '{name}' is missing a frame processor. Add one to "
+                        "fill the Frame Processor column."
+                    ),
+                    "node": camera_node["id"],
+                }
+            )
+        if not lane_pipes:
+            errors.append(
+                {
+                    "code": "lane_missing_pipeline",
+                    "message": (
+                        f"Lane '{name}' is missing a pipeline. Add one to fill "
+                        "the Pipeline column."
+                    ),
+                    "node": camera_node["id"],
+                }
+            )
+        if not lane_trackers:
+            errors.append(
+                {
+                    "code": "lane_missing_tracker",
+                    "message": (
+                        f"Lane '{name}' is missing a tracker. Add one to fill "
+                        "the Tracker column."
+                    ),
+                    "node": camera_node["id"],
+                }
+            )
+        if lane_pipes and lane_fps:
+            pipeline = lane_pipes[0]
+            for processor in lane_fps:
+                supported = processor.get("supported_pipelines") or []
+                if supported and pipeline.get("plugin") not in supported:
+                    errors.append(
+                        {
+                            "code": "edge_pipeline_unsupported",
+                            "message": (
+                                f"Frame processor '{processor.get('plugin')}' does "
+                                f"not support pipeline '{pipeline.get('plugin')}'."
+                            ),
+                            "node": processor["id"],
+                        }
+                    )
+
+    # Utility sources come from explicit tracker -> utility edges in the
+    # payload, falling back to the utility node's saved source list.
+    raw_edges = payload.get("edges")
+    supplied_edges = raw_edges if isinstance(raw_edges, list) else []
+    if supplied_edges:
+        errors.extend(_validate_edges(supplied_edges, nodes_by_id))
+    utility_sources = {
+        node["plugin"]: list(
+            dict.fromkeys(
+                [
+                    str(value)
+                    for value in (node.get("sources") or [])
+                    if str(value) in lane_by_camera
+                ]
+            )
+        )
+        for node in utility_nodes
+        if node.get("sources_provided")
+    }
+    for edge in supplied_edges:
+        if not isinstance(edge, dict):
+            continue
+        source = nodes_by_id.get(edge.get("from"))
+        target = nodes_by_id.get(edge.get("to"))
+        if source and target and source.get("type") == "tracker" and target.get("type") == "utility":
+            utility_sources.setdefault(target.get("plugin"), [])
+            camera = source.get("camera")
+            if camera in lane_by_camera and camera not in utility_sources[target.get("plugin")]:
+                utility_sources[target.get("plugin")].append(camera)
+
+    for node in utility_nodes:
+        plugin = node["plugin"]
+        sources = utility_sources.get(plugin)
+        if sources is None:
+            sources, _configured = _utility_sources(config, plugin, list(lane_by_camera))
+            utility_sources[plugin] = sources
+        if not sources:
+            errors.append(
+                {
+                    "code": "utility_no_inputs",
+                    "message": f"Utility '{plugin}' needs at least one tracker input.",
+                    "node": node["id"],
+                }
+            )
+        node["sources"] = list(sources)
+        node["shared_with"] = list(sources)
+        node["shared_count"] = len(sources)
+
+    # Every tracker must feed at least one utility.
+    for tracker in tracker_nodes:
+        if not any(
+            tracker.get("camera") in utility_sources.get(utility.get("plugin"), [])
+            for utility in utility_nodes
+        ):
+            errors.append(
+                {
+                    "code": "tracker_without_utility",
+                    "message": (
+                        f"Tracker '{tracker.get('plugin')}' on lane "
+                        f"'{tracker.get('camera')}' has no utility output."
+                    ),
+                    "node": tracker["id"],
+                }
+            )
+
+    # A supplied edge list must still contain the five-column structural chain.
+    if supplied_edges:
+        supplied_keys = {
+            (str(edge.get("from")), str(edge.get("to")))
+            for edge in supplied_edges
+            if isinstance(edge, dict)
+        }
+        for lane, name, _raw in camera_entries:
+            camera_node = camera_nodes.get(name)
+            lane_fps = [node for node in fp_nodes if node.get("camera") == name]
+            lane_pipes = [node for node in pipeline_nodes.values() if node.get("camera") == name]
+            lane_trackers = [node for node in tracker_nodes if node.get("camera") == name]
+            expected = []
+            if camera_node and lane_fps:
+                expected.extend((camera_node["id"], node["id"], "Camera -> Frame Processor") for node in lane_fps)
+            if lane_fps and lane_pipes:
+                expected.extend((node["id"], lane_pipes[0]["id"], "Frame Processor -> Pipeline") for node in lane_fps)
+            if lane_pipes and lane_trackers:
+                expected.extend((lane_pipes[0]["id"], node["id"], "Pipeline -> Tracker") for node in lane_trackers)
+            for source_id, target_id, label in expected:
+                if (source_id, target_id) not in supplied_keys:
+                    errors.append(
+                        {
+                            "code": "lane_missing_connection",
+                            "message": f"Lane '{name}' is missing the {label} connection.",
+                            "node": camera_node["id"] if camera_node else None,
+                        }
+                    )
+
+    # Build executable structures.
     new_cams = {}
-    for camera, node in camera_nodes.items():
-        existing = _deep(existing_cams.get(camera) or {})
+    for lane, name, raw in camera_entries:
+        camera_node = camera_nodes.get(name)
+        if camera_node is None:
+            continue
+        existing = _deep(
+            existing_cams.get(name)
+            or existing_cams.get(camera_node.get("renamed_from") or "")
+            or {}
+        )
         if not existing:
             existing = {
-                "name": camera,
-                "source": node["settings"].get("source", 0),
-                "camera_type": node.get("camera_type", "opencv"),
+                "name": name,
+                "camera_type": camera_node.get("camera_type") or "opencv",
                 "calibration": {
                     "distance": 0,
                     "game_piece_size": 0,
@@ -1366,55 +1778,50 @@ def _normalize_graph(payload: dict, config) -> tuple[dict, list[dict], list[dict
                     "fov": 0,
                 },
             }
-        for key in _CAMERA_CORE_KEYS:
-            if key in node["settings"] and key not in ("name", "frame_processors"):
-                existing[key] = _deep(node["settings"][key])
-        existing["name"] = camera
-        existing["camera_type"] = node.get("camera_type", "opencv")
+        for key, value in camera_node.get("settings", {}).items():
+            if key in _CAMERA_CORE_KEYS and key not in {"name", "frame_processors", "trackers"}:
+                existing[key] = _deep(value)
+        existing["name"] = name
+        existing["camera_type"] = camera_node.get("camera_type") or "opencv"
         existing.pop("pipeline", None)
-        new_cams[camera] = existing
-
-    for camera, node in pipeline_nodes.items():
-        entry = new_cams.setdefault(camera, {})
-        entry["pipeline"] = {
-            "name": node["plugin"],
-            "settings": _deep(node["settings"]),
+        pipeline = pipeline_nodes.get(name)
+        existing["pipeline"] = {
+            "name": pipeline.get("plugin") if pipeline else "",
+            "settings": _deep(pipeline.get("settings", {})) if pipeline else {},
         }
-
-    # The editor graph is authoritative for camera assignment.  Writing an
-    # explicit list (including an empty one) is what makes "remove every frame
-    # processor from this camera" survive a reload; leaving the key absent
-    # would expand every global frame processor again.
-    for camera in camera_nodes:
-        entry = new_cams.setdefault(camera, {})
-        fp_nodes = fp_by_camera.get(camera, [])
-        entry["frame_processors"] = [
-            fp["plugin"]
-            for fp in sorted(fp_nodes, key=lambda item: item.get("order", 0))
+        existing["frame_processors"] = [
+            node.get("plugin")
+            for node in fp_nodes
+            if node.get("camera") == name
         ]
+        existing["trackers"] = [
+            node.get("plugin")
+            for node in tracker_nodes
+            if node.get("camera") == name
+        ]
+        normalize_camera_entry(existing)
+        _normalize_model(get_pipeline_settings(existing))
+        new_cams[name] = existing
 
     new_plugins = _deep(existing_plugins)
     if not isinstance(new_plugins, dict):
         new_plugins = {}
-    # A frame processor can exist in plugins.frame_processors without being
-    # assigned to a camera.  The palette and Add-ons page still need its saved
-    # settings, so merge the graph's assignments over the existing bucket
-    # rather than replacing it.
     new_fps = new_plugins.get("frame_processors")
     new_fps = _deep(new_fps) if isinstance(new_fps, dict) else {}
-    for plugin, node in fp_plugins.items():
-        new_fps[plugin] = _deep(node["settings"])
+    fp_by_plugin = {}
+    for node in fp_nodes:
+        fp_by_plugin.setdefault(node["plugin"], {}).update(_deep(node.get("settings", {})))
+    for plugin, settings in fp_by_plugin.items():
+        new_fps[plugin] = _deep(settings)
     new_plugins["frame_processors"] = new_fps
-    new_plugins["trackers"] = {
-        node["plugin"]: _deep(node["settings"])
-        for node in sorted(tracker_nodes, key=lambda item: item.get("order", 0))
-    }
-    new_plugins["utilities"] = {
-        node["plugin"]: _deep(node["settings"])
-        for node in sorted(utility_nodes, key=lambda item: item.get("order", 0))
-    }
-    # RollBack is a core service, not a graph node.  If an older config still
-    # carries a plugin entry under either legacy name, keep it untouched.
+    tracker_by_plugin = {}
+    for node in tracker_nodes:
+        tracker_by_plugin.setdefault(node["plugin"], {}).update(_deep(node.get("settings", {})))
+    utility_by_plugin = {}
+    for node in utility_nodes:
+        utility_by_plugin.setdefault(node["plugin"], {}).update(_deep(node.get("settings", {})))
+    new_plugins["trackers"] = tracker_by_plugin
+    new_plugins["utilities"] = utility_by_plugin
     for bucket_name, target in (
         ("trackers", new_plugins["trackers"]),
         ("utilities", new_plugins["utilities"]),
@@ -1426,36 +1833,78 @@ def _normalize_graph(payload: dict, config) -> tuple[dict, list[dict], list[dict
             if str(name).lower() in {"rollback", "roll_back"}:
                 target.setdefault(name, _deep(settings))
 
-    for camera, entry in new_cams.items():
-        normalize_camera_entry(entry)
-        # The graph already validated required fields.  Normalize model aliases
-        # but never silently invent a model the user did not choose.
-        _normalize_model(get_pipeline_settings(entry))
-
-    # Layout is editor-only metadata.  Keep only known node ids and fixed rows.
-    raw_layout = payload.get("layout") if isinstance(payload.get("layout"), dict) else {}
-    layout = _clean_layout(raw_layout)
-    layout["nodes"] = {}
-    for node in nodes:
-        raw_pos = (
-            (raw_layout.get("nodes") or {}).get(node["id"])
-            if isinstance(raw_layout.get("nodes"), dict)
-            else None
+    requested_layout = _clean_layout(
+        payload.get("layout") if isinstance(payload.get("layout"), dict) else payload,
+        config,
+    )
+    # Utilities do not own a lane, so their vertical order can only come from
+    # the saved utility order (the browser keeps node objects in canvas order
+    # and also sends this list explicitly).
+    requested_utilities = requested_layout.get("utility_order") or []
+    utility_rank = {
+        name: index for index, name in enumerate(requested_utilities)
+    }
+    utility_nodes.sort(
+        key=lambda node: utility_rank.get(
+            node.get("plugin"), len(utility_rank)
         )
-        if not isinstance(raw_pos, dict):
-            raw_pos = {"x": node.get("x", 0), "y": node.get("y", 0)}
-        layout["nodes"][node["id"]] = {
-            "x": _clamp(_finite(raw_pos.get("x"), 0), -5000, 30000),
-            "y": float(ROW_Y[node["type"]]),
-        }
+    )
+    layout = requested_layout
+    layout["lane_order"] = [name for _lane, name, _raw in camera_entries]
+    layout["utility_order"] = [node["plugin"] for node in utility_nodes]
+
+    for node in nodes:
+        if node.get("type") in {"frame_processor", "pipeline", "tracker"}:
+            for path in _model_paths(node.get("settings", {})):
+                try:
+                    if not Path(path).expanduser().exists():
+                        warnings.append(
+                            {
+                                "code": "model_path_missing",
+                                "message": (
+                                    f"Pipeline '{node.get('plugin')}' references model "
+                                    f"'{path}', which does not exist on this machine yet."
+                                ),
+                                "node": node["id"],
+                            }
+                        )
+                except OSError:
+                    pass
+
+    if not camera_entries:
+        errors.append(
+            {
+                "code": "no_cameras",
+                "message": "Add at least one camera lane before saving.",
+            }
+        )
+
+    normalized_nodes = []
+    for node in nodes:
+        normalized_nodes.append(
+            {
+                "id": node["id"],
+                "type": node["type"],
+                "column": node["column"],
+                "lane": node.get("lane"),
+                "camera": node.get("camera"),
+                "plugin": node.get("plugin"),
+                "schema": _deep(node.get("schema", {})),
+                "settings": _deep(node.get("settings", {})),
+                "defaults": _deep(node.get("defaults", {})),
+                "completion": node.get("completion", {}),
+                "sources": list(node.get("sources", [])),
+                "label": node.get("label"),
+            }
+        )
 
     return (
         {
             "cameras": new_cams,
             "plugins": new_plugins,
+            "utility_sources": utility_sources,
             "layout": layout,
-            "nodes": nodes,
-            "edges": edges,
+            "nodes": normalized_nodes,
         },
         errors,
         warnings,
@@ -1465,7 +1914,8 @@ def _normalize_graph(payload: dict, config) -> tuple[dict, list[dict], list[dict
 def _validation_payload(payload: dict, config) -> tuple[dict, int]:
     normalized, errors, warnings = _normalize_graph(payload, config)
     completion = {
-        node["id"]: _completion(node.get("schema", {}), node.get("settings", {}))
+        node["id"]: node.get("completion")
+        or completion_for_schema(node.get("schema", {}), node.get("settings", {}))
         for node in normalized.get("nodes", [])
     }
     return (
@@ -1478,6 +1928,38 @@ def _validation_payload(payload: dict, config) -> tuple[dict, int]:
         },
         200 if not errors else 400,
     )
+
+
+def _require_config_write(view):
+    """Match the Cameras/Add-ons config-write policy.
+
+    Config saves are allowed from loopback and, when the documented
+    ``allow_remote_restart`` setting permits it, from the robot LAN.  A valid
+    ``ISPY_ADMIN_TOKEN`` is always honored.  Upload/create/delete routes keep
+    the stricter ``require_local_or_token`` policy.
+    """
+
+    @wraps(view)
+    def wrapper(self, *args, **kwargs):
+        config = self._config()
+        allow_remote = allow_remote_restart(config) if config is not None else True
+        if restart_allowed(
+            request.remote_addr,
+            request.headers,
+            allow_remote=allow_remote,
+        ):
+            return view(self, *args, **kwargs)
+        message = remote_denied_message(allow_remote)
+        return (
+            jsonify(
+                ok=False,
+                error=message,
+                errors=[{"code": "forbidden", "message": message}],
+            ),
+            403,
+        )
+
+    return wrapper
 
 
 class EditorModule(WebModule):
@@ -1493,33 +1975,76 @@ class EditorModule(WebModule):
         flask_app.add_url_rule(
             "/api/editor/graph",
             "api_editor_graph_save",
-            require_local_or_token(self._save_graph),
+            self._save_graph_guarded,
             methods=["POST"],
         )
         flask_app.add_url_rule(
             "/api/editor/validate",
             "api_editor_validate",
-            require_local_or_token(self._validate),
+            self._validate,
             methods=["POST"],
+        )
+        flask_app.add_url_rule(
+            "/api/editor/devices",
+            "api_editor_devices",
+            self._get_devices,
+            methods=["GET"],
         )
 
     def _config(self):
         return self.context.get("config")
 
+    def _save_graph_guarded(self):
+        """Authorize then save.
+
+        The authorization wrapper is kept as a method rather than wrapping the
+        already-bound view function: Flask calls the registered function as a
+        plain callable, while ``@wraps(bound_method)`` can make its signature
+        look bound and lead to the instance being supplied twice.
+        """
+        config = self._config()
+        allow_remote = (
+            allow_remote_restart(config) if config is not None else True
+        )
+        if restart_allowed(
+            request.remote_addr,
+            request.headers,
+            allow_remote=allow_remote,
+        ):
+            return self._save_graph()
+        message = remote_denied_message(allow_remote)
+        return (
+            jsonify(
+                ok=False,
+                error=message,
+                errors=[{"code": "forbidden", "message": message}],
+            ),
+            403,
+        )
+
     def _get_graph(self):
         config = self._config()
         if config is None:
             return jsonify(error="No config available"), 500
+        refresh = request.args.get("refresh", "").lower() in {"1", "true", "yes"}
         with _LOCK:
             graph = build_graph(config)
+            palette = _palette(config, refresh=refresh)
         return jsonify(
             ok=True,
             graph=graph,
-            palette=_palette(config),
+            palette=palette,
             restart_required=_RESTART_REQUIRED,
             admin=bool(config.get("admin")),
             config_file=str(getattr(config, "file_path", "") or ""),
         )
+
+    def _get_devices(self):
+        config = self._config()
+        if config is None:
+            return jsonify(error="No config available"), 500
+        refresh = request.args.get("refresh", "").lower() in {"1", "true", "yes"}
+        return jsonify(devices=_detected_devices(config, refresh=refresh))
 
     def _validate(self):
         config = self._config()
@@ -1527,7 +2052,13 @@ class EditorModule(WebModule):
             return jsonify(error="No config available"), 500
         payload = request.get_json(silent=True)
         if not isinstance(payload, dict):
-            return jsonify(ok=False, errors=[{"code": "payload", "message": "JSON object required."}]), 400
+            return (
+                jsonify(
+                    ok=False,
+                    errors=[{"code": "payload", "message": "JSON object required."}],
+                ),
+                400,
+            )
         result, status = _validation_payload(payload, config)
         return jsonify(result), status
 
@@ -1538,7 +2069,13 @@ class EditorModule(WebModule):
             return jsonify(error="No config available"), 500
         payload = request.get_json(silent=True)
         if not isinstance(payload, dict):
-            return jsonify(ok=False, errors=[{"code": "payload", "message": "JSON object required."}]), 400
+            return (
+                jsonify(
+                    ok=False,
+                    errors=[{"code": "payload", "message": "JSON object required."}],
+                ),
+                400,
+            )
         with _LOCK:
             normalized, errors, warnings = _normalize_graph(payload, config)
             if errors:
@@ -1553,6 +2090,7 @@ class EditorModule(WebModule):
                 )
             config.set("camera_configs", normalized["cameras"])
             config.set("plugins", normalized["plugins"])
+            config.set("utility_sources", normalized["utility_sources"])
             config.set("editor_graph", normalized["layout"])
             try:
                 config._rebuild_camera_configs()
@@ -1569,5 +2107,8 @@ class EditorModule(WebModule):
             graph=graph,
             palette=palette,
             restart_required=True,
-            note="Restart iSpy to apply camera, pipeline, tracker, utility, or frame-processor changes.",
+            note=(
+                "Restart iSpy to apply camera, pipeline, tracker, utility, or "
+                "frame-processor changes."
+            ),
         )

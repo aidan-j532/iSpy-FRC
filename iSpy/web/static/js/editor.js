@@ -1,61 +1,70 @@
 import {
-  ROW_Y,
-  ROW_LABELS,
-  NODE_SIZES,
+  COLUMNS,
+  COLUMN_LABELS,
+  COLUMN_X,
+  NODE_H,
+  NODE_W,
+  applyDefaults,
+  cameraNameError,
   clamp,
-  finite,
-  snap,
-  rowY,
-  nodeSize,
-  effectiveValue,
-  settingIsRequired,
-  gateActive,
+  clearSetting,
   completion,
-  connectionError,
-  edgeState,
+  connectedFlow,
+  deep,
   deriveEdges,
   edgePath,
-  ringPath,
+  firstEmptyCell,
   fitViewport,
-  uniqueCameraName,
-  nextOrder,
-  executionOrder,
-  chainReady as coreChainReady,
-  addGate,
-  removalPlan,
+  inputPorts,
+  layoutNodes,
   nodePayload,
+  nodeSize,
+  removalPlan,
+  renameCameraNodes,
+  sortedCameras,
+  sortedUtilities,
+  uniqueCameraName,
+  utilitySourceChange,
+  validateGraph,
+  valueIsBlank,
 } from "./editor_core.js";
 
 const state = {
   nodes: [],
   edges: [],
+  lanes: [],
+  utilities: [],
+  canvas: { width: 1440, height: 800 },
+  viewport: { x: 24, y: 24, zoom: 1 },
   palette: {
     cameras: [],
     pipelines: [],
     frame_processors: [],
     trackers: [],
     utilities: [],
+    replay_sessions: [],
   },
-  viewport: { x: 80, y: 30, zoom: 1 },
-  grid: 20,
   selected: new Set(),
   selectedEdge: null,
+  history: [],
+  future: [],
   dirty: false,
   restartRequired: false,
   busy: false,
-  history: [],
-  future: [],
-  editBefore: null,
+  admin: false,
+  configFile: "",
   paletteFilter: "",
+  paletteDrag: null,
+  dropLane: null,
+  hoverEdge: null,
   drag: null,
   pan: null,
-  connect: null,
   marquee: null,
+  settingEdit: null,
   serverErrors: [],
   serverWarnings: [],
-  spaceDown: false,
-  confirmResolve: null,
-  publishSources: [],
+  localErrors: [],
+  viewportDirty: false,
 };
 
 const el = {};
@@ -71,23 +80,28 @@ const esc = (value) =>
     }[char];
   });
 
-const deep = (value) => {
-  if (value === undefined) return undefined;
-  return JSON.parse(JSON.stringify(value));
-};
-
 const byId = (id) => state.nodes.find((node) => node.id === id);
 const getNodes = (type) => state.nodes.filter((node) => node.type === type);
-const getCamera = (name) =>
-  state.nodes.find((node) => node.type === "camera" && node.camera === name);
-const getPipeline = (camera) =>
-  state.nodes.find(
-    (node) => node.type === "pipeline" && node.camera === camera,
-  );
-const getProcessors = (camera) =>
-  state.nodes.filter(
-    (node) => node.type === "frame_processor" && node.camera === camera,
-  );
+const selectedNode = () =>
+  state.selected.size === 1 ? byId([...state.selected][0]) : null;
+const selectedNodes = () =>
+  [...state.selected].map((id) => byId(id)).filter(Boolean);
+
+function adminHeaders() {
+  const headers = { "Content-Type": "application/json" };
+  let token = "";
+  try {
+    token =
+      window.localStorage.getItem("ispyAdminToken") ||
+      window.localStorage.getItem("ISPY_ADMIN_TOKEN") ||
+      window.localStorage.getItem("adminToken") ||
+      "";
+  } catch (_error) {
+    token = "";
+  }
+  if (token) headers["X-iSpy-Admin-Token"] = token;
+  return headers;
+}
 
 function toast(message, type = "info") {
   if (typeof window.showToast === "function") {
@@ -99,8 +113,38 @@ function toast(message, type = "info") {
   }
 }
 
-function valueFor(node, key) {
-  return effectiveValue(node.schema || {}, node.settings || {}, key);
+function hasSetting(node, key) {
+  return Object.prototype.hasOwnProperty.call(node.settings || {}, key);
+}
+
+function definition(node, key) {
+  return node.schema?.[key] || {};
+}
+
+function defaultFor(node, key) {
+  if (Object.prototype.hasOwnProperty.call(node.defaults || {}, key)) {
+    return node.defaults[key];
+  }
+  const defn = definition(node, key);
+  return Object.prototype.hasOwnProperty.call(defn, "default")
+    ? defn.default
+    : undefined;
+}
+
+function hasMeaningfulDefault(node, key) {
+  const value = defaultFor(node, key);
+  return (
+    value !== undefined &&
+    !valueIsBlank(value, definition(node, key))
+  );
+}
+
+function displayValue(value) {
+  if (value === undefined) return "";
+  if (typeof value === "object" && value !== null) {
+    return JSON.stringify(value);
+  }
+  return String(value);
 }
 
 function modelPath(value) {
@@ -112,1127 +156,441 @@ function modelPath(value) {
 }
 
 function normalizeNode(raw) {
-  const node = {
+  const settings = deep(raw.settings || {});
+  return {
     ...raw,
-    settings: deep(raw.settings || {}),
+    settings,
     schema: deep(raw.schema || {}),
+    defaults: deep(raw.defaults || {}),
+    sources: Array.isArray(raw.sources) ? [...raw.sources] : [],
+    completion: completion(raw.schema || {}, settings),
     warnings: Array.isArray(raw.warnings) ? [...raw.warnings] : [],
   };
-  node.x = finite(raw.x, 0);
-  node.y = rowY(node.type);
-  node.order = Number.isFinite(Number(raw.order)) ? Number(raw.order) : 0;
-  node.completion = completion(node.schema, node.settings);
-  node.required = node.completion.required;
+}
+
+function updateCompletion(node) {
+  node.completion = completion(node.schema || {}, node.settings || {});
   return node;
 }
 
 function updateAllCompletions() {
-  for (const node of state.nodes) {
-    node.y = rowY(node.type);
-    node.completion = completion(node.schema || {}, node.settings || {});
-    node.required = node.completion.required;
-  }
+  for (const node of state.nodes) updateCompletion(node);
 }
 
-function normalizeViewport(raw) {
-  const viewport = raw && typeof raw === "object" ? raw : {};
-  return {
-    x: finite(viewport.x, 80),
-    y: finite(viewport.y, 30),
-    zoom: clamp(finite(viewport.zoom, 1), 0.25, 2.5),
-  };
-}
-
-function selectedNodes() {
-  return [...state.selected].map(byId).filter(Boolean);
-}
-
-function selectedNode() {
-  const nodes = selectedNodes();
-  return nodes.length === 1 ? nodes[0] : null;
-}
-
-function selectedCamera() {
-  for (const node of selectedNodes()) {
-    if (node.type === "camera") return node;
-    if (node.camera) {
-      const camera = getCamera(node.camera);
-      if (camera) return camera;
-    }
-  }
-  const cameras = getNodes("camera");
-  return cameras.length === 1 ? cameras[0] : null;
-}
-
-function chainReady() {
-  return coreChainReady(state.nodes);
-}
-
-function normalizeNodeOrder() {
-  const cameras = getNodes("camera");
-  const used = new Set();
-  const result = [];
-  for (const camera of cameras) {
-    result.push(camera);
-    used.add(camera.id);
-    const processors = executionOrder(getProcessors(camera.camera));
-    processors.forEach((node, index) => {
-      node.order = index;
-      result.push(node);
-      used.add(node.id);
-    });
-    const pipelines = state.nodes.filter(
-      (node) =>
-        node.type === "pipeline" && node.camera === camera.camera,
-    );
-    pipelines.forEach((node) => {
-      result.push(node);
-      used.add(node.id);
-    });
-  }
-  for (const type of ["tracker", "utility"]) {
-    const group = executionOrder(getNodes(type));
-    group.forEach((node, index) => {
-      node.order = index;
-      result.push(node);
-      used.add(node.id);
-    });
-  }
-  for (const node of state.nodes) {
-    if (!used.has(node.id)) result.push(node);
-  }
-  state.nodes = result;
-}
-
-function rebuildEdges() {
-  updateAllCompletions();
+function applyLayout() {
+  const result = layoutNodes(state.nodes);
+  state.lanes = result.lanes;
+  state.utilities = result.utilities;
+  state.canvas = result.canvas;
+  state.cameraOrder = result.cameraOrder;
+  state.utilityOrder = result.utilityOrder;
   state.edges = deriveEdges(state.nodes);
+  state.localErrors = validateGraph(state.nodes, state.edges);
+  return result;
 }
 
 function snapshot() {
-  return JSON.stringify({
-    nodes: state.nodes,
-    edges: state.edges,
+  return {
+    nodes: deep(state.nodes),
+    viewport: deep(state.viewport),
     selected: [...state.selected],
-  });
+    selectedEdge: state.selectedEdge,
+  };
+}
+
+function restore(snap) {
+  if (!snap) return;
+  state.nodes = deep(snap.nodes);
+  state.viewport = deep(snap.viewport);
+  state.selected = new Set(
+    (snap.selected || []).filter((id) =>
+      state.nodes.some((node) => node.id === id),
+    ),
+  );
+  state.selectedEdge = snap.selectedEdge || null;
+  state.settingEdit = null;
+  updateAllCompletions();
+  applyLayout();
+  state.dirty = true;
+  renderAll();
 }
 
 function pushHistory(before) {
   if (!before) return;
-  if (before !== snapshot()) {
-    state.history.push(before);
-    if (state.history.length > 100) state.history.shift();
+  state.history.push(before);
+  if (state.history.length > 80) state.history.shift();
+  state.future = [];
+}
+
+function mutate(fn, before = null) {
+  const prior = before || snapshot();
+  const result = fn();
+  if (result === false) return false;
+  pushHistory(prior);
+  state.dirty = true;
+  updateAllCompletions();
+  applyLayout();
+  renderAll();
+  return true;
+}
+
+function markViewportDirty() {
+  state.viewportDirty = true;
+  state.dirty = true;
+  updateDirtyText();
+}
+
+function updateDirtyText() {
+  if (!el.dirty) return;
+  el.dirty.textContent = state.dirty
+    ? "Unsaved lane changes"
+    : state.restartRequired
+      ? "Saved - restart required"
+      : "Saved";
+  el.dirty.classList.toggle("dirty", state.dirty);
+}
+
+// ---------------------------------------------------------------- API
+
+async function fetchGraph({ refresh = false, paletteOnly = false } = {}) {
+  const response = await fetch(
+    `/api/editor/graph${refresh ? "?refresh=1" : ""}`,
+    { cache: "no-store" },
+  );
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(data.error || `HTTP ${response.status}`);
+  }
+  state.palette = {
+    ...state.palette,
+    ...(data.palette || {}),
+    replay_sessions: data.palette?.replay_sessions || [],
+  };
+  state.admin = Boolean(data.admin);
+  state.configFile = data.config_file || "";
+  state.restartRequired = Boolean(
+    state.restartRequired || data.restart_required,
+  );
+  if (paletteOnly) {
+    renderPalette();
+    return data;
+  }
+  applyServerGraph(data.graph || {}, { resetHistory: true });
+  state.restartRequired = Boolean(data.restart_required);
+  renderPalette();
+  updateRestartBanner();
+  if (!data.graph?.layout_saved) {
+    requestAnimationFrame(() => fitGraph(false));
+  }
+  return data;
+}
+
+function applyServerGraph(graph, { resetHistory = false } = {}) {
+  state.nodes = (graph.nodes || []).map(normalizeNode);
+  state.viewport = {
+    x: Number(graph.viewport?.x) || 0,
+    y: Number(graph.viewport?.y) || 0,
+    zoom: Number(graph.viewport?.zoom) || 1,
+  };
+  state.selected = new Set();
+  state.selectedEdge = null;
+  state.settingEdit = null;
+  state.serverErrors = [];
+  state.serverWarnings = graph.warnings || [];
+  state.dirty = false;
+  state.viewportDirty = false;
+  if (resetHistory) {
+    state.history = [];
     state.future = [];
   }
+  updateAllCompletions();
+  applyLayout();
+  renderAll();
+  updateDirtyText();
 }
 
-function commitEdit() {
-  if (!state.editBefore) return;
-  const before = state.editBefore;
-  state.editBefore = null;
-  pushHistory(before);
-}
-
-function markDirty({ clearErrors = true } = {}) {
-  state.dirty = true;
-  if (clearErrors) {
+async function postGraph(url, label) {
+  if (state.busy) return;
+  state.busy = true;
+  updateToolbar();
+  const payload = nodePayload(
+    state.nodes,
+    state.edges,
+    state.viewport,
+    { cameraOrder: state.cameraOrder, utilityOrder: state.utilityOrder },
+  );
+  try {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: adminHeaders(),
+      body: JSON.stringify(payload),
+    });
+    const data = await response.json().catch(() => ({}));
+    state.serverErrors = Array.isArray(data.errors) ? data.errors : [];
+    state.serverWarnings = Array.isArray(data.warnings) ? data.warnings : [];
+    if (!response.ok) {
+      if (!state.serverErrors.length) {
+        state.serverErrors = [
+          {
+            code: "http",
+            message:
+              data.error ||
+              data.message ||
+              `${label} failed with HTTP ${response.status}.`,
+          },
+        ];
+      }
+      renderInspector();
+      renderStatus();
+      toast(state.serverErrors[0]?.message || `${label} failed.`, "error");
+      return false;
+    }
+    if (data.ok === false) {
+      renderInspector();
+      renderStatus();
+      toast(
+        state.serverErrors[0]?.message ||
+          data.error ||
+          `${label} failed validation.`,
+        "error",
+      );
+      return false;
+    }
     state.serverErrors = [];
-    state.serverWarnings = [];
+    state.serverWarnings = data.warnings || [];
+    if (label === "Save") {
+      if (data.graph) {
+        applyServerGraph(data.graph, { resetHistory: true });
+      } else {
+        state.dirty = false;
+      }
+      if (data.palette) {
+        state.palette = { ...state.palette, ...data.palette };
+        renderPalette();
+      }
+      state.restartRequired = Boolean(data.restart_required);
+      updateRestartBanner();
+      updateDirtyText();
+      toast("Pipeline saved. Restart iSpy to apply changes.", "success");
+    } else {
+      renderInspector();
+      toast(
+        state.serverErrors.length
+          ? `${state.serverErrors.length} validation issue(s).`
+          : "Graph is valid.",
+        state.serverErrors.length ? "error" : "success",
+      );
+    }
+    renderAll();
+    return true;
+  } catch (error) {
+    state.serverErrors = [
+      { code: "network", message: String(error.message || error) },
+    ];
+    renderInspector();
+    renderStatus();
+    toast(String(error.message || error), "error");
+    return false;
+  } finally {
+    state.busy = false;
+    updateToolbar();
   }
-  renderStatus();
 }
 
-function updateButtons() {
-  if (!el.undo) return;
-  el.undo.disabled = state.busy || state.history.length === 0;
-  el.redo.disabled = state.busy || state.future.length === 0;
-  el.save.disabled = state.busy;
-  el.validate.disabled = state.busy;
-  el.reload.disabled = state.busy;
-  el.save.textContent = state.busy ? "Working…" : "Save";
-}
-
-function setBusy(value) {
-  state.busy = Boolean(value);
-  updateButtons();
-  renderStatus();
-}
-
-function showRestartBanner() {
-  if (!el.restartBanner) return;
-  el.restartBanner.classList.toggle("visible", state.restartRequired);
-}
-
-function updateViewportLabels() {
-  if (el.zoomLabel) {
-    el.zoomLabel.textContent = `${Math.round(state.viewport.zoom * 100)}%`;
-  }
-  if (el.statusRight) {
-    el.statusRight.textContent = `Grid ${state.grid} · ${Math.round(
-      state.viewport.zoom * 100,
-    )}% · ${state.dirty ? "Unsaved changes" : "Saved"}`;
-  }
-}
-
-function applyViewport() {
-  if (!el.world) return;
-  el.world.style.transform = `translate(${state.viewport.x}px, ${state.viewport.y}px) scale(${state.viewport.zoom})`;
-  const step = Math.max(1, state.grid * state.viewport.zoom);
-  el.canvas.style.backgroundSize = `${step}px ${step}px`;
-  el.canvas.style.backgroundPosition = `${state.viewport.x}px ${state.viewport.y}px`;
-  updateViewportLabels();
-}
-
-function renderStatus() {
-  if (!el.statusLeft) return;
-  const incomplete = state.nodes.filter(
-    (node) => !node.completion?.complete,
-  ).length;
-  const errors = state.serverErrors.length;
-  const warnings =
-    state.serverWarnings.length +
-    state.nodes.reduce(
-      (total, node) => total + (node.warnings?.length || 0),
-      0,
-    );
-  const dotClass = errors || incomplete ? "bad" : warnings ? "warn" : "ok";
-  el.statusLeft.innerHTML = `<span class="status-dot ${dotClass}"></span>${
-    state.nodes.length
-  } nodes · ${
-    incomplete ? `${incomplete} incomplete` : "all complete"
-  }`;
-  el.statusMiddle.textContent = errors
-    ? `${errors} error${errors === 1 ? "" : "s"}`
-    : warnings
-      ? `${warnings} warning${warnings === 1 ? "" : "s"}`
-      : "";
-  el.statusMiddle.style.color = errors
-    ? "#fecaca"
-    : warnings
-      ? "#fde68a"
-      : "";
-  if (el.dirty) {
-    el.dirty.textContent = state.busy
-      ? "Saving…"
-      : state.dirty
-        ? "Unsaved changes"
-        : state.restartRequired
-          ? "Saved · restart required"
-          : "Saved";
-    el.dirty.style.color = state.dirty ? "#fde68a" : "";
-  }
-  updateViewportLabels();
-  updateButtons();
-}
+// ---------------------------------------------------------------- render
 
 function renderAll() {
-  renderPalette();
-  renderRows();
+  applyLayout();
+  renderBands();
+  renderLaneLabels();
+  renderHeaders();
   renderNodes();
   renderEdges();
   renderInspector();
   renderStatus();
+  updateToolbar();
+  updateDirtyText();
   applyViewport();
-  showRestartBanner();
+  renderDropState();
 }
 
-async function reloadGraph() {
-  if (state.busy) return;
-  if (
-    state.dirty &&
-    !(await confirmDialog(
-      "Discard unsaved changes?",
-      "Reloading reads the saved config and discards unsaved node, setting, and layout changes.",
-      "Reload",
-    ))
-  ) {
-    return;
-  }
-  await loadGraph({ first: false });
-}
-
-async function loadGraph({ first = false, silent = false } = {}) {
-  try {
-    const response = await fetch("/api/editor/graph", {
-      cache: "no-store",
-    });
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status}`);
-    }
-    const data = await response.json();
-    applyGraph(data, { first });
-    if (!silent) toast("Editor reloaded from config.", "info");
-  } catch (error) {
-    el.inspector.innerHTML = `<div class="validation-card"><h3>Editor unavailable</h3><div class="validation-line error"><span>Could not load /api/editor/graph: ${esc(
-      error.message,
-    )}</span></div></div>`;
-    el.statusLeft.textContent = "Graph load failed";
-    toast("Could not load the editor graph.", "error");
-  }
-}
-
-function applyGraph(data, { first = false } = {}) {
-  const graph = data.graph || {};
-  state.nodes = (graph.nodes || []).map(normalizeNode);
-  state.edges = (graph.edges || []).map((edge) => ({ ...edge }));
-  state.palette = data.palette || state.palette;
-  state.grid = clamp(finite(graph.layout?.grid, 20), 8, 80);
-  state.viewport = normalizeViewport(graph.layout?.viewport);
-  state.restartRequired = Boolean(data.restart_required);
-  state.dirty = false;
-  state.history = [];
-  state.future = [];
-  state.serverErrors = [];
-  state.serverWarnings = [];
-  state.selectedEdge = null;
-  const ids = new Set(state.nodes.map((node) => node.id));
-  state.selected = new Set(
-    [...state.selected].filter((id) => ids.has(id)),
+function applyViewport() {
+  if (!el.world) return;
+  const { x, y, zoom } = state.viewport;
+  el.world.style.transform = `translate(${x}px, ${y}px) scale(${zoom})`;
+  el.world.style.width = `${state.canvas.width}px`;
+  el.world.style.height = `${state.canvas.height}px`;
+  el.edges.setAttribute("width", String(state.canvas.width));
+  el.edges.setAttribute("height", String(state.canvas.height));
+  el.edges.setAttribute(
+    "viewBox",
+    `0 0 ${state.canvas.width} ${state.canvas.height}`,
   );
-  updateAllCompletions();
-  renderAll();
-  if (first && !graph.layout_saved) {
-    requestAnimationFrame(() => fitToNodes(false));
-  }
+  if (el.zoomLabel) el.zoomLabel.textContent = `${Math.round(zoom * 100)}%`;
+  renderHeaders();
+  renderDropState();
 }
 
-function renderPalette() {
-  const query = state.paletteFilter.trim().toLowerCase();
-  const groups = [
-    ["Cameras", state.palette.cameras || [], "camera"],
-    ["Pipelines", state.palette.pipelines || [], "pipeline"],
-    [
-      "Frame Processors",
-      state.palette.frame_processors || [],
-      "frame_processor",
-    ],
-    ["Trackers", state.palette.trackers || [], "tracker"],
-    ["Utilities", state.palette.utilities || [], "utility"],
-  ];
-  const camera = selectedCamera();
-  let html = "";
-  for (const [label, items, type] of groups) {
-    const filtered = items.filter((item) => {
-      if (!query) return true;
-      return `${item.name || ""} ${item.label || ""} ${item.doc || ""}`
-        .toLowerCase()
-        .includes(query);
-    });
-    if (!filtered.length) continue;
-    html += `<h3>${esc(label)} <span>${filtered.length}</span></h3>`;
-    for (const item of filtered) {
-      const name = item.name || item.label || "";
-      const dot = type === "frame_processor" ? "fp" : type;
-      const gate = addGate(state.nodes, type, { camera, plugin: name });
-      const locked = !gate.allowed;
-      const badges = [
-        locked ? "locked" : "",
-        item.template ? "template" : "",
-        item.beta ? "beta" : "",
-        item.needs_internet ? "internet" : "",
-      ].filter(Boolean);
-      const subtitle = (item.doc || item.class_name || "")
-        .replace(/\s+/g, " ")
-        .trim()
-        .slice(0, 80);
-      const detail = locked ? gate.reason : subtitle || name;
-      html += `<button class="palette-item ${
-        locked ? "locked" : ""
-      }" data-add-type="${esc(type)}" data-add-name="${esc(
-        name,
-      )}" ${locked ? 'disabled aria-disabled="true"' : ""} title="${esc(
-        detail,
-      )}">
-        <span class="palette-dot ${dot}"></span>
-        <span class="palette-copy"><b>${esc(
-          item.label || name,
-        )}</b><small>${esc(detail)}</small></span>
-        ${badges
-          .map((badge) => `<span class="field-badge">${esc(badge)}</span>`)
-          .join("")}
-      </button>`;
-    }
-  }
-  el.paletteList.innerHTML =
-    html || `<div class="palette-empty">No matching nodes.</div>`;
+function renderBands() {
+  if (!el.bands) return;
+  el.bands.innerHTML = COLUMNS.map(
+    (column, index) => `<div class="column-band ${index % 2 ? "alt" : ""}" data-column="${column}" style="left:${COLUMN_X[column] - 14}px;width:${NODE_W + 28}px;height:${state.canvas.height}px"></div>`,
+  ).join("");
 }
 
-function renderRows() {
-  const counts = {};
-  for (const node of state.nodes) {
-    counts[node.type] = (counts[node.type] || 0) + 1;
-  }
-  el.rows.innerHTML = Object.keys(ROW_Y)
-    .map((type) => {
-      const top = ROW_Y[type] - 28;
-      return `<div class="editor-row-band" style="top:${top}px;height:152px">
-        <span class="editor-row-label">${esc(
-          ROW_LABELS[type] || type,
-        )} · ${counts[type] || 0}</span>
-      </div>`;
-    })
-    .join("");
-}
-
-function iconSvg(type) {
-  const paths = {
-    camera:
-      '<circle cx="12" cy="12" r="3"></circle><path d="M4 7h3l1.5-2h7L17 7h3v12H4z"></path>',
-    frame_processor:
-      '<path d="M4 8h16v8H4z"></path><path d="M8 8V5M12 8V5M16 8V5M8 16v3M12 16v3M16 16v3"></path>',
-    pipeline:
-      '<path d="M4 6h8l4 6-4 6H4z"></path><path d="M16 12h4"></path>',
-    tracker:
-      '<path d="M12 3l7 4v5c0 4-3 7-7 9-4-2-7-5-7-9V7z"></path><circle cx="12" cy="11" r="2.4"></circle>',
-    utility:
-      '<path d="M12 3l2.2 4.6 5 .7-3.6 3.6.8 5-4.4-2.4-4.4 2.4.8-5L4.8 8.3l5-.7z"></path>',
-  };
-  return `<svg class="node-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${paths[type] || paths.utility}</svg>`;
-}
-
-function nodeChips(node) {
-  const chips = [];
-  if (node.type === "camera") {
-    chips.push(node.camera_type || "opencv");
-    if (!node.calibrated) chips.push("calibrate");
-  } else if (node.type === "frame_processor") {
-    chips.push(`#${(node.order ?? 0) + 1}`);
-    chips.push(node.camera || "");
-  } else if (node.type === "pipeline") {
-    chips.push(node.plugin || "pipeline");
-    if (node.beta) chips.push("beta");
-    if (node.requires_calibration && !node.calibrated) {
-      chips.push("calibration");
-    }
-  } else {
-    chips.push(`#${(node.order ?? 0) + 1}`);
-    chips.push("global");
-  }
-  if (node.needs_internet) chips.push("internet");
-  if (node.warnings?.length) chips.push("warning");
-  return chips
-    .filter(Boolean)
+function renderLaneLabels() {
+  if (!el.lanes) return;
+  el.lanes.innerHTML = state.lanes
     .map(
-      (chip) => {
-        const classes = ["node-chip"];
-        if (["calibrate", "calibration", "warning"].includes(chip)) {
-          classes.push("warn");
-        }
-        if (/^#\d+$/.test(chip)) classes.push("node-order");
-        return `<span class="${classes.join(" ")}" ${
-          classes.includes("node-order")
-            ? 'title="Execution order - drag horizontally to change it"'
-            : ""
-        }>${esc(chip)}</span>`;
-      },
+      (lane, index) => `<div class="lane-label" data-lane="${index}" style="left:${COLUMN_X.camera}px;top:${lane.y - 4}px;width:${NODE_W}px">
+        <span class="lane-index">${String(index + 1).padStart(2, "0")}</span>
+        <span>${esc(lane.camera)}</span>
+      </div>`,
     )
     .join("");
+}
+
+function renderHeaders() {
+  if (!el.headers) return;
+  const counts = {};
+  for (const column of COLUMNS) {
+    counts[column] = state.nodes.filter(
+      (node) => node.type === column,
+    ).length;
+  }
+  el.headers.innerHTML = COLUMNS.map((column) => {
+    const left = state.viewport.x + COLUMN_X[column] * state.viewport.zoom;
+    const width = NODE_W * state.viewport.zoom;
+    return `<div class="column-header" data-column="${column}" style="left:${left}px;width:${width}px">
+      <span class="column-name">${COLUMN_LABELS[column]}</span>
+      <span class="column-count">${counts[column]}</span>
+    </div>`;
+  }).join("");
+}
+
+function nodeSubtitle(node) {
+  if (node.type === "camera") {
+    const source = node.settings?.source;
+    return `${node.camera_type || "opencv"}${source !== undefined ? ` | ${displayValue(source)}` : ""}`;
+  }
+  if (node.type === "utility") {
+    return `${node.sources?.length || 0} input${node.sources?.length === 1 ? "" : "s"}`;
+  }
+  if (node.type === "pipeline") return node.plugin || "no pipeline";
+  return node.plugin || "";
+}
+
+function nodeFooter(node) {
+  if (["frame_processor", "tracker"].includes(node.type) && node.shared_count > 1) {
+    const names = node.shared_with || [];
+    return `<span title="${esc(names.join(", "))}">Shared with ${node.shared_count} lanes</span>`;
+  }
+  if (node.type === "utility" && node.needs_internet) {
+    return "<span>Internet required</span>";
+  }
+  if (node.type === "camera" && node.calibrated) {
+    return "<span>Calibrated</span>";
+  }
+  return `<span>${esc(node.plugin || node.camera_type || "")}</span>`;
 }
 
 function nodeHtml(node) {
-  const size = nodeSize(node.type);
-  const path = ringPath(node.type, size.w, size.h);
-  const percent = node.completion?.percent ?? 100;
+  const complete = node.completion?.complete;
   const selected = state.selected.has(node.id);
-  const error = state.serverErrors.some(
-    (item) => item.node === node.id,
-  );
-  const stateIcon = !node.completion?.complete
-    ? "×"
-    : node.warnings?.length
-      ? "!"
-      : "✓";
-  const progressTitle = !node.completion?.complete
-    ? `Missing required: ${(
-        node.completion?.missing_labels ||
-        node.completion?.missing ||
-        []
-      ).join(", ")}`
-    : node.completion?.total === 0
-      ? "No required fields"
-      : "All required fields complete";
-  const subtitle =
-    node.subtitle ||
-    (node.type === "camera"
-      ? node.camera_type || ""
-      : node.plugin || "");
-  const ports = `${
-    node.type !== "camera"
-      ? `<button class="port port-in" data-port-in="${esc(
-          node.id,
-        )}" title="Input"></button>`
-      : ""
-  }${
-    node.type !== "utility"
-      ? `<button class="port port-out" data-port-out="${esc(
-          node.id,
-        )}" title="Output"></button>`
-      : ""
-  }`;
-  return `<div class="node node-${node.type} ${
-    node.completion?.complete ? "complete" : "incomplete"
-  } ${selected ? "selected" : ""} ${
-    error ? "server-error" : ""
-  }" data-node-id="${esc(node.id)}" style="left:${node.x}px;top:${
-    node.y
-  }px;width:${size.w}px;height:${size.h}px" title="${esc(
-    node.id,
-  )}">
-    <svg class="node-ring" viewBox="0 0 ${size.w} ${size.h}" aria-hidden="true">
-      <path class="ring-track" d="${path}" pathLength="100"></path>
-      <path class="ring-progress" d="${path}" pathLength="100" stroke-dasharray="100" stroke-dashoffset="${
-        100 - percent
-      }"></path>
-    </svg>
-    <div class="node-body" data-drag-handle="${esc(node.id)}">
-      <div class="node-topline">${iconSvg(node.type)}<span class="node-label">${esc(
-        node.label,
-      )}</span></div>
-      <div class="node-sub">${esc(subtitle)}</div>
-      <div class="node-meta">${nodeChips(node)}</div>
-    </div>
-    <button class="node-menu" data-node-menu="${esc(
-      node.id,
-    )}" title="Node actions">⋯</button>
-    <div class="node-state ${
-      node.completion?.complete && node.warnings?.length ? "warn" : ""
-    }" title="${esc(progressTitle)}">${stateIcon}</div>
-    ${ports}
-  </div>`;
-}
-
-function ghostSpecs() {
-  const cameras = getNodes("camera");
-  const ghosts = [];
-  const cameraMax = cameras.length
-    ? Math.max(...cameras.map((node) => node.x))
-    : 0;
-  ghosts.push({
-    type: "camera",
-    camera: null,
-    x: snap(cameras.length ? cameraMax + 460 : 80),
-    label: "Add camera",
-    hint: "starts a chain",
-  });
-  for (const camera of cameras) {
-    const processors = getProcessors(camera.camera);
-    const pipeline = getPipeline(camera.camera);
-    const active =
-      state.selected.has(camera.id) ||
-      processors.some((node) => state.selected.has(node.id)) ||
-      (pipeline && state.selected.has(pipeline.id));
-    const lastX = processors.length
-      ? Math.max(...processors.map((node) => node.x))
-      : camera.x + 420;
-    if (
-      addGate(state.nodes, "pipeline", { camera }).allowed
-    ) {
-      ghosts.push({
-        type: "pipeline",
-        camera: camera.camera,
-        x: snap(Math.max(camera.x + 680, lastX + 260)),
-        label: "Add pipeline",
-        hint: "exactly one per camera",
-      });
-    }
-    if (
-      active &&
-      addGate(state.nodes, "frame_processor", { camera }).allowed
-    ) {
-      ghosts.push({
-        type: "frame_processor",
-        camera: camera.camera,
-        x: snap(
-          pipeline
-            ? Math.max(camera.x + 400, pipeline.x - 260)
-            : lastX + 240,
-        ),
-        label: "Add frame processor",
-        hint: "optional, ordered",
-      });
-    }
-  }
-  if (chainReady()) {
-    const trackers = getNodes("tracker");
-    const utilities = getNodes("utility");
-    const trackerMax = trackers.length
-      ? Math.max(...trackers.map((node) => node.x))
-      : 0;
-    const utilityMax = utilities.length
-      ? Math.max(...utilities.map((node) => node.x))
-      : 0;
-    ghosts.push({
-      type: "tracker",
-      camera: null,
-      x: snap(trackers.length ? trackerMax + 300 : 80),
-      label: "Add tracker",
-      hint: "global execution order",
-    });
-    ghosts.push({
-      type: "utility",
-      camera: null,
-      x: snap(utilities.length ? utilityMax + 300 : 80),
-      label: "Add utility",
-      hint: "runs after trackers",
-    });
-  }
-  return ghosts;
-}
-
-function ghostHtml(ghost) {
-  const size = nodeSize(ghost.type);
-  return `<div class="node-ghost" data-ghost-type="${esc(
-    ghost.type,
-  )}" data-ghost-camera="${esc(ghost.camera || "")}" style="left:${
-    ghost.x
-  }px;top:${rowY(ghost.type)}px;width:${size.w}px;height:${
-    size.h
-  }px" title="${esc(ghost.hint)}"><b>+ ${esc(
-    ghost.label,
-  )}</b><small>${esc(ghost.hint)}</small></div>`;
+  const missing = node.completion?.missing || [];
+  const utilityPorts =
+    node.type === "utility"
+      ? (node.sources || []).map((camera, index, list) => {
+          const top = ((index + 1) * 100) / (list.length + 1);
+          return `<div class="utility-port" style="top:${top}%">
+            <span class="port-dot input-dot"></span>
+            <span class="port-label">${esc(camera)}</span>
+          </div>`;
+        }).join("")
+      : "";
+  const input =
+    node.type === "camera"
+      ? ""
+      : node.type === "utility"
+        ? utilityPorts
+        : '<span class="node-port input-port" title="Input"></span>';
+  const output =
+    node.type === "utility"
+      ? ""
+      : '<span class="node-port output-port" title="Output"></span>';
+  const handle =
+    node.type === "camera"
+      ? '<button class="drag-handle lane-handle" type="button" title="Drag to reorder camera lane" aria-label="Reorder camera lane"><span></span><span></span><span></span><span></span><span></span><span></span></button>'
+      : node.type === "utility"
+        ? '<button class="drag-handle utility-handle" type="button" title="Drag to reorder utility" aria-label="Reorder utility"><span></span><span></span><span></span><span></span><span></span><span></span></button>'
+        : "";
+  return `<article class="node node-${node.type} ${selected ? "selected" : ""} ${complete ? "complete" : "incomplete"}" data-node-id="${esc(node.id)}" data-column="${node.type}" style="left:${node.x}px;top:${node.y}px;width:${node.w}px;height:${node.h}px">
+    <div class="node-accent"></div>
+    ${input}${output}
+    <header class="node-head">
+      <span class="node-kind">${COLUMN_LABELS[node.type]}</span>
+      ${handle}
+      <span class="node-status ${complete ? "ok" : "needs"}" title="${complete ? "Complete" : `Missing: ${esc(missing.join(", "))}`}"></span>
+    </header>
+    <div class="node-title">${esc(node.label || node.plugin || node.camera)}</div>
+    <div class="node-subtitle">${esc(nodeSubtitle(node))}</div>
+    <footer class="node-footer">${nodeFooter(node)}</footer>
+  </article>`;
 }
 
 function renderNodes() {
-  const html = state.nodes.map(nodeHtml).join("");
-  el.nodes.innerHTML = html + ghostSpecs().map(ghostHtml).join("");
+  if (!el.nodes) return;
+  el.nodes.innerHTML = state.nodes.map(nodeHtml).join("");
+  applyDropNodeState();
 }
 
-function refreshEdgeStates() {
-  for (const edge of state.edges) {
-    const source = byId(edge.from);
-    const target = byId(edge.to);
-    edge.state = edgeState(source, target, edge);
+function edgePathWithPorts(edge) {
+  const source = byId(edge.from);
+  const target = byId(edge.to);
+  if (!source || !target) return "";
+  const sourceSize = nodeSize(source.type);
+  const targetSize = nodeSize(target.type);
+  const sx = source.x + sourceSize.w;
+  const sy = source.y + sourceSize.h / 2;
+  const tx = Math.max(sx + 24, target.x);
+  let ty = target.y + targetSize.h / 2;
+  if (target.type === "utility") {
+    const port = inputPorts(target, state.nodes).find(
+      (item) => item.camera === source.camera,
+    );
+    if (port) ty = port.y;
   }
+  const bend = Math.max(36, (tx - sx) * 0.48);
+  return `M ${sx} ${sy} C ${sx + bend} ${sy}, ${tx - bend} ${ty}, ${tx} ${ty}`;
 }
 
 function renderEdges() {
-  refreshEdgeStates();
-  const colors = {
-    dashed: "#f87171",
-    half: "#fbbf24",
-    complete: "#34d399",
-    invalid: "#f87171",
-  };
-  const defs = `<defs>${Object.entries(colors)
-    .map(
-      ([name, color]) =>
-        `<marker id="editor-arrow-${name}" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="${color}"></path></marker>`,
-    )
-    .join("")}</defs>`;
+  if (!el.edges) return;
   const paths = state.edges
     .map((edge) => {
       const source = byId(edge.from);
       const target = byId(edge.to);
       if (!source || !target) return "";
-      const d = edgePath(source, target);
       const selected = state.selectedEdge === edge.id;
-      return `<g data-edge-id="${esc(edge.id)}" class="${
-        selected ? "edge-selected" : ""
-      }">
-        <path class="edge-hit" d="${d}"></path>
-        <path class="edge-visible edge-${esc(
-          edge.state,
-        )}" d="${d}" marker-end="url(#editor-arrow-${esc(
-          edge.state,
-        )})"></path>
-      </g>`;
+      const stateClass = edge.state || "incomplete";
+      return `<path class="edge ${selected ? "selected" : ""} state-${esc(stateClass)}" data-edge-id="${esc(edge.id)}" d="${edgePathWithPorts(edge)}"></path>`;
     })
     .join("");
-  el.edges.innerHTML = defs + paths;
-}
-
-function screenToWorld(clientX, clientY) {
-  const rect = el.canvas.getBoundingClientRect();
-  return {
-    x: (clientX - rect.left - state.viewport.x) / state.viewport.zoom,
-    y: (clientY - rect.top - state.viewport.y) / state.viewport.zoom,
-  };
-}
-
-function worldToScreen(x, y) {
-  const rect = el.canvas.getBoundingClientRect();
-  return {
-    x: rect.left + state.viewport.x + x * state.viewport.zoom,
-    y: rect.top + state.viewport.y + y * state.viewport.zoom,
-  };
-}
-
-function fitToNodes(showMessage = true) {
-  const width = el.canvas.clientWidth;
-  const height = el.canvas.clientHeight;
-  if (!state.nodes.length) {
-    state.viewport = { x: 80, y: 30, zoom: 1 };
-  } else {
-    state.viewport = fitViewport(state.nodes, width, height);
-  }
-  applyViewport();
-  renderStatus();
-  if (showMessage) toast("Fitted graph to the canvas.", "info");
-}
-
-function zoomAt(factor, clientX, clientY) {
-  const rect = el.canvas.getBoundingClientRect();
-  const px = clientX - rect.left;
-  const py = clientY - rect.top;
-  const world = screenToWorld(clientX, clientY);
-  const next = clamp(state.viewport.zoom * factor, 0.25, 2.5);
-  state.viewport.zoom = next;
-  state.viewport.x = px - world.x * next;
-  state.viewport.y = py - world.y * next;
-  applyViewport();
-  renderStatus();
-}
-
-function resetViewport() {
-  state.viewport = { x: 80, y: 30, zoom: 1 };
-  applyViewport();
-  renderStatus();
-}
-
-function selectOnly(id) {
-  state.selected.clear();
-  state.selectedEdge = null;
-  if (id) state.selected.add(id);
-  renderNodes();
-  renderInspector();
-  renderStatus();
-}
-
-function toggleSelection(id) {
-  state.selectedEdge = null;
-  if (state.selected.has(id)) state.selected.delete(id);
-  else state.selected.add(id);
-  renderNodes();
-  renderInspector();
-  renderStatus();
-}
-
-function clearSelection() {
-  state.selected.clear();
-  state.selectedEdge = null;
-  renderNodes();
-  renderInspector();
-  renderStatus();
-}
-
-function focusNode(id) {
-  const node = byId(id);
-  if (!node) return;
-  state.selected = new Set([id]);
-  state.selectedEdge = null;
-  const size = nodeSize(node.type);
-  const width = el.canvas.clientWidth;
-  const height = el.canvas.clientHeight;
-  const zoom = state.viewport.zoom;
-  state.viewport.x = width / 2 - (node.x + size.w / 2) * zoom;
-  state.viewport.y = height / 2 - (node.y + size.h / 2) * zoom;
-  renderNodes();
-  renderEdges();
-  renderInspector();
-  renderStatus();
-  applyViewport();
-}
-
-function startPan(event) {
-  state.pan = {
-    startX: event.clientX,
-    startY: event.clientY,
-    vx: state.viewport.x,
-    vy: state.viewport.y,
-  };
-  el.canvas.classList.add("panning");
-  el.canvas.setPointerCapture?.(event.pointerId);
-}
-
-function startMarquee(event) {
-  const rect = el.canvas.getBoundingClientRect();
-  state.marquee = {
-    startX: event.clientX,
-    startY: event.clientY,
-    rect,
-    additive: event.shiftKey || event.ctrlKey || event.metaKey,
-    moved: false,
-  };
-  el.marquee.hidden = false;
-  el.marquee.style.left = `${event.clientX - rect.left}px`;
-  el.marquee.style.top = `${event.clientY - rect.top}px`;
-  el.marquee.style.width = "0px";
-  el.marquee.style.height = "0px";
-  event.preventDefault();
-}
-
-function onCanvasPointerDown(event) {
-  if (event.button !== 0) return;
-  if (
-    event.target.closest(
-      ".node, .node-ghost, .edge-hit, .node-menu, .port",
-    )
-  ) {
-    return;
-  }
-  closeContextMenu();
-  if (event.shiftKey) {
-    startMarquee(event);
-  } else {
-    startPan(event);
-  }
-}
-
-function onWheel(event) {
-  event.preventDefault();
-  const factor = Math.exp(-event.deltaY * 0.0015);
-  if (event.ctrlKey || event.metaKey) {
-    zoomAt(factor, event.clientX, event.clientY);
-    return;
-  }
-  if (event.shiftKey) {
-    state.viewport.x -= event.deltaY || event.deltaX;
-  } else {
-    state.viewport.x -= event.deltaX;
-    state.viewport.y -= event.deltaY;
-  }
-  applyViewport();
-  renderStatus();
-}
-
-function startDrag(event, node) {
-  if (event.button !== 0) return;
-  if (event.target.closest("button, .port")) return;
-  event.preventDefault();
-  event.stopPropagation();
-  const additive = event.shiftKey || event.ctrlKey || event.metaKey;
-  if (additive) {
-    toggleSelection(node.id);
-    if (!state.selected.has(node.id)) return;
-  } else if (!state.selected.has(node.id)) {
-    selectOnly(node.id);
-  }
-  if (!state.selected.has(node.id)) return;
-  const positions = new Map();
-  for (const id of state.selected) {
-    const selected = byId(id);
-    if (selected) positions.set(id, selected.x);
-  }
-  state.drag = {
-    before: snapshot(),
-    startX: event.clientX,
-    positions,
-    moved: false,
-  };
-  for (const id of positions.keys()) {
-    const nodeEl = el.nodes.querySelector(`[data-node-id="${id}"]`);
-    nodeEl?.classList.add("dragging");
-  }
-}
-
-function nodeAtClientPoint(clientX, clientY) {
-  const nodeEl = document
-    .elementFromPoint(clientX, clientY)
-    ?.closest("[data-node-id]");
-  return nodeEl ? byId(nodeEl.dataset.nodeId) : null;
-}
-
-function clearConnectHover() {
-  el.nodes
-    .querySelectorAll(".connect-target, .connect-invalid")
-    .forEach((node) => {
-      node.classList.remove("connect-target", "connect-invalid");
-    });
-  const temp = document.getElementById("editor-temp-edge");
-  temp?.classList.remove("edge-temp-valid", "edge-temp-invalid");
-}
-
-function updateConnectHover(clientX, clientY) {
-  if (!state.connect) return;
-  clearConnectHover();
-  const source = byId(state.connect.sourceId);
-  const target = nodeAtClientPoint(clientX, clientY);
-  const temp = document.getElementById("editor-temp-edge");
-  if (!source || !target || target.id === source.id) {
-    state.connect.hoverId = null;
-    state.connect.error = "";
-    return;
-  }
-  const error = connectionError(
-    source,
-    target,
-    state.nodes,
-    state.edges,
-  );
-  state.connect.hoverId = target.id;
-  state.connect.error = error;
-  el.nodes
-    .querySelector(`[data-node-id="${target.id}"]`)
-    ?.classList.add(error ? "connect-invalid" : "connect-target");
-  temp?.classList.add(error ? "edge-temp-invalid" : "edge-temp-valid");
-}
-
-function updateTempEdge(clientX, clientY) {
-  if (!state.connect) return;
-  const source = byId(state.connect.sourceId);
-  const temp = document.getElementById("editor-temp-edge");
-  if (!source || !temp) return;
-  const size = nodeSize(source.type);
-  const sx = source.x + size.w;
-  const sy = source.y + size.h / 2;
-  const point = screenToWorld(clientX, clientY);
-  const bend = Math.max(40, Math.abs(point.x - sx) * 0.42);
-  temp.setAttribute(
-    "d",
-    `M ${sx} ${sy} C ${sx + bend} ${sy}, ${
-      point.x - bend
-    } ${point.y}, ${point.x} ${point.y}`,
-  );
-}
-
-function startConnect(event, node) {
-  if (!node) return;
-  event.preventDefault();
-  event.stopPropagation();
-  if (!node.completion?.complete) {
-    toast("Configure this node before connecting it.", "warning");
-    return;
-  }
-  cancelConnect();
-  state.connect = { sourceId: node.id, hoverId: null, error: "" };
-  el.canvas.classList.add("connecting");
-  const sourceEl = el.nodes.querySelector(
-    `[data-node-id="${node.id}"] .port-out`,
-  );
-  sourceEl?.classList.add("active");
-  const path = document.createElementNS(
-    "http://www.w3.org/2000/svg",
-    "path",
-  );
-  path.setAttribute("id", "editor-temp-edge");
-  path.setAttribute("class", "edge-temp");
-  el.edges.appendChild(path);
-  updateTempEdge(event.clientX, event.clientY);
-}
-
-function cancelConnect() {
-  state.connect = null;
-  document.getElementById("editor-temp-edge")?.remove();
-  el.canvas.classList.remove("connecting");
-  clearConnectHover();
-  el.nodes
-    .querySelectorAll(".port-out.active")
-    .forEach((port) => port.classList.remove("active"));
-}
-
-function finishConnect(event) {
-  if (!state.connect) return;
-  const source = byId(state.connect.sourceId);
-  const target = nodeAtClientPoint(event.clientX, event.clientY);
-  const error =
-    source && target
-      ? connectionError(source, target, state.nodes, state.edges)
-      : "";
-  cancelConnect();
-  renderNodes();
-  if (!source) return;
-  if (!target) return;
-  if (error) {
-    toast(`Connection rejected: ${error}`, "error");
-    return;
-  }
-  const before = snapshot();
-  state.edges.push({
-    id: `e:${source.id}->${target.id}`,
-    from: source.id,
-    to: target.id,
-    kind: "flow",
-    state: edgeState(source, target),
-  });
-  pushHistory(before);
-  markDirty();
-  renderNodes();
-  renderEdges();
-  renderInspector();
-  toast(`Connected ${source.label} to ${target.label}.`, "success");
-}
-
-function onNodesPointerDown(event) {
-  const outPort = event.target.closest("[data-port-out]");
-  if (outPort) {
-    startConnect(event, byId(outPort.dataset.portOut));
-    return;
-  }
-  if (event.target.closest("[data-port-in]")) {
-    event.stopPropagation();
-    return;
-  }
-  if (event.target.closest("[data-node-menu]")) {
-    event.stopPropagation();
-    return;
-  }
-  const ghost = event.target.closest("[data-ghost-type]");
-  if (ghost) {
-    event.preventDefault();
-    event.stopPropagation();
-    openPicker(
-      ghost.dataset.ghostType,
-      ghost.dataset.ghostCamera || null,
-    );
-    return;
-  }
-  const nodeEl = event.target.closest("[data-node-id]");
-  if (!nodeEl) return;
-  const node = byId(nodeEl.dataset.nodeId);
-  if (!node) return;
-  startDrag(event, node);
-}
-
-function onNodesClick(event) {
-  const menu = event.target.closest("[data-node-menu]");
-  if (menu) {
-    event.preventDefault();
-    event.stopPropagation();
-    const node = byId(menu.dataset.nodeMenu);
-    if (!node) return;
-    if (!state.selected.has(node.id)) selectOnly(node.id);
-    const rect = menu.getBoundingClientRect();
-    openContextMenu(rect.left, rect.bottom + 4, node);
-  }
-}
-
-function onNodesContext(event) {
-  const nodeEl = event.target.closest("[data-node-id]");
-  if (!nodeEl) return;
-  event.preventDefault();
-  const node = byId(nodeEl.dataset.nodeId);
-  if (!node) return;
-  if (!state.selected.has(node.id)) selectOnly(node.id);
-  openContextMenu(event.clientX, event.clientY, node);
-}
-
-function onEdgeClick(event) {
-  const group = event.target.closest("[data-edge-id]");
-  if (!group) return;
-  event.stopPropagation();
-  state.selected.clear();
-  state.selectedEdge = group.dataset.edgeId;
-  renderNodes();
-  renderEdges();
-  renderInspector();
-  renderStatus();
-}
-
-function onPointerMove(event) {
-  if (state.drag) {
-    const dx = (event.clientX - state.drag.startX) / state.viewport.zoom;
-    if (Math.abs(dx) > 1) state.drag.moved = true;
-    for (const [id, startX] of state.drag.positions) {
-      const node = byId(id);
-      if (!node) continue;
-      node.x = snap(startX + dx, state.grid);
-      const nodeEl = el.nodes.querySelector(
-        `[data-node-id="${id}"]`,
-      );
-      if (nodeEl) nodeEl.style.left = `${node.x}px`;
-    }
-    renderEdges();
-    return;
-  }
-  if (state.pan) {
-    state.viewport.x =
-      state.pan.vx + (event.clientX - state.pan.startX);
-    state.viewport.y =
-      state.pan.vy + (event.clientY - state.pan.startY);
-    applyViewport();
-    return;
-  }
-  if (state.marquee) {
-    const left = Math.min(state.marquee.startX, event.clientX);
-    const top = Math.min(state.marquee.startY, event.clientY);
-    const width = Math.abs(event.clientX - state.marquee.startX);
-    const height = Math.abs(event.clientY - state.marquee.startY);
-    state.marquee.moved = width > 3 || height > 3;
-    const rect = state.marquee.rect;
-    el.marquee.style.left = `${left - rect.left}px`;
-    el.marquee.style.top = `${top - rect.top}px`;
-    el.marquee.style.width = `${width}px`;
-    el.marquee.style.height = `${height}px`;
-    return;
-  }
-  if (state.connect) {
-    updateConnectHover(event.clientX, event.clientY);
-    updateTempEdge(event.clientX, event.clientY);
-  }
-}
-
-function finishMarquee(event) {
-  if (!state.marquee) return;
-  const marquee = state.marquee;
-  state.marquee = null;
-  el.marquee.hidden = true;
-  if (!marquee.moved) return;
-  const left = Math.min(marquee.startX, event.clientX);
-  const top = Math.min(marquee.startY, event.clientY);
-  const right = Math.max(marquee.startX, event.clientX);
-  const bottom = Math.max(marquee.startY, event.clientY);
-  if (!marquee.additive) state.selected.clear();
-  for (const node of state.nodes) {
-    const screen = worldToScreen(node.x, node.y);
-    const size = nodeSize(node.type);
-    const nodeRight = screen.x + size.w * state.viewport.zoom;
-    const nodeBottom = screen.y + size.h * state.viewport.zoom;
-    if (
-      nodeRight >= left &&
-      screen.x <= right &&
-      nodeBottom >= top &&
-      screen.y <= bottom
-    ) {
-      state.selected.add(node.id);
-    }
-  }
-  state.selectedEdge = null;
-  renderNodes();
-  renderInspector();
-  renderStatus();
-}
-
-function onPointerUp(event) {
-  if (state.drag) {
-    const drag = state.drag;
-    state.drag = null;
-    el.nodes
-      .querySelectorAll(".dragging")
-      .forEach((node) => node.classList.remove("dragging"));
-    if (drag.moved) {
-      normalizeNodeOrder();
-      rebuildEdges();
-      pushHistory(drag.before);
-      markDirty();
-      renderAll();
-    } else {
-      renderNodes();
-      renderInspector();
-    }
-    return;
-  }
-  if (state.pan) {
-    state.pan = null;
-    el.canvas.classList.remove("panning");
-    return;
-  }
-  if (state.marquee) {
-    finishMarquee(event);
-    return;
-  }
-  if (state.connect) {
-    finishConnect(event);
-  }
+  el.edges.innerHTML = paths;
 }
 
 function renderInspector() {
   if (!el.inspector) return;
   if (state.selectedEdge) {
-    const edge = state.edges.find(
-      (item) => item.id === state.selectedEdge,
-    );
+    const edge = state.edges.find((item) => item.id === state.selectedEdge);
     if (edge) {
-      el.inspector.innerHTML = edgeInspectorHtml(edge);
+      const source = byId(edge.from);
+      const target = byId(edge.to);
+      el.inspector.innerHTML = `<div class="inspector-head"><div><span class="eyebrow">Connection</span><h2>${esc(source?.label || "?")} <span class="muted">to</span> ${esc(target?.label || "?")}</h2></div></div>
+        <div class="inspector-card"><div class="kv"><span>From</span><b>${COLUMN_LABELS[source?.type] || "?"} | ${esc(source?.label || "?")}</b></div>
+        <div class="kv"><span>To</span><b>${COLUMN_LABELS[target?.type] || "?"} | ${esc(target?.label || "?")}</b></div>
+        <div class="kv"><span>Lane</span><b>${esc(source?.camera || target?.camera || "global")}</b></div></div>
+        <p class="inspector-hint">Connections are generated from the fixed column order and utility inputs. Change a utility's inputs or remove a node to rewire.</p>`;
       return;
     }
     state.selectedEdge = null;
@@ -1240,1025 +598,1586 @@ function renderInspector() {
   const nodes = selectedNodes();
   if (!nodes.length) {
     el.inspector.innerHTML = overviewHtml();
+    bindInspectorActions();
     return;
   }
   if (nodes.length > 1) {
-    el.inspector.innerHTML = multiSelectionHtml(nodes);
+    el.inspector.innerHTML = multiInspectorHtml(nodes);
+    bindInspectorActions();
     return;
   }
-  el.inspector.innerHTML = singleNodeHtml(nodes[0]);
+  el.inspector.innerHTML = singleInspectorHtml(nodes[0]);
+  bindInspectorActions();
+}
+
+function errorsForNode(node) {
+  return [...state.serverErrors, ...state.localErrors].filter(
+    (error) =>
+      error.node === node.id ||
+      (error.node && node.id.endsWith(`:${error.node}`)),
+  );
 }
 
 function overviewHtml() {
-  const incomplete = state.nodes.filter(
-    (node) => !node.completion?.complete,
-  ).length;
-  const cameraCount = getNodes("camera").length;
-  const trackerCount = getNodes("tracker").length;
-  const utilityCount = getNodes("utility").length;
-  const warnings =
-    state.serverWarnings.length +
-    state.nodes.reduce(
-      (total, node) => total + (node.warnings?.length || 0),
-      0,
-    );
-  return `<div class="inspector-head"><div><h2>Editor overview</h2><div class="field-help">Click a node to inspect it. Drag it to move it.</div></div></div>
-    <div class="overview-grid">
-      <div class="overview-stat"><b>${cameraCount}</b><span>camera${cameraCount === 1 ? "" : "s"}</span></div>
-      <div class="overview-stat"><b>${incomplete}</b><span>incomplete node${incomplete === 1 ? "" : "s"}</span></div>
-      <div class="overview-stat"><b>${trackerCount}</b><span>tracker${trackerCount === 1 ? "" : "s"}</span></div>
-      <div class="overview-stat"><b>${utilityCount}</b><span>utilit${utilityCount === 1 ? "y" : "ies"}</span></div>
+  const counts = Object.fromEntries(
+    COLUMNS.map((column) => [
+      column,
+      state.nodes.filter((node) => node.type === column).length,
+    ]),
+  );
+  const errors = [...state.serverErrors, ...state.localErrors];
+  const warnings = state.serverWarnings;
+  return `<div class="inspector-head"><div><span class="eyebrow">Pipeline</span><h2>Lane overview</h2><p class="muted">Camera -> Frame Processor -> Pipeline -> Tracker -> Utility</p></div></div>
+    <div class="lane-summary">${COLUMNS.map(
+      (column) =>
+        `<div class="summary-cell"><span>${COLUMN_LABELS[column]}</span><b>${counts[column]}</b></div>`,
+    ).join("")}</div>
+    <div class="inspector-card">
+      <div class="kv"><span>Cameras</span><b>${counts.camera} lane${counts.camera === 1 ? "" : "s"}</b></div>
+      <div class="kv"><span>Utilities</span><b>${counts.utility}</b></div>
+      <div class="kv"><span>Restart</span><b>${state.restartRequired ? "Required" : "Not required"}</b></div>
     </div>
-    ${
-      warnings
-        ? `<div class="calibration-card">${warnings} warning${
-            warnings === 1 ? "" : "s"
-          } need attention. Run Validate for details.</div>`
-        : ""
-    }
-    <div class="hint-box">
-      <b>Flow:</b> Camera → Frame Processors → Pipeline → Trackers → Utilities.<br />
-      Required fields gate the next row. A red dashed outline is incomplete; a
-      green check is complete. Use <kbd>Ctrl</kbd>+<kbd>S</kbd> to save and
-      <kbd>F</kbd> to fit the canvas.
-    </div>
-    <div class="inspector-actions">
-      <button data-action="validate">Validate</button>
-      <button data-action="add-camera">Add camera</button>
-      <button data-action="help">Shortcuts</button>
-    </div>
-    ${validationPanelHtml()}`;
+    ${errorListHtml(errors, warnings)}
+    <div class="inspector-hint">
+      <p>Click a node to edit it. Drag the camera handle to reorder lanes. Drag utility handles to reorder global utilities.</p>
+      <p>Palette items can be clicked or dragged into a lane. A filled cell is replaced; every change can be undone.</p>
+    </div>`;
 }
 
-function multiSelectionHtml(nodes) {
-  return `<div class="inspector-head"><div><h2>${
-    nodes.length
-  } nodes selected</h2><div class="field-help">Drag any selected node to move the group horizontally. Rows stay locked.</div></div></div>
-    <div class="hint-box">Changing a setting updates only the primary node. Use one node at a time for detailed settings.</div>
-    ${nodes
-      .map(
-        (node) => `<button class="picker-item" data-action="focus-node" data-node-id="${esc(
-          node.id,
-        )}"><span class="palette-dot ${
-          node.type === "frame_processor" ? "fp" : node.type
-        }"></span><span>${esc(node.label)}</span><small>${esc(
-          node.type.replaceAll("_", " "),
-        )}</small></button>`,
-      )
-      .join("")}
-    <div class="inspector-actions">
-      <button class="danger" data-action="remove-selected">Remove selected</button>
-      <button data-action="focus-node" data-node-id="${esc(
-        nodes[0].id,
-      )}">Inspect first</button>
-    </div>
-    ${validationPanelHtml()}`;
-}
-
-function edgeInspectorHtml(edge) {
-  const source = byId(edge.from);
-  const target = byId(edge.to);
-  return `<div class="inspector-head"><div><h2>Connection</h2><div class="field-help">${esc(
-    source?.label || edge.from,
-  )} → ${esc(target?.label || edge.to)}</div></div><span class="type-badge">${esc(
-    edge.state,
-  )}</span></div>
-    <div class="hint-box">
-      Connections are validated against node type, camera ownership, supported
-      pipelines, duplicates, and cycles. Structural flow is rebuilt from the
-      camera and global execution-order config.
-    </div>
-    ${
-      edge.warning
-        ? `<div class="calibration-card">${esc(edge.warning)}</div>`
-        : ""
-    }
-    <div class="inspector-actions">
-      <button data-action="clear-edge">Clear selection</button>
-    </div>
-    ${validationPanelHtml()}`;
-}
-
-function singleNodeHtml(node) {
-  const typeLabel = node.type.replaceAll("_", " ");
-  const sections = schemaSections(node.schema || {});
-  return `<div class="inspector-head">
-      <div><h2>${esc(node.label)}</h2><div class="field-help">${esc(
-        node.id,
-      )}</div></div>
-      <span class="type-badge">${esc(typeLabel)}</span>
-    </div>
-    ${progressCard(node)}
-    ${nodeWarningsHtml(node)}
-    ${calibrationCard(node)}
-    ${sections
-      .map(
-        ([title, fields]) =>
-          `<div class="inspector-section"><h3>${esc(
-            title,
-          )}</h3>${fields
-            .map(([key, defn]) => fieldHtml(key, defn, node))
-            .join("")}</div>`,
-      )
-      .join("")}
-    <div class="inspector-actions">
-      <button data-action="validate">Validate</button>
-      ${
-        node.type === "camera"
-          ? `<button data-action="duplicate-node">Duplicate</button>`
-          : ""
-      }
-      <button class="danger" data-action="remove-node">Remove</button>
-    </div>
-    ${validationPanelHtml()}
-    <div class="hint-box">${
-      node.type === "frame_processor"
-        ? "Frame-processor settings are shared by every camera that uses this processor. Assignment order is the execution order."
-        : node.type === "tracker"
-          ? "Trackers are global. Horizontal order is execution order; all pipelines feed into the first tracker."
-          : node.type === "utility"
-            ? "Utilities are global and run after trackers. Horizontal order is execution order."
-            : node.type === "pipeline"
-              ? "Each camera has exactly one pipeline. Calibration is configured on the Cameras page."
-              : "The camera starts the chain. Source and camera settings sync with the Cameras page."
-    }</div>`;
-}
-
-function progressCard(node) {
-  const progress = node.completion || completion(node.schema, node.settings);
-  const missing = progress.missing || [];
-  return `<div class="progress-card ${progress.complete ? "complete" : ""}">
-    <div class="progress-top"><b>${
-      progress.total === 0
-        ? "No required fields"
-        : progress.complete
-          ? "Complete"
-          : `${progress.done}/${progress.total} required`
-    }</b><span style="margin-left:auto">${progress.percent}%</span></div>
-    <div class="progress-track"><div class="progress-fill" style="width:${progress.percent}%"></div></div>
-    ${
-      missing.length
-        ? `<ul class="missing-list">${missing
-            .map(
-              (key) =>
-                `<li>${esc(
-                  node.schema?.[key]?.label || key,
-                )}</li>`,
-            )
-            .join("")}</ul>`
-        : `<div class="field-help">${
-            progress.total === 0
-              ? "This node has no required settings."
-              : "All required settings are set."
-          }</div>`
-    }
-  </div>`;
-}
-
-function nodeWarningsHtml(node) {
-  const warnings = node.warnings || [];
-  if (!warnings.length) return "";
-  return `<div class="calibration-card">${warnings
-    .map((warning) => `<div>${esc(warning)}</div>`)
+function errorListHtml(errors, warnings = []) {
+  if (!errors.length && !warnings.length) {
+    return '<div class="inspector-ok">No validation problems.</div>';
+  }
+  return `<div class="issue-list">${errors
+    .map(
+      (error) =>
+        `<button type="button" class="issue issue-error" data-issue-node="${esc(error.node || "")}"><span class="issue-dot"></span><span>${esc(error.message)}</span></button>`,
+    )
+    .join("")}${warnings
+    .map(
+      (warning) =>
+        `<button type="button" class="issue issue-warning" data-issue-node="${esc(warning.node || "")}"><span class="issue-dot"></span><span>${esc(warning.message)}</span></button>`,
+    )
     .join("")}</div>`;
 }
 
-function calibrationCard(node) {
-  if (node.type === "camera") {
-    const calibrated = Boolean(node.calibrated);
-    return `<div class="calibration-card ${
-      calibrated ? "ok" : ""
-    }">Camera calibration: ${
-      calibrated ? "configured" : "not configured"
-    }. <a href="/cameras">Open Cameras</a></div>`;
-  }
-  if (node.type !== "pipeline") return "";
-  if (!node.requires_calibration) return "";
-  const sections = node.calibration_sections || [];
-  return `<div class="calibration-card ${
-    node.calibrated ? "ok" : ""
-  }">
-    <b>Calibration ${node.calibrated ? "configured" : "required"}</b>
+function multiInspectorHtml(nodes) {
+  return `<div class="inspector-head"><div><span class="eyebrow">Selection</span><h2>${nodes.length} nodes</h2><p class="muted">Shift-click to add or remove nodes from the selection.</p></div></div>
+    <div class="inspector-card">${nodes
+      .map(
+        (node) =>
+          `<div class="kv"><span>${COLUMN_LABELS[node.type]}</span><b>${esc(node.label || node.plugin)}</b></div>`,
+      )
+      .join("")}</div>
+    <div class="inspector-actions"><button data-inspector-action="use-defaults-selection">Use Defaults</button><button class="danger" data-inspector-action="remove-selection">Remove</button></div>`;
+}
+
+function singleInspectorHtml(node) {
+  const errors = errorsForNode(node);
+  const missing = node.completion?.missing || [];
+  const shared =
+    ["frame_processor", "tracker", "utility"].includes(node.type) &&
+    node.shared_count > 1;
+  const rename =
+    node.type === "camera"
+      ? `<label class="field"><span class="field-label">Camera name</span><input type="text" data-camera-rename="${esc(node.camera)}" value="${esc(node.camera)}" /></label>`
+      : "";
+  const sourcePicker =
+    node.type === "utility" ? utilitySourcesHtml(node) : "";
+  const actions = `<div class="inspector-actions">
+    <button data-inspector-action="use-defaults">Use Defaults</button>
+    <button class="danger" data-inspector-action="remove">Remove</button>
+  </div>`;
+  return `<div class="inspector-head"><div><span class="eyebrow">${COLUMN_LABELS[node.type]}</span><h2>${esc(node.label || node.plugin || node.camera)}</h2>
+      <p class="muted">${esc(nodeSubtitle(node))}</p></div>
+      <span class="completion-label ${node.completion?.complete ? "ok" : "needs"}">${node.completion?.complete ? "Complete" : `${missing.length} missing`}</span>
+    </div>
+    ${rename}
+    ${shared ? `<div class="shared-note">Settings are shared with ${node.shared_count} lanes${node.shared_with?.length ? `: ${esc(node.shared_with.join(", "))}` : ""}.</div>` : ""}
+    ${sourcePicker}
+    ${missing.length ? `<div class="missing-note">Missing: ${esc(missing.join(", "))}</div>` : ""}
+    ${errorListHtml(errors)}
+    ${settingsHtml(node)}
+    ${actions}`;
+}
+
+function utilitySourcesHtml(node) {
+  const cameras = sortedCameras(state.nodes);
+  return `<div class="inspector-card utility-sources">
+    <div class="card-title"><span>Tracker inputs</span><b>${(node.sources || []).length}</b></div>
     ${
-      sections.length
-        ? `<div>Uses: ${esc(sections.join(", "))}</div>`
-        : ""
+      cameras.length
+        ? cameras
+            .map(
+              (camera) => `<label class="source-check"><input type="checkbox" data-utility-source="${esc(camera.camera)}" ${(node.sources || []).includes(camera.camera) ? "checked" : ""}/><span>${esc(camera.camera)}</span><span class="muted">lane ${camera.lane + 1}</span></label>`,
+            )
+            .join("")
+        : '<p class="muted">Add a camera lane first.</p>'
     }
-    <a href="/cameras">Open Cameras</a>
+    <p class="inspector-hint">Each checked lane produces one tracker input and one fixed edge into this utility.</p>
   </div>`;
 }
 
-function schemaSections(schema) {
+function settingsHtml(node) {
+  const entries = Object.entries(node.schema || {});
+  if (!entries.length) return '<p class="inspector-hint">This node has no configurable settings.</p>';
   const groups = new Map();
-  for (const [key, defn] of Object.entries(schema || {})) {
-    if (!defn || typeof defn !== "object") continue;
-    let section =
-      defn.section ||
-      defn.group ||
-      (key.toLowerCase().includes("quant") ||
-      key.toLowerCase().includes("optimi")
-        ? "Optimization"
-        : "Settings");
-    if (key === "vision_model") section = "Model";
+  for (const [key, defn] of entries) {
+    const section = String(defn?.section || "Settings");
     if (!groups.has(section)) groups.set(section, []);
     groups.get(section).push([key, defn]);
   }
-  return [...groups.entries()];
+  return [...groups.entries()]
+    .map(
+      ([section, fields], index) =>
+        `<details class="settings-section" ${index < 2 ? "open" : ""}><summary>${esc(section)}</summary>${fields
+          .map(([key, defn]) => fieldHtml(node, key, defn))
+          .join("")}</details>`,
+    )
+    .join("");
 }
 
-function gateAttr(defn) {
-  if (!defn.gated_by) return "";
-  const gates = Array.isArray(defn.gated_by)
-    ? defn.gated_by
-    : [defn.gated_by];
-  return `data-gated-by="${esc(gates.join(","))}"`;
-}
-
-function helpText(defn) {
-  return defn.hint || defn.description || defn.help || "";
-}
-
-function fieldHtml(key, defn, node) {
-  const required = settingIsRequired(
-    node.schema || {},
-    node.settings || {},
-    key,
-  );
-  const active = gateActive(
-    node.schema || {},
-    node.settings || {},
-    defn,
-  );
-  const badges = [];
-  if (defn.nullable) badges.push("nullable");
-  if (defn.requires_network) badges.push("network");
-  return `<div class="field" data-field-key="${esc(key)}" ${gateAttr(
-    defn,
-  )} ${active ? "" : "hidden"}>
-    <div class="field-label"><span>${esc(
-      defn.label || key,
-    )}</span>${required ? '<span class="required-mark">*</span>' : ""}${
-      !required && (defn.nullable || "default" in defn)
-        ? '<span class="optional-mark">Optional</span>'
-        : ""
-    }${badges
-      .map((badge) => `<span class="field-badge">${esc(badge)}</span>`)
-      .join("")}</div>
-    ${controlHtml(key, defn, node)}
-    ${
-      helpText(defn)
-        ? `<div class="field-help">${esc(helpText(defn))}</div>`
-        : ""
-    }
-  </div>`;
-}
-
-function optionsFor(defn, current = undefined) {
-  let options = defn.options;
-  if (defn.options_source === "publish_sources") {
-    options = (state.publishSources || []).map((source) => ({
-      value: source.source,
-      label: `${source.duplicate ? "⚠ " : ""}${
-        source.label || source.source
-      }`,
+function optionsFor(node, defn) {
+  if (node.type === "camera" && node.camera_type === "replay" && defn?.type === "source") {
+    const sessions = state.palette.replay_sessions || [];
+    return sessions.map((session) => ({
+      value: session.path,
+      label: `${session.name}${session.cameras?.length ? ` (${session.cameras.join(", ")})` : ""}`,
     }));
   }
-  if (!Array.isArray(options)) return [];
-  const mapped = options.map((option) => {
+  return (Array.isArray(defn?.options) ? defn.options : []).map((option) => {
     if (option && typeof option === "object") {
       return {
-        value: option.value ?? option.label ?? "",
-        label: option.label ?? option.value ?? "",
+        value: option.value ?? option.name ?? option.id ?? "",
+        label: option.label ?? option.name ?? option.value ?? String(option),
       };
     }
-    return { value: option, label: option };
+    return { value: option, label: String(option) };
   });
-  if (
-    current !== undefined &&
-    current !== null &&
-    String(current) !== "" &&
-    !mapped.some((option) => String(option.value) === String(current))
-  ) {
-    mapped.push({
-      value: current,
-      label: `${current} (saved)`,
-    });
-  }
-  return mapped;
 }
 
-function controlHtml(key, defn, node) {
-  const value = valueFor(node, key);
-  const type = defn.type || "text";
-  const attrs = `data-setting-key="${esc(
-    key,
-  )}" data-value-type="${esc(type)}" ${
-    defn.nullable ? 'data-nullable="1"' : ""
-  }`;
-  if (type === "toggle") {
-    return `<label class="toggle-row"><input type="checkbox" ${attrs} ${
-      value ? "checked" : ""
-    } /><span>${value ? "Enabled" : "Disabled"}</span></label>`;
-  }
-  if (type === "number") {
-    const number = value === null || value === undefined ? "" : value;
-    return `<input class="field-input" type="number" ${attrs} value="${esc(
-      number,
-    )}" step="${esc(defn.step ?? "any")}" ${
-      defn.min !== undefined ? `min="${esc(defn.min)}"` : ""
-    } ${defn.max !== undefined ? `max="${esc(defn.max)}"` : ""} />`;
-  }
-  if (type === "range") {
-    const pair = Array.isArray(value) ? value : [];
-    return `<div class="range-row">
-      <input class="field-input" type="number" data-setting-key="${esc(
-        key,
-      )}" data-range-index="0" data-value-type="number" value="${esc(
-        pair[0] ?? 0,
-      )}" step="${esc(defn.step ?? "any")}" />
-      <span>to</span>
-      <input class="field-input" type="number" data-setting-key="${esc(
-        key,
-      )}" data-range-index="1" data-value-type="number" value="${esc(
-        pair[1] ?? 0,
-      )}" step="${esc(defn.step ?? "any")}" />
-    </div>`;
-  }
-  if (type === "select") {
-    const options = optionsFor(defn, value);
-    if (!options.length) {
-      return `<input class="field-input" type="text" ${attrs} value="${esc(
-        value ?? "",
-      )}" />`;
-    }
-    const current = value === null || value === undefined ? "" : String(value);
-    return `<select class="field-select" ${attrs}>
-      ${defn.nullable ? '<option value="">—</option>' : ""}
-      ${options
-        .map(
-          (option) =>
-            `<option value="${esc(option.value)}" ${
-              String(option.value) === current ? "selected" : ""
-            }>${esc(option.label)}</option>`,
-        )
-        .join("")}
-    </select>`;
-  }
-  if (type === "list") {
-    return renderListControl(key, defn, value, node);
-  }
-  if (type === "model") {
-    return `<div class="field-row">
-      <input class="field-input" type="text" ${attrs} value="${esc(
-        modelPath(value),
-      )}" placeholder="YoloModels/pytorch/model.pt" />
-      <button data-action="pick-model" data-setting-key="${esc(
-        key,
-      )}">Browse</button>
-    </div>`;
-  }
-  if (type === "browse") {
-    return `<div class="field-row">
-      <input class="field-input" type="text" ${attrs} value="${esc(
-        value ?? "",
-      )}" placeholder="Server folder path" />
-      <button data-action="browse" data-setting-key="${esc(
-        key,
-      )}">Browse</button>
-    </div>`;
-  }
-  if (type === "source") {
-    return `<input class="field-input" type="text" ${attrs} value="${esc(
-      value ?? "",
-    )}" placeholder="0, device path, or rtsp://…" />`;
-  }
-  if (defn.multiline) {
-    return `<textarea class="field-textarea" ${attrs} rows="3">${esc(
-      value ?? "",
-    )}</textarea>`;
-  }
-  return `<input class="field-input" type="text" ${attrs} value="${esc(
-    value ?? "",
-  )}" />`;
-}
-
-function renderListControl(key, defn, value, node) {
-  const rows = Array.isArray(value) ? value : [];
-  const fields = defn.fields && typeof defn.fields === "object"
-    ? defn.fields
-    : {};
-  let html = `<div class="list-field">`;
-  rows.forEach((row, index) => {
-    const item = row && typeof row === "object" ? row : {};
-    html += `<div class="list-row"><div class="list-row-head">Item ${
-      index + 1
-    }<button data-action="list-remove" data-list-key="${esc(
-      key,
-    )}" data-list-index="${index}">Remove</button></div>`;
-    if (!Object.keys(fields).length) {
-      html += `<textarea class="field-textarea" data-list-json="${esc(
-        key,
-      )}" rows="3">${esc(JSON.stringify(item, null, 2))}</textarea>`;
-    } else {
-      for (const [fieldKey, fieldDefn] of Object.entries(fields)) {
-        if (!fieldDefn || typeof fieldDefn !== "object") continue;
-        html += `<div class="field" style="margin-bottom:6px"><div class="field-label"><span>${esc(
-          fieldDefn.label || fieldKey,
-        )}</span>${
-          fieldDefn.nullable
-            ? '<span class="optional-mark">Optional</span>'
-            : ""
-        }</div>${listFieldControl(
-          key,
-          index,
-          fieldKey,
-          fieldDefn,
-          item[fieldKey],
-          node,
-        )}</div>`;
-      }
-    }
-    html += `</div>`;
-  });
-  html += `<button class="list-add" data-action="list-add" data-list-key="${esc(
-    key,
-  )}">+ Add item</button></div>`;
-  return html;
-}
-
-function listFieldControl(
-  listKey,
-  index,
-  fieldKey,
-  defn,
-  value,
-  node,
-) {
-  const attrs = `data-list-key="${esc(
-    listKey,
-  )}" data-list-index="${index}" data-list-field="${esc(
-    fieldKey,
-  )}" data-value-type="${esc(defn.type || "text")}"`;
-  if (defn.type === "toggle") {
-    return `<label class="toggle-row"><input type="checkbox" ${attrs} ${
-      value ? "checked" : ""
-    } /><span>${value ? "Enabled" : "Disabled"}</span></label>`;
-  }
-  if (defn.type === "select") {
-    const options = optionsFor(defn, value);
-    if (!options.length) {
-      return `<input class="field-input" type="text" ${attrs} value="${esc(
-        value ?? "",
-      )}" />`;
-    }
-    const current = value === null || value === undefined ? "" : String(value);
-    return `<select class="field-select" ${attrs}>${options
+function fieldHtml(node, key, defn) {
+  const explicit = hasSetting(node, key);
+  const current = explicit ? node.settings[key] : undefined;
+  const fallback = defaultFor(node, key);
+  const ghost = !explicit && fallback !== undefined;
+  const required = (node.completion?.required || []).includes(key);
+  const active = !defn?.gated_by || Boolean(
+    (Array.isArray(defn.gated_by) ? defn.gated_by : [defn.gated_by]).every(
+      (gate) => node.settings?.[gate] ?? node.defaults?.[gate],
+    ),
+  );
+  const label = String(defn?.label || key);
+  const hint = defn?.hint || defn?.help || "";
+  const common = `data-setting-key="${esc(key)}" ${ghost ? 'data-ghost="1"' : ""} ${active ? "" : "disabled"} class="${ghost ? "ghost-value" : ""}"`;
+  let control = "";
+  if (defn?.type === "toggle") {
+    const checked = explicit ? Boolean(current) : Boolean(fallback);
+    control = `<label class="toggle-row"><input type="checkbox" data-setting-key="${esc(key)}" ${checked ? "checked" : ""} ${ghost ? 'data-ghost="1"' : ""} ${active ? "" : "disabled"}/><span class="toggle"></span><span>${checked ? "On" : "Off"}${ghost ? " | default" : ""}</span></label>`;
+  } else if (defn?.type === "select" || (node.type === "camera" && node.camera_type === "replay" && key === "source")) {
+    const options = optionsFor(node, defn);
+    const defaultOption =
+      ghost && fallback !== undefined && fallback !== ""
+        ? `<option value="__default__" selected>Default: ${esc(displayValue(fallback))}</option>`
+        : ghost
+          ? `<option value="__default__" selected>Default: blank</option>`
+          : "";
+    control = `<select ${common}>${defaultOption}${options
       .map(
         (option) =>
-          `<option value="${esc(option.value)}" ${
-            String(option.value) === current ? "selected" : ""
-          }>${esc(option.label)}</option>`,
+          `<option value="${esc(option.value)}" ${!ghost && String(current) === String(option.value) ? "selected" : ""}>${esc(option.label)}</option>`,
       )
-      .join("")}</select>`;
+      .join("")}${!ghost && current === undefined ? '<option value="" selected>Choose...</option>' : ""}</select>`;
+  } else if (defn?.type === "range") {
+    const value = explicit ? current : ["", ""];
+    const low = Array.isArray(value) ? value[0] : "";
+    const high = Array.isArray(value) ? value[1] : "";
+    const disabled = active ? "" : "disabled";
+    control = `<div class="range-row ${ghost ? "ghost-value" : ""}" data-setting-key="${esc(key)}"><input type="number" data-range-index="0" value="${esc(low)}" placeholder="${esc(Array.isArray(fallback) ? fallback[0] : "")}" ${disabled} ${ghost ? 'data-ghost="1"' : ""}/><span>to</span><input type="number" data-range-index="1" value="${esc(high)}" placeholder="${esc(Array.isArray(fallback) ? fallback[1] : "")}" ${disabled} ${ghost ? 'data-ghost="1"' : ""}/></div>`;
+  } else if (defn?.type === "list") {
+    const value = explicit ? current : [];
+    control = `<textarea rows="2" ${common} placeholder="${ghost ? `Default: ${esc(displayValue(fallback))}` : ""}">${esc(Array.isArray(value) ? value.map((item) => (typeof item === "object" ? JSON.stringify(item) : item)).join("\n") : displayValue(value))}</textarea>`;
+  } else if (defn?.type === "model") {
+    const path = explicit ? modelPath(current) : modelPath(fallback);
+    control = `<div class="input-row"><input type="text" ${common} value="${explicit ? esc(path) : ""}" placeholder="${ghost ? esc(path || "Choose a model") : "Path to model"}" /><button type="button" class="small" data-browse-model="${esc(key)}" ${active ? "" : "disabled"}>Models</button></div>`;
+  } else if (defn?.type === "browse") {
+    const path = explicit ? displayValue(current) : "";
+    control = `<div class="input-row"><input type="text" ${common} value="${path ? esc(path) : ""}" placeholder="${ghost ? `Default: ${esc(displayValue(fallback))}` : "Folder path"}" /><button type="button" class="small" data-browse-folder="${esc(key)}" ${active ? "" : "disabled"}>Browse</button></div>`;
+  } else {
+    const type =
+      defn?.type === "number"
+        ? "number"
+        : "text";
+    const value = explicit ? displayValue(current) : "";
+    const step = defn?.step !== undefined ? `step="${esc(defn.step)}"` : type === "number" ? 'step="any"' : "";
+    control = `<input type="${type}" ${common} ${step} value="${esc(value)}" placeholder="${ghost ? `Default: ${esc(displayValue(fallback) || "blank")}` : ""}" />`;
   }
-  if (defn.type === "number") {
-    return `<input class="field-input" type="number" ${attrs} value="${esc(
-      value ?? "",
-    )}" step="${esc(defn.step ?? "any")}" ${
-      defn.min !== undefined ? `min="${esc(defn.min)}"` : ""
-    } ${defn.max !== undefined ? `max="${esc(defn.max)}"` : ""} />`;
-  }
-  return `<input class="field-input" type="text" ${attrs} value="${esc(
-    value ?? "",
-  )}" />`;
+  const wrapper = defn?.type === "toggle" ? "div" : "label";
+  return `<${wrapper} class="field ${active ? "" : "gated-off"}"><span class="field-label">${esc(label)}${required ? '<span class="required">required</span>' : ""}${ghost ? '<span class="default-badge">default</span>' : ""}</span>${control}${hint ? `<small class="field-help">${esc(hint)}</small>` : ""}</${wrapper}>`;
 }
 
-function defaultRow(fields) {
-  const row = {};
-  for (const [key, defn] of Object.entries(fields || {})) {
-    if (!defn || typeof defn !== "object") continue;
-    if ("default" in defn) row[key] = deep(defn.default);
-    else if (defn.type === "toggle") row[key] = false;
-    else if (defn.type === "number") row[key] = 0;
-    else row[key] = "";
+// ---------------------------------------------------------------- palette
+
+function paletteSection(title, section, items, extra = "") {
+  const query = state.paletteFilter.toLowerCase();
+  const filtered = items.filter((item) => {
+    if (!query) return true;
+    return `${item.label || ""} ${item.name || ""} ${item.doc || ""}`
+      .toLowerCase()
+      .includes(query);
+  });
+  return `<section class="palette-section"><div class="palette-section-head"><h3>${title}</h3><span>${filtered.length}</span>${extra}</div>${filtered
+    .map((item) => paletteItemHtml(item, section))
+    .join("")}${
+      !filtered.length && query
+        ? '<p class="palette-empty">No matches.</p>'
+        : ""
+    }${section === "cameras" && !items.some((item) => item.kind === "device") ? '<p class="palette-empty">No physical cameras detected. Connect a camera and press Refresh.</p>' : ""}</section>`;
+}
+
+function paletteItemHtml(item, section) {
+  const type = section === "cameras" ? "camera" : item.type;
+  const name = item.name || item.label || "";
+  const kind = item.kind || type;
+  const isUtility = item.type === "utility";
+  const placedUtility =
+    isUtility &&
+    state.nodes.some(
+      (node) => node.type === "utility" && node.plugin === item.name,
+    );
+  const locked = isUtility && placedUtility;
+  const lockReason = locked
+    ? "This utility is already placed. Utilities can only be used once."
+    : "";
+  const detail =
+    section === "cameras"
+      ? item.detected === false
+        ? item.kind === "replay"
+          ? "Replay camera | one maximum"
+          : "Admin only"
+        : `${item.source ?? ""}${item.resolved ? ` | ${item.resolved}` : ""}`
+      : item.doc || item.plugin || item.name || "";
+  return `<div class="palette-item ${locked ? "locked" : ""}" draggable="${locked ? "false" : "true"}" data-palette-section="${section}" data-palette-name="${esc(name)}" data-palette-kind="${esc(kind)}" data-palette-type="${esc(type)}" title="${esc(lockReason || item.label || name)}">
+      <div class="palette-item-main"><span class="palette-name">${esc(item.label || name)}</span><small>${esc(detail)}</small></div>
+      <span class="palette-add">${locked ? "Placed" : "Add"}</span>
+      ${locked ? `<span class="palette-lock">${esc(lockReason)}</span>` : ""}
+    </div>`;
+}
+
+function renderPalette() {
+  if (!el.paletteList) return;
+  el.paletteList.innerHTML = [
+    paletteSection(
+      "Cameras",
+      "cameras",
+      state.palette.cameras || [],
+      '<button type="button" class="mini" data-palette-refresh title="Probe cameras again">Refresh</button>',
+    ),
+    paletteSection(
+      "Frame Processors",
+      "frame_processors",
+      state.palette.frame_processors || [],
+    ),
+    paletteSection("Pipelines", "pipelines", state.palette.pipelines || []),
+    paletteSection("Trackers", "trackers", state.palette.trackers || []),
+    paletteSection("Utilities", "utilities", state.palette.utilities || []),
+  ].join("");
+}
+
+function paletteItemFromElement(element) {
+  if (!element) return null;
+  const section = element.dataset.paletteSection;
+  const name = element.dataset.paletteName;
+  const allow = {
+    cameras: state.palette.cameras,
+    frame_processors: state.palette.frame_processors,
+    pipelines: state.palette.pipelines,
+    trackers: state.palette.trackers,
+    utilities: state.palette.utilities,
+  }[section];
+  const item = (allow || []).find((entry) => entry.name === name);
+  if (!item) return null;
+  if (section === "cameras") {
+    return { ...item, type: "camera", paletteSection: section };
   }
-  return row;
+  return { ...item, paletteSection: section };
 }
 
-function validationPanelHtml() {
-  const errors = state.serverErrors || [];
-  const warnings = state.serverWarnings || [];
-  if (!errors.length && !warnings.length) return "";
-  return `<div class="validation-card"><h3>Validation</h3>
-    ${errors
-      .map(
-        (error) =>
-          `<div class="validation-line error"><span>${esc(
-            error.message || error.code,
-          )}</span>${
-            error.node
-              ? `<button data-action="focus-node" data-node-id="${esc(
-                  error.node,
-                )}">Show</button>`
-              : ""
-          }</div>`,
-      )
-      .join("")}
-    ${warnings
-      .map(
-        (warning) =>
-          `<div class="validation-line warn"><span>${esc(
-            warning.message || warning.code,
-          )}</span>${
-            warning.node
-              ? `<button data-action="focus-node" data-node-id="${esc(
-                  warning.node,
-                )}">Show</button>`
-              : ""
-          }</div>`,
-      )
-      .join("")}
-  </div>`;
-}
-
-function refreshInspectorProgress() {
-  const node = selectedNode();
-  if (!node) return;
-  const card = el.inspector.querySelector(".progress-card");
-  if (card) {
-    const holder = document.createElement("div");
-    holder.innerHTML = progressCard(node);
-    card.replaceWith(holder.firstElementChild);
+function preferredLane() {
+  const selected = selectedNode();
+  if (selected && selected.type !== "utility") return selected.lane;
+  if (state.selected.size) {
+    const laneNode = selectedNodes().find((node) => node.type !== "utility");
+    if (laneNode) return laneNode.lane;
   }
-  applyGates();
-  renderPalette();
+  return null;
 }
 
-function applyGates() {
-  const node = selectedNode();
-  if (!node) return;
-  el.inspector
-    .querySelectorAll(".field[data-field-key]")
-    .forEach((field) => {
-      const key = field.dataset.fieldKey;
-      const defn = node.schema?.[key];
-      if (!defn) return;
-      field.hidden = !gateActive(
-        node.schema || {},
-        node.settings || {},
-        defn,
+function nearestLane(clientY) {
+  if (!state.lanes.length) return 0;
+  const rect = el.canvas.getBoundingClientRect();
+  const worldY = (clientY - rect.top - state.viewport.y) / state.viewport.zoom;
+  let best = 0;
+  let distance = Infinity;
+  state.lanes.forEach((lane, index) => {
+    const center = lane.y + lane.height / 2;
+    const current = Math.abs(worldY - center);
+    if (current < distance) {
+      distance = current;
+      best = index;
+    }
+  });
+  if (worldY > state.lanes[state.lanes.length - 1].y + state.lanes[state.lanes.length - 1].height) {
+    return state.lanes.length;
+  }
+  return best;
+}
+
+function nodeForPlugin(type, camera) {
+  return state.nodes.find(
+    (node) => node.type === type && node.camera === camera,
+  );
+}
+
+function addPaletteItem(item, { lane = null, insertIndex = null } = {}) {
+  if (!item) return false;
+  if (item.type === "camera") return addCameraItem(item, insertIndex);
+  if (item.type === "utility") return addUtilityItem(item);
+  return addLanePlugin(item, lane);
+}
+
+function addCameraItem(item, insertIndex = null) {
+  const before = snapshot();
+  const existingReplay = state.nodes.some(
+    (node) => node.type === "camera" && node.camera_type === "replay",
+  );
+  if (item.kind === "replay" && existingReplay) {
+    toast("Only one replay camera is allowed.", "error");
+    return false;
+  }
+  if (item.kind === "device") {
+    const source = String(item.source ?? "");
+    const deviceId = String(item.device_id ?? "");
+    const claimed = state.nodes.some(
+      (node) =>
+        node.type === "camera" &&
+        (String(node.settings?.source ?? "") === source ||
+          (deviceId && String(node.settings?.device_id ?? "") === deviceId)),
+    );
+    if (claimed) {
+      toast("That camera device is already assigned to a lane.", "error");
+      return false;
+    }
+  }
+  if (
+    item.camera_type === "tello" &&
+    !state.admin
+  ) {
+    toast("Tello EDU cameras require admin mode.", "error");
+    return false;
+  }
+  const base =
+    item.kind === "replay"
+      ? "replay"
+      : item.kind === "tello"
+        ? "tello"
+        : item.name || item.device_name || "Camera";
+  const name = uniqueCameraName(base, state.nodes);
+  const settings = deep(item.settings || {});
+  if (item.kind === "replay") {
+    const sessions = state.palette.replay_sessions || [];
+    if (sessions.length && !settings.source) settings.source = sessions[0].path;
+  }
+  if (item.kind === "device") {
+    settings.source = item.source;
+    if (item.device_id !== undefined) settings.device_id = item.device_id;
+  }
+  const camera = normalizeNode({
+    id: `camera:${name}`,
+    type: "camera",
+    column: "camera",
+    camera: name,
+    label: name,
+    lane: 0,
+    camera_type: item.camera_type || "opencv",
+    schema: deep(item.schema || {}),
+    defaults: deep(item.defaults || {}),
+    settings,
+    calibrated: false,
+    warnings: [],
+  });
+  const cameras = sortedCameras(state.nodes);
+  const index =
+    insertIndex === null
+      ? cameras.length
+      : clamp(insertIndex, 0, cameras.length);
+  cameras.splice(index, 0, camera);
+  state.nodes = state.nodes.filter((node) => node.type !== "camera" || node === camera);
+  for (const [laneIndex, cam] of cameras.entries()) {
+    cam.lane = laneIndex;
+    if (!state.nodes.includes(cam)) state.nodes.push(cam);
+  }
+  for (const utility of state.nodes.filter((node) => node.type === "utility")) {
+    utility.sources = [...new Set([...(utility.sources || []), name])];
+  }
+  pushHistory(before);
+  state.selected = new Set([camera.id]);
+  state.selectedEdge = null;
+  state.dirty = true;
+  updateAllCompletions();
+  applyLayout();
+  renderAll();
+  toast(`Added camera '${name}'.`, "success");
+  return true;
+}
+
+function addUtilityItem(item) {
+  if (state.nodes.some((node) => node.type === "utility")) {
+    const placed = state.nodes.find((node) => node.type === "utility");
+    toast(
+      `Only one utility can be placed at a time. Remove '${placed.label || placed.plugin}' first.`,
+      "error",
+    );
+    return false;
+  }
+  const name = item.name || item.plugin;
+  const sources = sortedCameras(state.nodes).map((node) => node.camera);
+  const utility = normalizeNode({
+    id: `utility:${name}`,
+    type: "utility",
+    column: "utility",
+    plugin: name,
+    label: item.label || name,
+    schema: deep(item.schema || {}),
+    defaults: deep(item.defaults || {}),
+    settings: deep(item.settings || {}),
+    sources,
+    utility_index: 0,
+    needs_internet: Boolean(item.needs_internet),
+  });
+  return mutate(() => {
+    state.nodes.push(utility);
+    state.selected = new Set([utility.id]);
+    state.selectedEdge = null;
+    return true;
+  });
+}
+
+function addLanePlugin(item, preferred = null) {
+  const type = item.type;
+  if (!["frame_processor", "pipeline", "tracker"].includes(type)) return false;
+  const cameras = sortedCameras(state.nodes);
+  if (!cameras.length) {
+    toast("Add a camera lane before adding settings to it.", "error");
+    return false;
+  }
+  let lane = preferred;
+  if (lane === null || lane === undefined) {
+    const selected = selectedNode();
+    lane = selected && selected.type !== "utility" ? selected.lane : null;
+  }
+  if (lane === null || lane === undefined) {
+    const empty = firstEmptyCell(state.nodes, type, null);
+    if (!empty) {
+      toast(
+        `Every lane already has a ${COLUMN_LABELS[type]}. Remove one or add a camera lane.`,
+        "error",
       );
-    });
+      return false;
+    }
+    lane = empty.lane;
+  }
+  const camera = state.lanes.find((entry) => entry.index === lane)?.camera ||
+    cameras.find((cam) => cam.lane === lane)?.camera;
+  if (!camera) {
+    toast("That lane no longer exists.", "error");
+    return false;
+  }
+  const existing = nodeForPlugin(type, camera);
+  if (existing && existing.plugin === item.name) {
+    state.selected = new Set([existing.id]);
+    state.selectedEdge = null;
+    renderAll();
+    toast(`${item.label || item.name} is already in lane '${camera}'.`);
+    return false;
+  }
+  const before = snapshot();
+  if (existing) {
+    state.nodes = state.nodes.filter((node) => node.id !== existing.id);
+  }
+  const plugin = item.name;
+  const id =
+    type === "pipeline"
+      ? `pipeline:${camera}`
+      : `${type}:${camera}:${plugin}`;
+  const node = normalizeNode({
+    id,
+    type,
+    column: type,
+    camera,
+    lane,
+    plugin,
+    label: item.label || plugin,
+    schema: deep(item.schema || {}),
+    defaults: deep(item.defaults || {}),
+    settings: deep(item.settings || {}),
+    supported_pipelines: item.supported_pipelines || [],
+    needs_internet: Boolean(item.needs_internet),
+    shared_with: [camera],
+    shared_count: 1,
+  });
+  state.nodes.push(node);
+  state.selected = new Set([node.id]);
+  state.selectedEdge = null;
+  state.dirty = true;
+  updateAllCompletions();
+  applyLayout();
+  pushHistory(before);
+  renderAll();
+  toast(
+    existing
+      ? `Replaced the ${COLUMN_LABELS[type]} in lane '${camera}' with ${item.label || plugin}.`
+      : `Added ${item.label || plugin} to lane '${camera}'.`,
+    "success",
+  );
+  return true;
 }
 
-function valueFromInput(input, defn, node, key, previous) {
-  const type = input.dataset.valueType || defn.type || "text";
-  if (type === "toggle") return Boolean(input.checked);
-  if (type === "number") {
-    const raw = input.value.trim();
-    if (!raw) return defn.nullable ? null : "";
-    const number = Number(raw);
-    return Number.isFinite(number) ? number : raw;
-  }
-  if (type === "model") {
-    const raw = input.value.trim();
-    if (!raw) return defn.nullable ? null : "";
-    const base =
-      previous && typeof previous === "object" ? deep(previous) : {};
-    return { ...base, file_path: raw, source_pt: raw };
-  }
-  if (type === "browse" || type === "source") {
-    const raw = input.value;
-    if (!raw.trim()) return defn.nullable ? null : "";
-    return raw;
-  }
-  if (type === "select" && input.value === "" && defn.nullable) {
-    return null;
-  }
-  if (type === "select" && input.value === "") return "";
-  return input.value;
+// ---------------------------------------------------------------- inspector editing
+
+function sharedNodesFor(node) {
+  if (!["frame_processor", "tracker"].includes(node.type)) return [];
+  return state.nodes.filter(
+    (item) => item.type === node.type && item.plugin === node.plugin,
+  );
 }
 
 function syncSharedSettings(node) {
-  if (!node || node.type !== "frame_processor" || !node.plugin) return;
-  for (const other of state.nodes) {
-    if (
-      other !== node &&
-      other.type === "frame_processor" &&
-      other.plugin === node.plugin
-    ) {
-      other.settings = deep(node.settings);
-      other.completion = completion(other.schema || {}, other.settings);
-      other.required = other.completion.required;
+  const peers = sharedNodesFor(node);
+  for (const peer of peers) {
+    peer.settings = deep(node.settings);
+    updateCompletion(peer);
+  }
+  if (["frame_processor", "tracker", "utility"].includes(node.type)) {
+    const peers = state.nodes.filter(
+      (item) => item.type === node.type && item.plugin === node.plugin,
+    );
+    const names = [...new Set(peers.map((item) => item.camera).filter(Boolean))];
+    for (const peer of peers) {
+      peer.shared_with = names;
+      peer.shared_count = names.length;
     }
   }
 }
 
-function applyInspectorValue(input) {
-  const node = selectedNode();
-  if (!node) return null;
-  if (input.dataset.listKey) {
-    const listKey = input.dataset.listKey;
-    const index = Number(input.dataset.listIndex);
-    const field = input.dataset.listField;
-    if (!field) return node;
-    const listDefn = node.schema?.[listKey] || {};
-    const fieldDefn = listDefn.fields?.[field] || {
-      type: input.dataset.valueType || "text",
-    };
-    const rows = Array.isArray(node.settings[listKey])
-      ? deep(node.settings[listKey])
-      : [];
-    if (!rows[index] || typeof rows[index] !== "object") {
-      rows[index] = {};
+function writeSetting(node, key, value, { push = true, before = null } = {}) {
+  const previous = push ? before || snapshot() : null;
+  const defn = definition(node, key);
+  let next = value;
+  if (defn.type === "number") {
+    next = value === "" ? "" : Number(value);
+    if (next !== "" && !Number.isFinite(next)) next = value;
+  } else if (defn.type === "toggle") {
+    next = Boolean(value);
+  } else if (defn.type === "list") {
+    if (Array.isArray(value)) next = value;
+    else {
+      const text = String(value ?? "").trim();
+      if (!text) next = [];
+      else {
+        try {
+          const parsed = JSON.parse(text);
+          next = Array.isArray(parsed) ? parsed : text.split(/\n|,/).map((part) => part.trim()).filter(Boolean);
+        } catch (_error) {
+          next = text.split(/\n|,/).map((part) => part.trim()).filter(Boolean);
+        }
+      }
     }
-    rows[index][field] = valueFromInput(
-      input,
-      fieldDefn,
-      node,
-      field,
-      rows[index][field],
-    );
-    node.settings[listKey] = rows;
-    syncSharedSettings(node);
-    return node;
+  } else if (defn.type === "model") {
+    next =
+      typeof value === "object" && value !== null
+        ? value
+        : {
+            file_path: String(value ?? "").trim(),
+            source_pt: String(value ?? "").trim(),
+          };
   }
-  const key = input.dataset.settingKey;
-  if (!key) return node;
-  const defn = node.schema?.[key] || {
-    type: input.dataset.valueType || "text",
-  };
-  if (input.dataset.rangeIndex !== undefined) {
-    const pair = Array.isArray(node.settings[key])
-      ? deep(node.settings[key])
-      : [0, 0];
-    const index = Number(input.dataset.rangeIndex);
-    pair[index] = valueFromInput(
-      input,
-      { ...defn, type: "number", nullable: false },
-      node,
-      key,
-      pair[index],
-    );
-    node.settings[key] = pair;
-  } else {
-    node.settings[key] = valueFromInput(
-      input,
-      defn,
-      node,
-      key,
-      node.settings[key],
-    );
-  }
+  node.settings[key] = next;
+  node.completion = completion(node.schema || {}, node.settings);
   syncSharedSettings(node);
-  return node;
+  if (push) pushHistory(previous);
+  state.dirty = true;
+  applyLayout();
+  renderNodes();
+  renderEdges();
+  renderHeaders();
+  renderStatus();
+  updateDirtyText();
+  return next;
+}
+
+function removeSetting(node, key) {
+  const before = snapshot();
+  node.settings = clearSetting(node, key).settings;
+  updateCompletion(node);
+  syncSharedSettings(node);
+  pushHistory(before);
+  state.dirty = true;
+  applyLayout();
+  renderAll();
+}
+
+function useDefaultsForNode(node) {
+  const before = snapshot();
+  const updated = applyDefaults(node);
+  node.settings = deep(updated.settings);
+  updateCompletion(node);
+  syncSharedSettings(node);
+  pushHistory(before);
+  state.dirty = true;
+  updateAllCompletions();
+  applyLayout();
+  renderAll();
+}
+
+function confirmGhost(input, node, key) {
+  if (!input || !input.dataset?.ghost) return;
+  const fallback = defaultFor(node, key);
+  if (fallback === undefined) return;
+  const defn = definition(node, key);
+  if (defn.type === "range") {
+    const row = input.closest(".range-row") || input;
+    const values = Array.isArray(fallback) ? fallback : ["", ""];
+    writeSetting(node, key, deep(values));
+    row.classList.remove("ghost-value");
+    row.querySelectorAll("[data-range-index]").forEach((control, index) => {
+      delete control.dataset.ghost;
+      control.value = displayValue(values[index] ?? "");
+    });
+    return;
+  }
+  input.dataset.ghost = "";
+  input.classList.remove("ghost-value");
+  if (defn.type === "toggle") {
+    writeSetting(node, key, Boolean(fallback));
+    return;
+  }
+  writeSetting(node, key, deep(fallback));
+  if (defn.type === "model") {
+    input.value = modelPath(fallback);
+  } else if (defn.type === "list" && Array.isArray(fallback)) {
+    input.value = fallback
+      .map((item) => (typeof item === "object" ? JSON.stringify(item) : item))
+      .join("\n");
+  } else {
+    input.value = displayValue(fallback);
+  }
+  if (input.tagName === "SELECT") input.value = String(fallback);
+}
+
+function bindInspectorActions() {
+  if (!el.inspector) return;
+  el.inspector.querySelectorAll("[data-issue-node]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const node = byId(button.dataset.issueNode);
+      if (node) selectNode(node.id, false);
+    });
+  });
 }
 
 function handleInspectorInput(event) {
-  const input = event.target.closest("input, select, textarea");
-  if (!input) return;
-  if (
-    input.type === "checkbox" ||
-    input.tagName === "SELECT" ||
-    input.dataset.listJson
-  ) {
-    return;
+  const target = event.target;
+  const node = selectedNode();
+  if (!node) return;
+  if (target.matches("[data-camera-rename]")) return;
+  const key =
+    target.dataset.settingKey ||
+    target.closest("[data-setting-key]")?.dataset.settingKey;
+  if (!key) return;
+  if (target.matches("[data-range-index]")) return;
+  if (target.tagName === "SELECT" || target.type === "checkbox") return;
+  if (target.dataset.ghost === "1") return;
+  // Update live text/number fields without re-rendering the inspector.
+  const defn = definition(node, key);
+  let value = target.value;
+  if (defn.type === "number" && value !== "") {
+    const number = Number(value);
+    value = Number.isFinite(number) ? number : target.value;
   }
-  if (!state.editBefore) state.editBefore = snapshot();
-  if (!applyInspectorValue(input)) return;
-  markDirty();
-  updateAllCompletions();
-  renderNodes();
-  renderEdges();
-  refreshInspectorProgress();
-  renderStatus();
+  if (defn.type === "model") {
+    value = {
+      file_path: String(value || "").trim(),
+      source_pt: String(value || "").trim(),
+    };
+  }
+  if (
+    !state.settingEdit ||
+    state.settingEdit.nodeId !== node.id ||
+    state.settingEdit.key !== key
+  ) {
+    // Record the pre-typing graph immediately so Ctrl+Z can revert the edit
+    // even before the field's change event fires.
+    const before = snapshot();
+    state.settingEdit = { nodeId: node.id, key, before };
+    pushHistory(before);
+  }
+  state.dirty = true;
+  node.settings[key] = value;
+  updateCompletion(node);
+  syncSharedSettings(node);
+  updateDirtyText();
 }
 
 function handleInspectorChange(event) {
-  const input = event.target.closest("input, select, textarea");
-  if (!input) return;
-  if (!state.editBefore) state.editBefore = snapshot();
-  if (input.dataset.listJson) {
-    const node = selectedNode();
-    const key = input.dataset.listJson;
-    if (node) {
-      try {
-        const parsed = JSON.parse(input.value);
-        if (!Array.isArray(parsed)) throw new Error("expected an array");
-        node.settings[key] = parsed;
-      } catch (error) {
-        toast("List JSON must be an array.", "error");
-      }
-    }
-  } else if (
-    input.type === "checkbox" ||
-    input.tagName === "SELECT" ||
-    input.dataset.settingKey ||
-    input.dataset.listKey
-  ) {
-    applyInspectorValue(input);
+  const target = event.target;
+  const node = selectedNode();
+  if (!node) return;
+  if (target.matches("[data-camera-rename]")) {
+    renameCamera(node, target.value);
+    return;
   }
-  commitEdit();
-  updateAllCompletions();
-  renderNodes();
-  renderEdges();
-  renderStatus();
-  if (
-    input.type === "checkbox" ||
-    input.tagName === "SELECT" ||
-    input.dataset.listJson
-  ) {
-    renderInspector();
-    renderPalette();
-  } else {
-    refreshInspectorProgress();
-    applyGates();
+  const range = target.closest("[data-range-index]");
+  const key =
+    target.dataset.settingKey ||
+    target.closest("[data-setting-key]")?.dataset.settingKey ||
+    range?.closest("[data-setting-key]")?.dataset.settingKey;
+  if (!key) return;
+  const liveEdit =
+    state.settingEdit?.nodeId === node.id &&
+    state.settingEdit?.key === key;
+  state.settingEdit = null;
+  const writeOptions = liveEdit ? { push: false } : {};
+  const defn = definition(node, key);
+  if (range) {
+    const current = hasSetting(node, key)
+      ? node.settings[key]
+      : defaultFor(node, key);
+    const values = Array.isArray(current) ? [...current] : ["", ""];
+    values[Number(range.dataset.rangeIndex)] = Number(range.value);
+    writeSetting(node, key, values, writeOptions);
+    return;
+  }
+  if (target.type === "checkbox" && defn.type === "toggle") {
+    writeSetting(node, key, target.checked, writeOptions);
+    const label = target.closest(".toggle-row")?.querySelector("span:last-child");
+    if (label) label.textContent = target.checked ? "On" : "Off";
+    return;
+  }
+  if (target.tagName === "SELECT") {
+    if (target.value === "__default__") {
+      const fallback = defaultFor(node, key);
+      writeSetting(node, key, deep(fallback), writeOptions);
+      target.value = String(fallback ?? "");
+      return;
+    }
+    writeSetting(node, key, target.value, writeOptions);
+    return;
+  }
+  writeSetting(node, key, target.value, writeOptions);
+}
+
+function handleInspectorClick(event) {
+  const source = event.target.closest("[data-utility-source]");
+  if (source) {
+    const node = selectedNode();
+    if (node?.type === "utility") {
+      const before = snapshot();
+      const sources = new Set(node.sources || []);
+      if (source.checked) sources.add(source.dataset.utilitySource);
+      else sources.delete(source.dataset.utilitySource);
+      node.sources = [...sources];
+      state.nodes = utilitySourceChange(
+        state.nodes,
+        node.plugin,
+        node.sources,
+      );
+      pushHistory(before);
+      state.dirty = true;
+      updateAllCompletions();
+      applyLayout();
+      renderAll();
+    }
+    return;
+  }
+  const modelButton = event.target.closest("[data-browse-model]");
+  if (modelButton) {
+    const node = selectedNode();
+    if (node) openModelPicker(node, modelButton.dataset.browseModel);
+    return;
+  }
+  const browseButton = event.target.closest("[data-browse-folder]");
+  if (browseButton) {
+    const node = selectedNode();
+    if (node) browseForSetting(node, browseButton.dataset.browseFolder);
+    return;
+  }
+  const action = event.target.closest("[data-inspector-action]")?.dataset
+    .inspectorAction;
+  if (!action) return;
+  if (action === "use-defaults") {
+    const node = selectedNode();
+    if (node) useDefaultsForNode(node);
+    return;
+  }
+  if (action === "use-defaults-selection") {
+    useDefaultsForSelection();
+    return;
+  }
+  if (action === "remove") {
+    const node = selectedNode();
+    if (node) removeNodes([node.id]);
+    return;
+  }
+  if (action === "remove-selection") {
+    removeNodes([...state.selected]);
   }
 }
 
-function browseForSetting(node, key) {
-  const defn = node.schema?.[key] || { type: "browse" };
-  const current = valueFor(node, key);
+function useDefaultsForSelection() {
+  const nodes = selectedNodes();
+  if (!nodes.length) return;
   const before = snapshot();
-  let currentPath =
-    typeof current === "string" ? current.trim() : "";
-  const modal = openModal(
-    `Choose folder for ${defn.label || key}`,
-    "<p>Loading folders…</p>",
-    [
-      { label: "Cancel" },
-      {
-        label: "Use this folder",
-        primary: true,
-        onClick: () => {
-          if (!currentPath) return false;
-          node.settings[key] = currentPath;
-          syncSharedSettings(node);
-          pushHistory(before);
-          markDirty();
-          updateAllCompletions();
-          renderAll();
-          return true;
-        },
-      },
-    ],
+  for (const node of nodes) {
+    const updated = applyDefaults(node);
+    node.settings = deep(updated.settings);
+    updateCompletion(node);
+    syncSharedSettings(node);
+  }
+  pushHistory(before);
+  state.dirty = true;
+  updateAllCompletions();
+  applyLayout();
+  renderAll();
+  toast(`Applied defaults to ${nodes.length} node(s).`, "success");
+}
+
+// ---------------------------------------------------------------- node actions
+
+function selectNode(id, additive = false) {
+  state.settingEdit = null;
+  if (additive) {
+    if (state.selected.has(id)) state.selected.delete(id);
+    else state.selected.add(id);
+  } else {
+    state.selected = new Set([id]);
+  }
+  state.selectedEdge = null;
+  renderInspector();
+  renderNodes();
+}
+
+function removeNodes(ids) {
+  if (!ids.length) return;
+  const before = snapshot();
+  let selected = new Set(ids);
+  for (const id of [...selected]) {
+    if (!state.nodes.some((node) => node.id === id)) continue;
+    const plan = removalPlan(state.nodes, id);
+    state.nodes = plan.nodes;
+    if (plan.camera) {
+      for (const other of [...selected]) {
+        if (
+          state.nodes.some((node) => node.id === other) &&
+          !state.nodes.some(
+            (node) => node.type !== "utility" && node.camera === plan.camera,
+          )
+        ) {
+          // keep ids from other lanes; nothing to do here
+        }
+      }
+    }
+  }
+  state.nodes = state.nodes.map((node) => {
+    if (node.type !== "utility") return node;
+    return {
+      ...node,
+      sources: (node.sources || []).filter((camera) =>
+        state.nodes.some(
+          (item) => item.type === "camera" && item.camera === camera,
+        ),
+      ),
+    };
+  });
+  state.selected = new Set();
+  state.selectedEdge = null;
+  pushHistory(before);
+  state.dirty = true;
+  updateAllCompletions();
+  applyLayout();
+  renderAll();
+  toast(`Removed ${ids.length} node(s).`);
+}
+
+function renameCamera(node, rawName) {
+  if (!node || node.type !== "camera") return;
+  const next = String(rawName ?? "").trim();
+  if (next === node.camera) return;
+  const error = cameraNameError(next, state.nodes, node.camera);
+  if (error) {
+    toast(error, "error");
+    renderInspector();
+    return;
+  }
+  const before = snapshot();
+  const old = node.camera;
+  const original = node.renamed_from || old;
+  state.nodes = renameCameraNodes(state.nodes, old, next);
+  const renamed = state.nodes.find(
+    (item) => item.type === "camera" && item.camera === next,
   );
+  if (renamed) renamed.renamed_from = original;
+  state.selected = new Set([`camera:${next}`]);
+  pushHistory(before);
+  state.dirty = true;
+  updateAllCompletions();
+  applyLayout();
+  renderAll();
+  toast(`Renamed camera '${old}' to '${next}'.`, "success");
+}
+
+function reorderCamera(cameraName, targetIndex) {
+  const cameras = sortedCameras(state.nodes);
+  const index = cameras.findIndex((node) => node.camera === cameraName);
+  if (index < 0) return false;
+  const [camera] = cameras.splice(index, 1);
+  const target = clamp(targetIndex, 0, cameras.length);
+  cameras.splice(target, 0, camera);
+  cameras.forEach((node, laneIndex) => {
+    node.lane = laneIndex;
+  });
+  return true;
+}
+
+function reorderUtility(plugin, targetIndex) {
+  const utilities = sortedUtilities(state.nodes);
+  const index = utilities.findIndex((node) => node.plugin === plugin);
+  if (index < 0) return false;
+  const [utility] = utilities.splice(index, 1);
+  const target = clamp(targetIndex, 0, utilities.length);
+  utilities.splice(target, 0, utility);
+  utilities.forEach((node, order) => {
+    node.utility_index = order;
+  });
+  return true;
+}
+
+// ---------------------------------------------------------------- drop state
+
+function dragTargetColumn(item) {
+  return item?.type === "camera" ? "camera" : item?.type || null;
+}
+
+function renderDropState() {
+  if (!el.canvas) return;
+  const active = Boolean(state.paletteDrag);
+  el.canvas.classList.toggle("drop-active", active);
+  const target = dragTargetColumn(state.paletteDrag);
+  for (const band of el.bands?.querySelectorAll(".column-band") || []) {
+    band.classList.toggle("drop-target", active && band.dataset.column === target);
+    band.classList.toggle("drop-dim", active && band.dataset.column !== target);
+  }
+  for (const header of el.headers?.querySelectorAll(".column-header") || []) {
+    header.classList.toggle("drop-target", active && header.dataset.column === target);
+    header.classList.toggle("drop-dim", active && header.dataset.column !== target);
+  }
+  applyDropNodeState();
+  if (el.dropIndicator) {
+    if (
+      active &&
+      state.paletteDrag.type !== "camera" &&
+      state.paletteDrag.type !== "utility" &&
+      state.dropLane !== null &&
+      state.lanes[state.dropLane]
+    ) {
+      const lane = state.lanes[state.dropLane];
+      el.dropIndicator.hidden = false;
+      el.dropIndicator.style.left = `${COLUMN_X[target] - 14}px`;
+      el.dropIndicator.style.top = `${lane.y + 8}px`;
+      el.dropIndicator.style.width = `${NODE_W + 28}px`;
+      el.dropIndicator.style.height = `${Math.max(1, Math.min(lane.height - 16, NODE_H + 16))}px`;
+    } else if (
+      active &&
+      state.paletteDrag.type === "camera" &&
+      state.dropLane !== null
+    ) {
+      const lane = state.lanes[Math.min(state.dropLane, state.lanes.length - 1)];
+      el.dropIndicator.hidden = false;
+      el.dropIndicator.style.left = "18px";
+      el.dropIndicator.style.top = `${(lane?.y ?? 104) - 4}px`;
+      el.dropIndicator.style.width = `${state.canvas.width - 36}px`;
+      el.dropIndicator.style.height = "8px";
+    } else {
+      el.dropIndicator.hidden = true;
+    }
+  }
+}
+
+function applyDropNodeState() {
+  if (!el.nodes) return;
+  const active = Boolean(state.paletteDrag);
+  const target = dragTargetColumn(state.paletteDrag);
+  el.nodes.querySelectorAll(".node").forEach((item) => {
+    item.classList.toggle(
+      "drop-target",
+      active && item.dataset.column === target,
+    );
+    item.classList.toggle(
+      "drop-dim",
+      active && item.dataset.column !== target,
+    );
+  });
+}
+
+// ---------------------------------------------------------------- pointer / wheel
+
+function canvasPoint(event) {
+  const rect = el.canvas.getBoundingClientRect();
+  return {
+    x: event.clientX - rect.left,
+    y: event.clientY - rect.top,
+    worldX:
+      (event.clientX - rect.left - state.viewport.x) / state.viewport.zoom,
+    worldY:
+      (event.clientY - rect.top - state.viewport.y) / state.viewport.zoom,
+  };
+}
+
+function startPan(event) {
+  state.pan = {
+    pointerId: event.pointerId,
+    startX: event.clientX,
+    startY: event.clientY,
+    viewport: deep(state.viewport),
+    before: snapshot(),
+    moved: false,
+  };
+  el.canvas.classList.add("panning");
+  el.canvas.setPointerCapture?.(event.pointerId);
+}
+
+function startLaneDrag(event, node) {
+  state.drag = {
+    kind: "lane",
+    camera: node.camera,
+    startY: event.clientY,
+    before: snapshot(),
+    changed: false,
+  };
+  event.preventDefault();
+  el.canvas.setPointerCapture?.(event.pointerId);
+}
+
+function startUtilityDrag(event, node) {
+  state.drag = {
+    kind: "utility",
+    plugin: node.plugin,
+    startY: event.clientY,
+    before: snapshot(),
+    changed: false,
+  };
+  event.preventDefault();
+  el.canvas.setPointerCapture?.(event.pointerId);
+}
+
+function onPointerDown(event) {
+  if (event.button !== 0 && event.button !== 1) return;
+  if (state.busy) return;
+  const stepping = event.target.closest(".node");
+  const handle = event.target.closest(".lane-handle");
+  if (handle && stepping) {
+    startLaneDrag(event, byId(stepping.dataset.nodeId));
+    return;
+  }
+  const utilityHandle = event.target.closest(".utility-handle");
+  if (utilityHandle && stepping) {
+    startUtilityDrag(event, byId(stepping.dataset.nodeId));
+    return;
+  }
+  if (stepping) {
+    selectNode(stepping.dataset.nodeId, event.shiftKey);
+    return;
+  }
+  if (event.shiftKey) {
+    const point = canvasPoint(event);
+    state.marquee = {
+      startX: point.x,
+      startY: point.y,
+      currentX: point.x,
+      currentY: point.y,
+      before: [...state.selected],
+    };
+    el.marquee.hidden = false;
+    el.marquee.style.left = `${point.x}px`;
+    el.marquee.style.top = `${point.y}px`;
+    el.marquee.style.width = "0px";
+    el.marquee.style.height = "0px";
+    el.canvas.setPointerCapture?.(event.pointerId);
+    return;
+  }
+  if (event.target === el.canvas || event.target === el.world || event.target === el.bands || event.target === el.lanes || event.target.closest(".column-band")) {
+    state.selected = new Set();
+    state.selectedEdge = null;
+    renderNodes();
+    renderInspector();
+    startPan(event);
+  }
+}
+
+function onPointerMove(event) {
+  if (state.pan) {
+    const dx = event.clientX - state.pan.startX;
+    const dy = event.clientY - state.pan.startY;
+    if (dx || dy) state.pan.moved = true;
+    state.viewport.x = state.pan.viewport.x + dx;
+    state.viewport.y = state.pan.viewport.y + dy;
+    applyViewport();
+    return;
+  }
+  if (state.marquee) {
+    const point = canvasPoint(event);
+    state.marquee.currentX = point.x;
+    state.marquee.currentY = point.y;
+    const left = Math.min(state.marquee.startX, point.x);
+    const top = Math.min(state.marquee.startY, point.y);
+    el.marquee.style.left = `${left}px`;
+    el.marquee.style.top = `${top}px`;
+    el.marquee.style.width = `${Math.abs(point.x - state.marquee.startX)}px`;
+    el.marquee.style.height = `${Math.abs(point.y - state.marquee.startY)}px`;
+    return;
+  }
+  if (state.drag?.kind === "lane") {
+    const index = nearestLane(event.clientY);
+    if (reorderCamera(state.drag.camera, index)) {
+      state.drag.changed = true;
+      updateAllCompletions();
+      applyLayout();
+      renderBands();
+      renderLaneLabels();
+      renderHeaders();
+      renderNodes();
+      renderEdges();
+    }
+    return;
+  }
+  if (state.drag?.kind === "utility") {
+    const rect = el.canvas.getBoundingClientRect();
+    const worldY =
+      (event.clientY - rect.top - state.viewport.y) / state.viewport.zoom;
+    const utilityNodes = sortedUtilities(state.nodes);
+    let best = utilityNodes.length - 1;
+    let distance = Infinity;
+    utilityNodes.forEach((node, index) => {
+      const current = Math.abs(worldY - (node.y + NODE_H / 2));
+      if (current < distance) {
+        distance = current;
+        best = index;
+      }
+    });
+    if (reorderUtility(state.drag.plugin, best)) {
+      state.drag.changed = true;
+      updateAllCompletions();
+      applyLayout();
+      renderBands();
+      renderLaneLabels();
+      renderHeaders();
+      renderNodes();
+      renderEdges();
+    }
+  }
+}
+
+function onPointerUp(event) {
+  if (state.pan) {
+    const pan = state.pan;
+    state.pan = null;
+    el.canvas.classList.remove("panning");
+    if (pan.moved) {
+      pushHistory(pan.before);
+      markViewportDirty();
+    }
+    return;
+  }
+  if (state.marquee) {
+    const marquee = state.marquee;
+    state.marquee = null;
+    el.marquee.hidden = true;
+    const left = Math.min(marquee.startX, marquee.currentX);
+    const right = Math.max(marquee.startX, marquee.currentX);
+    const top = Math.min(marquee.startY, marquee.currentY);
+    const bottom = Math.max(marquee.startY, marquee.currentY);
+    const selected = new Set(marquee.before || []);
+    for (const node of state.nodes) {
+      const x = state.viewport.x + node.x * state.viewport.zoom;
+      const y = state.viewport.y + node.y * state.viewport.zoom;
+      const width = node.w * state.viewport.zoom;
+      const height = node.h * state.viewport.zoom;
+      if (x < right && x + width > left && y < bottom && y + height > top) {
+        selected.add(node.id);
+      }
+    }
+    state.selected = selected;
+    state.selectedEdge = null;
+    renderNodes();
+    renderInspector();
+    return;
+  }
+  if (state.drag) {
+    const drag = state.drag;
+    state.drag = null;
+    if (drag.changed) {
+      pushHistory(drag.before);
+      state.dirty = true;
+      updateAllCompletions();
+      applyLayout();
+      renderAll();
+      toast(
+        drag.kind === "lane"
+          ? "Lane order updated."
+          : "Utility order updated.",
+        "success",
+      );
+    }
+  }
+}
+
+function onWheel(event) {
+  if (!el.canvas) return;
+  event.preventDefault();
+  if (event.ctrlKey || event.metaKey) {
+    const point = canvasPoint(event);
+    const worldX =
+      (point.x - state.viewport.x) / state.viewport.zoom;
+    const worldY =
+      (point.y - state.viewport.y) / state.viewport.zoom;
+    const zoom = clamp(
+      state.viewport.zoom * (event.deltaY < 0 ? 1.1 : 0.9),
+      0.25,
+      2.5,
+    );
+    state.viewport.zoom = zoom;
+    state.viewport.x = point.x - worldX * zoom;
+    state.viewport.y = point.y - worldY * zoom;
+  } else if (event.shiftKey) {
+    state.viewport.x -= event.deltaY || event.deltaX;
+  } else {
+    state.viewport.y -= event.deltaY;
+    state.viewport.x -= event.deltaX;
+  }
+  markViewportDirty();
+  applyViewport();
+}
+
+// ---------------------------------------------------------------- palette events
+
+function onPaletteClick(event) {
+  if (event.target.closest("[data-palette-refresh]")) {
+    refreshDevices();
+    return;
+  }
+  const item = event.target.closest(".palette-item");
+  if (!item || item.classList.contains("locked")) return;
+  const data = paletteItemFromElement(item);
+  if (data) addPaletteItem(data, { lane: null });
+}
+
+function onPaletteDragStart(event) {
+  const item = event.target.closest(".palette-item");
+  if (!item || item.classList.contains("locked")) {
+    event.preventDefault();
+    return;
+  }
+  const data = paletteItemFromElement(item);
+  if (!data) {
+    event.preventDefault();
+    return;
+  }
+  state.paletteDrag = data;
+  state.dropLane = null;
+  event.dataTransfer.effectAllowed = "copy";
+  event.dataTransfer.setData("text/plain", item.dataset.paletteName || "");
+  requestAnimationFrame(renderDropState);
+}
+
+function onPaletteDragEnd() {
+  state.paletteDrag = null;
+  state.dropLane = null;
+  renderDropState();
+}
+
+function onCanvasDragOver(event) {
+  if (!state.paletteDrag) return;
+  event.preventDefault();
+  event.dataTransfer.dropEffect = "copy";
+  state.dropLane = nearestLane(event.clientY);
+  renderDropState();
+}
+
+function onCanvasDrop(event) {
+  if (!state.paletteDrag) return;
+  event.preventDefault();
+  const item = state.paletteDrag;
+  const lane = state.dropLane;
+  state.paletteDrag = null;
+  state.dropLane = null;
+  renderDropState();
+  addPaletteItem(item, {
+    lane: item.type === "camera" ? null : lane,
+    insertIndex: item.type === "camera" ? lane : null,
+  });
+}
+
+async function refreshDevices() {
+  try {
+    await fetchGraph({ refresh: true, paletteOnly: true });
+    toast("Camera devices refreshed.", "success");
+  } catch (error) {
+    toast(String(error.message || error), "error");
+  }
+}
+
+// ---------------------------------------------------------------- toolbar
+
+function updateToolbar() {
+  if (el.undo) el.undo.disabled = state.busy || !state.history.length;
+  if (el.redo) el.redo.disabled = state.busy || !state.future.length;
+  if (el.save) {
+    el.save.disabled = state.busy;
+    el.save.textContent = state.busy ? "Working..." : "Save";
+  }
+  if (el.validate) el.validate.disabled = state.busy;
+  if (el.useDefaultsAll) el.useDefaultsAll.disabled = state.busy;
+}
+
+function renderStatus() {
+  if (!el.statusLeft) return;
+  const errors = [...state.serverErrors, ...state.localErrors];
+  el.statusLeft.textContent = state.busy
+    ? "Working..."
+    : errors.length
+      ? `${errors.length} validation issue${errors.length === 1 ? "" : "s"}`
+      : state.dirty
+        ? "Unsaved changes"
+        : "Ready";
+  el.statusLeft.classList.toggle("has-errors", errors.length > 0);
+  if (el.statusMiddle) {
+    el.statusMiddle.textContent = `${getNodes("camera").length} lane${getNodes("camera").length === 1 ? "" : "s"} | ${state.nodes.length} nodes | ${state.edges.length} edges`;
+  }
+  if (el.statusRight) {
+    el.statusRight.textContent = state.configFile || "";
+    el.statusRight.title = state.configFile || "";
+  }
+}
+
+function updateRestartBanner() {
+  if (!el.restartBanner) return;
+  el.restartBanner.hidden = !state.restartRequired;
+}
+
+function fitGraph(push = true) {
+  const view = el.canvas.getBoundingClientRect();
+  const before = snapshot();
+  state.viewport = fitViewport(state.canvas, {
+    width: view.width,
+    height: view.height,
+  });
+  if (push) {
+    pushHistory(before);
+    markViewportDirty();
+  } else {
+    state.viewportDirty = false;
+  }
+  applyViewport();
+}
+
+function zoomBy(factor) {
+  const view = el.canvas.getBoundingClientRect();
+  const before = snapshot();
+  const oldZoom = state.viewport.zoom;
+  const worldX = (view.width / 2 - state.viewport.x) / state.viewport.zoom;
+  const worldY = (view.height / 2 - state.viewport.y) / state.viewport.zoom;
+  state.viewport.zoom = clamp(state.viewport.zoom * factor, 0.25, 2.5);
+  state.viewport.x = view.width / 2 - worldX * state.viewport.zoom;
+  state.viewport.y = view.height / 2 - worldY * state.viewport.zoom;
+  if (state.viewport.zoom !== oldZoom) {
+    pushHistory(before);
+    markViewportDirty();
+  }
+  applyViewport();
+}
+
+function undo() {
+  if (!state.history.length) return;
+  const current = snapshot();
+  const snap = state.history.pop();
+  state.future.push(current);
+  restore(snap);
+  updateToolbar();
+}
+
+function redo() {
+  if (!state.future.length) return;
+  const current = snapshot();
+  const snap = state.future.pop();
+  state.history.push(current);
+  restore(snap);
+  updateToolbar();
+}
+
+async function reloadGraph() {
+  if (state.dirty && !(await confirmAction("Discard unsaved changes?", "The lane layout has unsaved edits. Reloading from the saved config will discard them.", "Reload", "danger"))) {
+    return;
+  }
+  try {
+    await fetchGraph();
+    toast("Reloaded from config.", "success");
+  } catch (error) {
+    toast(String(error.message || error), "error");
+  }
+}
+
+async function useDefaultsAll() {
+  if (!state.nodes.length) return;
+  const before = snapshot();
+  for (const node of state.nodes) {
+    const updated = applyDefaults(node);
+    node.settings = deep(updated.settings);
+    updateCompletion(node);
+    syncSharedSettings(node);
+  }
+  pushHistory(before);
+  state.dirty = true;
+  updateAllCompletions();
+  applyLayout();
+  renderAll();
+  toast(`Applied defaults to all ${state.nodes.length} nodes.`, "success");
+}
+
+// ---------------------------------------------------------------- modal
+
+function closeModal() {
+  if (el.modalRoot) el.modalRoot.innerHTML = "";
+}
+
+function openModal(title, bodyHtml, actions = []) {
+  if (!el.modalRoot) return { root: document.createElement("div"), body: document.createElement("div"), close: closeModal };
+  el.modalRoot.innerHTML = `<div class="editor-modal-backdrop"><div class="editor-modal" role="dialog" aria-modal="true"><header><h2>${esc(title)}</h2><button type="button" class="modal-close" aria-label="Close">x</button></header><div class="modal-body">${bodyHtml}</div><footer>${actions
+    .map(
+      (action, index) =>
+        `<button type="button" data-modal-action="${index}" class="${action.primary ? "primary" : ""} ${action.danger ? "danger" : ""}">${esc(action.label)}</button>`,
+    )
+    .join("")}</footer></div></div>`;
+  const root = el.modalRoot;
+  const body = root.querySelector(".modal-body");
+  const close = () => {
+    root.innerHTML = "";
+  };
+  const closeButton = root.querySelector(".modal-close");
+  if (closeButton) closeButton.addEventListener("click", close);
+  root.querySelectorAll("[data-modal-action]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const action = actions[Number(button.dataset.modalAction)];
+      if (!action?.onClick || action.onClick() !== false) {
+        if (action?.keepOpen) return;
+        close();
+      }
+    });
+  });
+  return { root, body, close, modal: root.querySelector(".editor-modal") };
+}
+
+function confirmAction(title, message, confirmLabel = "Continue", tone = "") {
+  return new Promise((resolve) => {
+    let settled = false;
+    const modal = openModal(
+      title,
+      `<p>${esc(message)}</p>`,
+      [
+        {
+          label: "Cancel",
+          onClick: () => {
+            settled = true;
+            resolve(false);
+            return true;
+          },
+        },
+        {
+          label: confirmLabel,
+          primary: tone !== "danger",
+          danger: tone === "danger",
+          onClick: () => {
+            settled = true;
+            resolve(true);
+            return true;
+          },
+        },
+      ],
+    );
+    const closeButton = modal.root.querySelector(".modal-close");
+    if (closeButton) {
+      closeButton.addEventListener("click", () => {
+        if (!settled) {
+          settled = true;
+          resolve(false);
+        }
+      });
+    }
+  });
+}
+
+async function browseForSetting(node, key) {
+  const modal = openModal(
+    `Choose folder for ${definition(node, key).label || key}`,
+    "<p>Loading folders...</p>",
+    [{ label: "Cancel" }],
+  );
+  let currentPath = String(node.settings?.[key] || "");
   const load = async (path) => {
-    modal.body.innerHTML = "<p>Loading folders…</p>";
+    modal.body.innerHTML = "<p>Loading folders...</p>";
     try {
       const response = await fetch(
         `/api/fs/dirs?path=${encodeURIComponent(path || "")}`,
         { cache: "no-store" },
       );
       const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data.error || `HTTP ${response.status}`);
-      }
+      if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
       currentPath = data.path || path || "";
       const dirs = Array.isArray(data.dirs) ? data.dirs : [];
-      modal.body.innerHTML = `<div class="hint-box" style="margin-bottom:9px"><b>${esc(
-        data.name || currentPath || "Project folder",
-      )}</b><br /><span style="word-break:break-all">${esc(
-        currentPath,
-      )}</span></div>
-        <div class="picker-list">
-          ${
-            data.parent
-              ? `<button class="picker-item" data-browse-parent><span><b>↑ Parent folder</b><small>${esc(
-                  data.parent,
-                )}</small></span></button>`
-              : ""
-          }
-          ${dirs
-            .map(
-              (dir) =>
-                `<button class="picker-item" data-browse-path="${esc(
-                  dir.path,
-                )}"><span><b>${esc(dir.name)}</b><small>${esc(
-                  dir.path,
-                )}</small></span></button>`,
-            )
-            .join("")}
-        </div>`;
-      modal.body
-        .querySelectorAll("[data-browse-path]")
-        .forEach((button) => {
-          button.addEventListener("click", () =>
-            load(button.dataset.browsePath),
-          );
-        });
+      modal.body.innerHTML = `<div class="modal-path"><b>${esc(data.name || currentPath || "Folder")}</b><small>${esc(currentPath)}</small></div>
+        <div class="picker-list">${data.parent ? `<button type="button" class="picker-item" data-browse-parent><span><b>Parent folder</b><small>${esc(data.parent)}</small></span></button>` : ""}${dirs
+          .map(
+            (dir) =>
+              `<button type="button" class="picker-item" data-browse-path="${esc(dir.path)}"><span><b>${esc(dir.name)}</b><small>${esc(dir.path)}</small></span></button>`,
+          )
+          .join("")}</div>`;
+      modal.body.querySelectorAll("[data-browse-path]").forEach((button) => {
+        button.addEventListener("click", () => load(button.dataset.browsePath));
+      });
       const parent = modal.body.querySelector("[data-browse-parent]");
-      if (parent) {
-        parent.addEventListener("click", () => load(data.parent));
-      }
+      if (parent) parent.addEventListener("click", () => load(data.parent));
     } catch (error) {
-      modal.body.innerHTML = `<div class="validation-card"><h3>Folder unavailable</h3><div class="validation-line error"><span>${esc(
-        error.message,
-      )}</span></div></div>`;
+      modal.body.innerHTML = `<div class="issue issue-error">${esc(error.message)}</div>`;
     }
   };
+  const footer = modal.root.querySelector(".modal-footer, footer");
+  if (footer) {
+    const use = document.createElement("button");
+    use.type = "button";
+    use.className = "primary";
+    use.textContent = "Use this folder";
+    use.addEventListener("click", () => {
+      if (!currentPath) return;
+      writeSetting(node, key, currentPath);
+      modal.close();
+    });
+    footer.prepend(use);
+  }
   load(currentPath);
 }
 
-function handleInspectorClick(event) {
-  const target = event.target.closest("[data-action]");
-  if (!target) return;
-  const action = target.dataset.action;
-  const node = selectedNode();
-  if (action === "validate") {
-    validateGraph();
-    return;
-  }
-  if (action === "add-camera") {
-    openPicker("camera");
-    return;
-  }
-  if (action === "help") {
-    openShortcuts();
-    return;
-  }
-  if (action === "clear-edge") {
-    state.selectedEdge = null;
-    renderNodes();
-    renderEdges();
-    renderInspector();
-    return;
-  }
-  if (action === "focus-node") {
-    focusNode(target.dataset.nodeId);
-    return;
-  }
-  if (!node) return;
-  if (action === "remove-node") {
-    removeNodes([node.id]);
-    return;
-  }
-  if (action === "remove-selected") {
-    removeNodes([...state.selected]);
-    return;
-  }
-  if (action === "duplicate-node") {
-    duplicateNode(node);
-    return;
-  }
-  if (action === "browse") {
-    browseForSetting(node, target.dataset.settingKey);
-    return;
-  }
-  if (action === "pick-model") {
-    openModelPicker(node, target.dataset.settingKey);
-    return;
-  }
-  if (action === "list-add") {
-    const key = target.dataset.listKey;
-    const defn = node.schema?.[key] || {};
-    const rows = Array.isArray(node.settings[key])
-      ? deep(node.settings[key])
-      : [];
-    commitEdit();
-    const before = snapshot();
-    rows.push(defaultRow(defn.fields || {}));
-    node.settings[key] = rows;
-    syncSharedSettings(node);
-    pushHistory(before);
-    markDirty();
-    updateAllCompletions();
-    renderAll();
-    return;
-  }
-  if (action === "list-remove") {
-    const key = target.dataset.listKey;
-    const index = Number(target.dataset.listIndex);
-    const rows = Array.isArray(node.settings[key])
-      ? deep(node.settings[key])
-      : [];
-    commitEdit();
-    const before = snapshot();
-    rows.splice(index, 1);
-    node.settings[key] = rows;
-    syncSharedSettings(node);
-    pushHistory(before);
-    markDirty();
-    updateAllCompletions();
-    renderAll();
-  }
-}
-
-function openModal(title, bodyHtml, actions = []) {
-  closeModal();
-  const root = el.modalRoot;
-  root.innerHTML = `<div class="modal-backdrop"><div class="modal-card" role="dialog" aria-modal="true"><h3>${esc(
-    title,
-  )}</h3><div class="modal-body">${bodyHtml}</div><div class="modal-actions"></div></div></div>`;
-  const backdrop = root.querySelector(".modal-backdrop");
-  backdrop.addEventListener("pointerdown", (event) => {
-    if (event.target === backdrop) closeModal();
-  });
-  const actionsEl = root.querySelector(".modal-actions");
-  for (const action of actions) {
-    const button = document.createElement("button");
-    button.textContent = action.label;
-    if (action.primary) button.className = "primary";
-    if (action.danger) button.className = "danger";
-    button.addEventListener("click", () => {
-      const close = action.onClick ? action.onClick() : true;
-      if (close !== false) closeModal();
-    });
-    actionsEl.appendChild(button);
-  }
-  return {
-    root,
-    body: root.querySelector(".modal-body"),
-    close: closeModal,
-  };
-}
-
-function closeModal() {
-  if (state.confirmResolve) {
-    const resolve = state.confirmResolve;
-    state.confirmResolve = null;
-    resolve(false);
-  }
-  if (el.modalRoot) el.modalRoot.innerHTML = "";
-}
-
-function openPicker(type, camera = null) {
-  const groups = {
-    camera: ["cameras", "camera", "Add camera"],
-    pipeline: ["pipelines", "pipeline", "Add pipeline"],
-    frame_processor: [
-      "frame_processors",
-      "frame_processor",
-      "Add frame processor",
-    ],
-    tracker: ["trackers", "tracker", "Add tracker"],
-    utility: ["utilities", "utility", "Add utility"],
-  };
-  const [group, dotType, title] = groups[type] || [];
-  if (!group) return;
-  let cameraNode = null;
-  if (type !== "camera") {
-    cameraNode =
-      typeof camera === "string" ? getCamera(camera) : camera;
-    if (!cameraNode) cameraNode = selectedCamera();
-    if (!cameraNode) {
-      toast("Select a camera node first.", "warning");
-      return;
-    }
-  }
-  const items = state.palette[group] || [];
-  const body = items.length
-    ? `<div class="picker-list">${items
-        .map((item, index) => {
-          const subtitle = (item.doc || item.class_name || "")
-            .replace(/\s+/g, " ")
-            .trim()
-            .slice(0, 90);
-          return `<button class="picker-item" data-picker-index="${index}">
-            <span class="palette-dot ${dotType}"></span>
-            <span><b>${esc(item.label || item.name)}</b><small>${esc(
-              subtitle || item.name,
-            )}</small></span>
-            ${
-              item.needs_internet || item.beta || item.template
-                ? `<small>${esc(
-                    [
-                      item.template ? "template" : "",
-                      item.beta ? "beta" : "",
-                      item.needs_internet ? "internet" : "",
-                    ]
-                      .filter(Boolean)
-                      .join(" · "),
-                  )}</small>`
-                : ""
-            }
-          </button>`;
-        })
-        .join("")}</div>`
-    : `<p>No ${esc(type.replaceAll("_", " "))} plugins were discovered.</p>`;
-  const modal = openModal(title, body, [{ label: "Cancel" }]);
-  modal.root.querySelectorAll("[data-picker-index]").forEach((button) => {
-    button.addEventListener("click", () => {
-      const item = items[Number(button.dataset.pickerIndex)];
-      modal.close();
-      if (!item) return;
-      if (type === "camera") addCamera(item.name);
-      else if (type === "pipeline") addPipeline(item, cameraNode);
-      else if (type === "frame_processor") {
-        addFrameProcessor(item, cameraNode);
-      } else {
-        addGlobal(item, type);
-      }
-    });
-  });
-}
-
 async function openModelPicker(node, key) {
-  const modal = openModal(
-    "Choose model",
-    "<p>Loading available models…</p>",
-    [{ label: "Cancel" }],
-  );
+  const modal = openModal("Choose model", "<p>Loading models...</p>", [
+    { label: "Cancel" },
+  ]);
   try {
     const response = await fetch("/api/models", { cache: "no-store" });
     const data = await response.json();
@@ -2267,951 +2186,243 @@ async function openModelPicker(node, key) {
       ? `<div class="picker-list">${models
           .map(
             (model) =>
-              `<button class="picker-item" data-model-name="${esc(
-                model.name,
-              )}"><span><b>${esc(model.name)}</b><small>${esc(
-                model.task || "model",
-              )} · ${esc(model.size_mb ?? "?")} MB</small></span></button>`,
+              `<button type="button" class="picker-item" data-model-name="${esc(model.name)}"><span><b>${esc(model.name)}</b><small>${esc(model.task || "model")} | ${esc(model.size_mb ?? "?")} MB</small></span></button>`,
           )
           .join("")}</div>`
-      : `<p>No models found. Upload one on the Models page.</p><p><a href="/models">Open Models</a></p>`;
-    modal.root.querySelectorAll("[data-model-name]").forEach((button) => {
+      : '<p>No models found. Upload one on the Models page.</p><p><a href="/models">Open Models</a></p>';
+    modal.body.querySelectorAll("[data-model-name]").forEach((button) => {
       button.addEventListener("click", () => {
         const name = button.dataset.modelName;
         const path = `YoloModels/pytorch/${name}`;
-        const before = snapshot();
-        node.settings[key] = { file_path: path, source_pt: path };
-        syncSharedSettings(node);
-        pushHistory(before);
-        markDirty();
-        updateAllCompletions();
+        writeSetting(node, key, { file_path: path, source_pt: path });
         modal.close();
-        renderAll();
+        renderInspector();
         toast(`Selected ${name}.`, "success");
       });
     });
-  } catch (error) {
-    modal.body.innerHTML = `<p>Could not load models. Enter the path manually.</p>`;
+  } catch (_error) {
+    modal.body.innerHTML = "<p>Could not load models. Enter the path manually.</p>";
   }
 }
 
-function openShortcuts() {
+async function openShortcuts() {
   openModal(
     "Keyboard shortcuts",
-    `<div class="hint-box" style="line-height:1.9">
-      <kbd>Ctrl</kbd>+<kbd>S</kbd> save &nbsp; · &nbsp;
-      <kbd>Ctrl</kbd>+<kbd>Z</kbd> undo &nbsp; · &nbsp;
-      <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd> redo<br />
-      <kbd>F</kbd> fit &nbsp; · &nbsp; <kbd>+</kbd>/<kbd>−</kbd> zoom &nbsp; · &nbsp;
-      <kbd>0</kbd> reset view<br />
-      <kbd>Shift</kbd>+drag background select &nbsp; · &nbsp;
-      <kbd>Ctrl</kbd>+click multi-select<br />
-      <kbd>←</kbd>/<kbd>→</kbd> nudge selected &nbsp; · &nbsp;
-      <kbd>Delete</kbd> remove &nbsp; · &nbsp;
-      <kbd>Ctrl</kbd>+<kbd>D</kbd> duplicate camera<br />
-      Drag an output port to another node to connect. Invalid pairs are rejected.
-    </div>`,
+    `<div class="shortcut-grid">
+      <span><kbd>Ctrl</kbd> + <kbd>S</kbd></span><b>Save</b>
+      <span><kbd>Ctrl</kbd> + <kbd>Z</kbd></span><b>Undo</b>
+      <span><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Z</kbd></span><b>Redo</b>
+      <span><kbd>F</kbd></span><b>Fit graph</b>
+      <span><kbd>Shift</kbd> + drag</span><b>Marquee select</b>
+      <span><kbd>Delete</kbd></span><b>Remove selected nodes</b>
+    </div><p class="inspector-hint">Nodes cannot be moved freely. Drag the camera handle to reorder lanes, or a utility handle to reorder utilities. Scroll vertically to pan, Shift+scroll horizontally, and Ctrl+scroll to zoom.</p>`,
     [{ label: "Close", primary: true }],
   );
 }
 
-function openContextMenu(x, y, node) {
-  closeContextMenu();
-  if (!node) return;
-  const actions = [
-    { id: "edit", label: "Edit settings" },
-    { id: "focus", label: "Center node" },
-  ];
-  if (node.type === "camera") {
-    actions.push({ id: "duplicate", label: "Duplicate camera" });
-  }
-  if (
-    ["camera", "pipeline", "frame_processor"].includes(node.type) &&
-    node.camera
-  ) {
-    const gate = addGate(state.nodes, "frame_processor", {
-      camera: node.camera,
-    });
-    actions.push({
-      id: "add-frame-processor",
-      label: gate.allowed ? "Add frame processor" : "Add frame processor (locked)",
-      disabled: !gate.allowed,
-      title: gate.reason,
-    });
-  }
-  actions.push({ id: "remove", label: "Remove", danger: true });
-  el.contextRoot.innerHTML = `<div class="context-menu" role="menu">${actions
-    .map(
-      (action) =>
-        `<button role="menuitem" data-context-action="${action.id}" class="${
-          action.danger ? "danger" : ""
-        }" ${action.disabled ? 'disabled aria-disabled="true"' : ""} title="${esc(
-          action.title || "",
-        )}">${esc(action.label)}</button>`,
-    )
-    .join("")}</div>`;
-  const menu = el.contextRoot.querySelector(".context-menu");
-  menu.style.left = `${Math.round(x)}px`;
-  menu.style.top = `${Math.round(y)}px`;
-  const rect = menu.getBoundingClientRect();
-  if (x + rect.width > window.innerWidth - 8) {
-    menu.style.left = `${Math.max(8, x - rect.width)}px`;
-  }
-  if (y + rect.height > window.innerHeight - 8) {
-    menu.style.top = `${Math.max(8, y - rect.height)}px`;
-  }
-  menu.querySelectorAll("[data-context-action]").forEach((button) => {
-    button.addEventListener("click", () => {
-      const action = button.dataset.contextAction;
-      closeContextMenu();
-      if (action === "edit") {
-        state.selected = new Set([node.id]);
-        state.selectedEdge = null;
-        renderNodes();
-        renderInspector();
-        renderStatus();
-      } else if (action === "focus") {
-        focusNode(node.id);
-      } else if (action === "duplicate") {
-        duplicateNode(node);
-      } else if (action === "add-frame-processor") {
-        openPicker("frame_processor", node.camera);
-      } else if (action === "remove") {
-        removeNodes([node.id]);
-      }
-    });
-  });
-}
-
-function closeContextMenu() {
-  if (el.contextRoot) el.contextRoot.innerHTML = "";
-}
-
-function makeNode({
-  id,
-  type,
-  label,
-  camera = null,
-  plugin = null,
-  schema = {},
-  settings = {},
-  x = 0,
-  order = 0,
-  subtitle = "",
-  cameraType = null,
-  warnings = [],
-  needsInternet = false,
-  extra = {},
-}) {
-  const node = {
-    id,
-    type,
-    category: type,
-    label,
-    camera,
-    plugin,
-    camera_type: cameraType,
-    schema: deep(schema || {}),
-    settings: deep(settings || {}),
-    x: snap(x),
-    y: rowY(type),
-    order,
-    subtitle,
-    warnings: [...warnings],
-    needs_internet: Boolean(needsInternet),
-    ...extra,
-  };
-  node.completion = completion(node.schema, node.settings);
-  node.required = node.completion.required;
-  return node;
-}
-
-function addCamera(typeName) {
-  const data = (state.palette.cameras || []).find(
-    (item) => item.name === typeName,
-  );
-  if (!data) {
-    toast("That camera type is not available.", "error");
-    return;
-  }
-  const cameras = getNodes("camera");
-  const x = cameras.length
-    ? Math.max(...cameras.map((node) => node.x)) + 460
-    : 80;
-  const name = uniqueCameraName(state.nodes, "camera");
-  const settings = {
-    ...deep(data.defaults || {}),
-    camera_type: typeName,
-  };
-  const node = makeNode({
-    id: `camera:${name}`,
-    type: "camera",
-    label: name,
-    camera: name,
-    schema: data.schema || {},
-    settings,
-    x,
-    subtitle: `${data.label || typeName} · ${settings.source ?? ""}`,
-    cameraType: typeName,
-  });
-  const before = snapshot();
-  state.nodes.push(node);
-  normalizeNodeOrder();
-  rebuildEdges();
-  state.selected = new Set([node.id]);
-  state.selectedEdge = null;
-  pushHistory(before);
-  markDirty();
-  renderAll();
-  toast(`Added camera '${name}'. Configure its source to continue.`, "success");
-}
-
-function addPipeline(item, camera) {
-  if (!item || !camera) return;
-  const gate = addGate(state.nodes, "pipeline", { camera });
-  if (!gate.allowed) {
-    toast(gate.reason, "warning");
-    return;
-  }
-  const processors = getProcessors(camera.camera);
-  const lastX = processors.length
-    ? Math.max(...processors.map((node) => node.x))
-    : camera.x;
-  const node = makeNode({
-    id: `pipeline:${camera.camera}`,
-    type: "pipeline",
-    label: item.label || item.name,
-    camera: camera.camera,
-    plugin: item.name,
-    schema: item.schema || {},
-    settings: item.defaults || {},
-    x: Math.max(camera.x + 680, lastX + 280),
-    subtitle: item.doc || item.class_name || "",
-    needsInternet: item.needs_internet,
-    extra: {
-      beta: Boolean(item.beta),
-      builtin: Boolean(item.template),
-      requires_calibration: Boolean(item.requires_calibration),
-      calibration_sections: deep(item.calibration_sections || []),
-      calibrated: Boolean(camera.calibrated),
-      show_common_fields: item.show_common_fields !== false,
-      supported_pipelines: deep(item.supported_pipelines || []),
-    },
-  });
-  const before = snapshot();
-  state.nodes.push(node);
-  normalizeNodeOrder();
-  rebuildEdges();
-  state.selected = new Set([node.id]);
-  state.selectedEdge = null;
-  pushHistory(before);
-  markDirty();
-  renderAll();
-  toast(`Added pipeline '${node.label}' for ${camera.camera}.`, "success");
-}
-
-function addFrameProcessor(item, camera) {
-  if (!item || !camera) return;
-  const gate = addGate(state.nodes, "frame_processor", {
-    camera,
-    plugin: item.name,
-  });
-  if (!gate.allowed) {
-    toast(gate.reason, "warning");
-    return;
-  }
-  const processors = getProcessors(camera.camera);
-  const shared = state.nodes.find(
-    (node) => node.type === "frame_processor" && node.plugin === item.name,
-  );
-  const pipeline = getPipeline(camera.camera);
-  const order = nextOrder(
-    state.nodes,
-    (node) =>
-      node.type === "frame_processor" && node.camera === camera.camera,
-  );
-  let x = processors.length
-    ? Math.max(...processors.map((node) => node.x)) + 260
-    : camera.x + 420;
-  if (pipeline && x + 216 > pipeline.x) {
-    pipeline.x = snap(x + 300);
-  }
-  const node = makeNode({
-    id: `frame_processor:${camera.camera}:${item.name}`,
-    type: "frame_processor",
-    label: item.label || item.name,
-    camera: camera.camera,
-    plugin: item.name,
-    schema: shared?.schema || item.schema || {},
-    settings: shared?.settings || item.defaults || {},
-    x,
-    order,
-    subtitle: item.doc || item.class_name || "",
-    needsInternet: item.needs_internet,
-    extra: {
-      supported_pipelines: deep(item.supported_pipelines || []),
-      builtin: Boolean(item.template),
-    },
-  });
-  const before = snapshot();
-  state.nodes.push(node);
-  normalizeNodeOrder();
-  rebuildEdges();
-  state.selected = new Set([node.id]);
-  state.selectedEdge = null;
-  pushHistory(before);
-  markDirty();
-  renderAll();
-  toast(`Assigned '${node.label}' to ${camera.camera}.`, "success");
-}
-
-function addGlobal(item, type) {
-  if (!item) return;
-  if (!["tracker", "utility"].includes(type)) return;
-  const gate = addGate(state.nodes, type, { plugin: item.name });
-  if (!gate.allowed) {
-    toast(gate.reason, "warning");
-    return;
-  }
-  const group = getNodes(type);
-  const order = nextOrder(state.nodes, (node) => node.type === type);
-  const x = group.length
-    ? Math.max(...group.map((node) => node.x)) + 300
-    : 80;
-  const node = makeNode({
-    id: `${type}:${item.name}`,
-    type,
-    label: item.label || item.name,
-    plugin: item.name,
-    schema: item.schema || {},
-    settings: item.defaults || {},
-    x,
-    order,
-    subtitle: item.doc || item.class_name || "",
-    needsInternet: item.needs_internet,
-    extra: {
-      supported_pipelines: deep(item.supported_pipelines || []),
-      builtin: Boolean(item.template),
-    },
-  });
-  const before = snapshot();
-  state.nodes.push(node);
-  normalizeNodeOrder();
-  rebuildEdges();
-  state.selected = new Set([node.id]);
-  state.selectedEdge = null;
-  pushHistory(before);
-  markDirty();
-  renderAll();
-  toast(`Added ${type} '${node.label}'.`, "success");
-}
-
-async function removeNodes(ids) {
-  if (state.confirmResolve) return;
-  const plan = removalPlan(state.nodes, ids);
-  if (!plan.selectedIds.length) return;
-  if (plan.blocked) {
-    toast(plan.reason, "warning");
-    return;
-  }
-  let message = plan.cameraNames.length
-    ? `Remove ${plan.cameraNames.length} camera${
-        plan.cameraNames.length === 1 ? "" : "s"
-      } and ${plan.chainCount} node${
-        plan.chainCount === 1 ? "" : "s"
-      }? The camera config will be deleted when you save.`
-    : `Remove ${plan.chainCount} selected node${
-        plan.chainCount === 1 ? "" : "s"
-      }?`;
-  if (plan.orphanedCameras.length) {
-    message += ` Camera${
-      plan.orphanedCameras.length === 1 ? "" : "s"
-    } ${plan.orphanedCameras
-      .map((camera) => `'${camera}'`)
-      .join(", ")} will have no pipeline. The graph cannot be saved until you add one.`;
-  }
-  if (!(await confirmDialog("Remove nodes", message))) return;
-  const removeSet = new Set(plan.removeIds);
-  const before = snapshot();
-  state.nodes = state.nodes.filter((node) => !removeSet.has(node.id));
-  state.selected = new Set(
-    [...state.selected].filter((id) => !removeSet.has(id)),
-  );
-  state.selectedEdge = null;
-  normalizeNodeOrder();
-  rebuildEdges();
-  pushHistory(before);
-  markDirty();
-  renderAll();
-  toast("Removed from the editor. Save to write the change.", "info");
-}
-
-function duplicateNode(node) {
-  if (!node || node.type !== "camera") {
-    toast("Only camera nodes can be duplicated; plugin nodes are unique.", "info");
-    return;
-  }
-  const name = uniqueCameraName(state.nodes, `${node.camera}_copy`);
-  const x = node.x + 260;
-  const clone = makeNode({
-    id: `camera:${name}`,
-    type: "camera",
-    label: name,
-    camera: name,
-    schema: node.schema,
-    settings: node.settings,
-    x,
-    subtitle: node.subtitle,
-    cameraType: node.camera_type,
-    warnings: node.warnings,
-  });
-  const before = snapshot();
-  state.nodes.push(clone);
-  normalizeNodeOrder();
-  rebuildEdges();
-  state.selected = new Set([clone.id]);
-  state.selectedEdge = null;
-  pushHistory(before);
-  markDirty();
-  renderAll();
-  toast(`Duplicated camera as '${name}'.`, "success");
-}
-
-function buildPayload() {
-  return nodePayload(state.nodes, state.edges, state.viewport, state.grid);
-}
-
-async function validateGraph({ silent = false } = {}) {
-  if (state.busy) return false;
-  setBusy(true);
-  try {
-    const response = await fetch("/api/editor/validate", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(buildPayload()),
-    });
-    let data = {};
-    try {
-      data = await response.json();
-    } catch (error) {
-      data = { ok: false, errors: [{ code: "response", message: "Validation returned an invalid response." }] };
-    }
-    state.serverErrors = Array.isArray(data.errors) ? data.errors : [];
-    state.serverWarnings = Array.isArray(data.warnings) ? data.warnings : [];
-    if (data.completion && typeof data.completion === "object") {
-      for (const node of state.nodes) {
-        if (data.completion[node.id]) {
-          node.completion = data.completion[node.id];
-          node.required = node.completion.required || [];
-        }
-      }
-    }
-    if (!state.serverErrors.length && !response.ok) {
-      state.serverErrors = [
-        {
-          code: "http",
-          message: `Validation failed with HTTP ${response.status}.`,
-        },
-      ];
-    }
-    const ok = Boolean(data.ok) && response.ok;
-    renderAll();
-    if (!silent) {
-      if (ok) toast("Validation passed.", "success");
-      else toast("Validation found errors. Review the inspector.", "error");
-    }
-    return ok;
-  } catch (error) {
-    if (!silent) toast("Could not validate the graph.", "error");
-    return false;
-  } finally {
-    setBusy(false);
-  }
-}
-
-async function saveGraph() {
-  if (state.busy) return;
-  const valid = await validateGraph({ silent: true });
-  if (!valid) {
-    toast("Fix validation errors before saving.", "error");
-    return;
-  }
-  setBusy(true);
-  try {
-    const response = await fetch("/api/editor/graph", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(buildPayload()),
-    });
-    let data = {};
-    try {
-      data = await response.json();
-    } catch (error) {
-      data = {};
-    }
-    if (!response.ok || !data.ok) {
-      state.serverErrors = Array.isArray(data.errors)
-        ? data.errors
-        : [
-            {
-              code: "save",
-              message: data.error || `Save failed with HTTP ${response.status}.`,
-            },
-          ];
-      state.serverWarnings = Array.isArray(data.warnings)
-        ? data.warnings
-        : [];
-      renderAll();
-      toast("Could not save the graph.", "error");
-      return;
-    }
-    state.restartRequired = true;
-    state.dirty = false;
-    state.serverErrors = [];
-    const savedWarnings = Array.isArray(data.warnings)
-      ? data.warnings
-      : [];
-    state.serverWarnings = savedWarnings;
-    if (data.graph) {
-      applyGraph(
-        {
-          graph: data.graph,
-          palette: data.palette || state.palette,
-          restart_required: true,
-        },
-        { first: false },
-      );
-    } else {
-      await loadGraph({ silent: true });
-    }
-    state.serverWarnings = savedWarnings;
-    renderAll();
-    showRestartBanner();
-    renderStatus();
-    toast(
-      "Saved. Restart iSpy to apply camera and pipeline changes.",
-      "success",
-    );
-  } catch (error) {
-    toast("Could not save the graph.", "error");
-  } finally {
-    setBusy(false);
-  }
-}
-
-function restoreSnapshot(snapshotText) {
-  let data;
-  try {
-    data = JSON.parse(snapshotText);
-  } catch (error) {
-    return;
-  }
-  state.nodes = (data.nodes || []).map(normalizeNode);
-  state.edges = (data.edges || []).map((edge) => ({ ...edge }));
-  state.selected = new Set(data.selected || []);
-  state.selectedEdge = null;
-  state.editBefore = null;
-  updateAllCompletions();
-  renderAll();
-}
-
-function undo() {
-  if (state.busy) return;
-  if (state.editBefore) commitEdit();
-  if (!state.history.length) return;
-  const current = snapshot();
-  const previous = state.history.pop();
-  state.future.push(current);
-  restoreSnapshot(previous);
-  state.dirty = true;
-  state.serverErrors = [];
-  state.serverWarnings = [];
-  renderStatus();
-  toast("Undo.", "info");
-}
-
-function redo() {
-  if (state.busy) return;
-  if (state.editBefore) commitEdit();
-  if (!state.future.length) return;
-  const current = snapshot();
-  const next = state.future.pop();
-  state.history.push(current);
-  restoreSnapshot(next);
-  state.dirty = true;
-  state.serverErrors = [];
-  state.serverWarnings = [];
-  renderStatus();
-  toast("Redo.", "info");
-}
-
-function confirmDialog(title, message, confirmLabel = "Remove") {
-  return new Promise((resolve) => {
-    const root = el.modalRoot;
-    root.innerHTML = `<div class="modal-backdrop"><div class="modal-card" role="alertdialog" aria-modal="true"><h3>${esc(
-      title,
-    )}</h3><div class="modal-body"><p>${esc(
-      message,
-    )}</p></div><div class="modal-actions"><button data-confirm-cancel>Cancel</button><button class="danger" data-confirm-ok>${esc(
-      confirmLabel,
-    )}</button></div></div></div>`;
-    let settled = false;
-    const finish = (value) => {
-      if (settled) return;
-      settled = true;
-      state.confirmResolve = null;
-      root.innerHTML = "";
-      resolve(value);
-    };
-    state.confirmResolve = finish;
-    const backdrop = root.querySelector(".modal-backdrop");
-    backdrop.addEventListener("pointerdown", (event) => {
-      if (event.target === backdrop) finish(false);
-    });
-    root
-      .querySelector("[data-confirm-cancel]")
-      .addEventListener("click", () => finish(false));
-    root
-      .querySelector("[data-confirm-ok]")
-      .addEventListener("click", () => finish(true));
-  });
-}
-
-function moveSelected(delta) {
-  const nodes = selectedNodes();
-  if (!nodes.length) return;
-  const before = snapshot();
-  for (const node of nodes) {
-    node.x = snap(node.x + delta, state.grid);
-  }
-  pushHistory(before);
-  markDirty();
-  renderNodes();
-  renderEdges();
-  renderStatus();
-}
-
-function addPaletteItem(type, name) {
-  if (type === "camera") {
-    addCamera(name);
-    return;
-  }
-  const groups = {
-    pipeline: "pipelines",
-    frame_processor: "frame_processors",
-    tracker: "trackers",
-    utility: "utilities",
-  };
-  const group = groups[type];
-  if (!group) return;
-  const item = (state.palette[group] || []).find(
-    (entry) => entry.name === name,
-  );
-  if (!item) {
-    toast("That plugin is not available.", "error");
-    return;
-  }
-  if (type === "tracker" || type === "utility") {
-    addGlobal(item, type);
-    return;
-  }
-  const camera = selectedCamera();
-  if (!camera) {
-    toast("Select a camera node first.", "warning");
-    return;
-  }
-  if (type === "pipeline") addPipeline(item, camera);
-  else addFrameProcessor(item, camera);
-}
-
-function isEditingTarget(target) {
-  return (
-    target instanceof HTMLElement &&
-    (["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName) ||
-      target.isContentEditable)
-  );
-}
-
-function onKeyDown(event) {
-  if (event.key === "Escape") {
-    if (el.modalRoot?.innerHTML) {
-      closeModal();
-      event.preventDefault();
-      return;
-    }
-    if (el.contextRoot?.innerHTML) {
-      closeContextMenu();
-      event.preventDefault();
-      return;
-    }
-    if (state.connect) {
-      cancelConnect();
-      renderNodes();
-      event.preventDefault();
-      return;
-    }
-    if (state.marquee) {
-      state.marquee = null;
-      el.marquee.hidden = true;
-      event.preventDefault();
-      return;
-    }
-    clearSelection();
-    return;
-  }
-  const modifier = event.ctrlKey || event.metaKey;
-  const key = event.key.toLowerCase();
-  if (modifier && key === "s") {
-    event.preventDefault();
-    saveGraph();
-    return;
-  }
-  if (el.modalRoot?.innerHTML) return;
-  if (isEditingTarget(event.target)) return;
-  if (modifier && key === "z" && !event.shiftKey) {
-    event.preventDefault();
-    undo();
-    return;
-  }
-  if (
-    modifier &&
-    ((key === "z" && event.shiftKey) || key === "y")
-  ) {
-    event.preventDefault();
-    redo();
-    return;
-  }
-  if (modifier && key === "a") {
-    event.preventDefault();
-    state.selected = new Set(state.nodes.map((node) => node.id));
-    state.selectedEdge = null;
-    renderNodes();
-    renderInspector();
-    renderStatus();
-    return;
-  }
-  if (modifier && key === "d") {
-    event.preventDefault();
-    const camera = selectedNodes().find((node) => node.type === "camera");
-    if (camera) duplicateNode(camera);
-    else toast("Select a camera to duplicate.", "info");
-    return;
-  }
-  if (event.key === "Delete" || event.key === "Backspace") {
-    if (!state.selected.size) return;
-    event.preventDefault();
-    removeNodes([...state.selected]);
-    return;
-  }
-  if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
-    if (!state.selected.size) return;
-    event.preventDefault();
-    const step = state.grid * (event.shiftKey ? 5 : 1);
-    moveSelected(event.key === "ArrowLeft" ? -step : step);
-    return;
-  }
-  if (key === "f") {
-    event.preventDefault();
-    fitToNodes();
-    return;
-  }
-  if (event.key === "+" || event.key === "=") {
-    event.preventDefault();
-    const rect = el.canvas.getBoundingClientRect();
-    zoomAt(
-      1.2,
-      rect.left + rect.width / 2,
-      rect.top + rect.height / 2,
-    );
-    return;
-  }
-  if (event.key === "-" || event.key === "_") {
-    event.preventDefault();
-    const rect = el.canvas.getBoundingClientRect();
-    zoomAt(
-      1 / 1.2,
-      rect.left + rect.width / 2,
-      rect.top + rect.height / 2,
-    );
-    return;
-  }
-  if (event.key === "0") {
-    event.preventDefault();
-    resetViewport();
-    return;
-  }
-  if (event.key === "?") {
-    event.preventDefault();
-    openShortcuts();
-    return;
-  }
-  if (event.key === " ") {
-    state.spaceDown = true;
-    el.canvas.classList.add("space-pan");
-  }
-}
-
-function onKeyUp(event) {
-  if (event.key === " ") {
-    state.spaceDown = false;
-    el.canvas.classList.remove("space-pan");
-  }
-}
-
-function cacheElements() {
-  Object.assign(el, {
-    page: document.getElementById("editor-page"),
-    restartBanner: document.getElementById("restart-banner"),
-    dirty: document.getElementById("editor-dirty"),
-    undo: document.getElementById("btn-undo"),
-    redo: document.getElementById("btn-redo"),
-    fit: document.getElementById("btn-fit"),
-    reload: document.getElementById("btn-reload"),
-    zoomIn: document.getElementById("btn-zoom-in"),
-    zoomOut: document.getElementById("btn-zoom-out"),
-    zoomLabel: document.getElementById("zoom-label"),
-    validate: document.getElementById("btn-validate"),
-    save: document.getElementById("btn-save"),
-    paletteSearch: document.getElementById("palette-search"),
-    paletteList: document.getElementById("palette-list"),
-    canvas: document.getElementById("canvas"),
-    world: document.getElementById("world"),
-    rows: document.getElementById("rows"),
-    edges: document.getElementById("edges"),
-    nodes: document.getElementById("nodes"),
-    marquee: document.getElementById("marquee"),
-    inspector: document.getElementById("inspector"),
-    statusLeft: document.getElementById("status-left"),
-    statusMiddle: document.getElementById("status-middle"),
-    statusRight: document.getElementById("status-right"),
-    modalRoot: document.getElementById("modal-root"),
-    contextRoot: document.getElementById("context-root"),
-  });
-}
+// ---------------------------------------------------------------- startup / events
 
 function bindEvents() {
-  el.save.addEventListener("click", saveGraph);
-  el.validate.addEventListener("click", () => validateGraph());
-  el.undo.addEventListener("click", undo);
-  el.redo.addEventListener("click", redo);
-  el.fit.addEventListener("click", () => fitToNodes());
-  el.reload.addEventListener("click", reloadGraph);
-  el.zoomIn.addEventListener("click", () => {
-    const rect = el.canvas.getBoundingClientRect();
-    zoomAt(
-      1.2,
-      rect.left + rect.width / 2,
-      rect.top + rect.height / 2,
-    );
+  el.canvas.addEventListener("pointerdown", onPointerDown);
+  el.canvas.addEventListener("wheel", onWheel, { passive: false });
+  window.addEventListener("pointermove", onPointerMove);
+  window.addEventListener("pointerup", onPointerUp);
+  el.canvas.addEventListener("dragover", onCanvasDragOver);
+  el.canvas.addEventListener("drop", onCanvasDrop);
+  el.canvas.addEventListener("dragleave", (event) => {
+    if (!el.canvas.contains(event.relatedTarget)) {
+      state.dropLane = null;
+      renderDropState();
+    }
   });
-  el.zoomOut.addEventListener("click", () => {
-    const rect = el.canvas.getBoundingClientRect();
-    zoomAt(
-      1 / 1.2,
-      rect.left + rect.width / 2,
-      rect.top + rect.height / 2,
-    );
+  el.canvas.addEventListener("click", (event) => {
+    const edge = event.target.closest("[data-edge-id]");
+    if (edge) {
+      state.selectedEdge = edge.dataset.edgeId;
+      state.selected = new Set();
+      renderInspector();
+      renderNodes();
+      renderEdges();
+    }
   });
-  el.paletteSearch.addEventListener("input", () => {
+  el.canvas.addEventListener("mouseover", (event) => {
+    const path = event.target.closest("[data-edge-id]");
+    if (!path) return;
+    state.hoverEdge = path.dataset.edgeId;
+    highlightEdge(path.dataset.edgeId);
+  });
+  el.canvas.addEventListener("mouseout", (event) => {
+    const path = event.target.closest("[data-edge-id]");
+    if (!path) return;
+    state.hoverEdge = null;
+    highlightEdge(null);
+  });
+  el.paletteList.addEventListener("click", onPaletteClick);
+  el.paletteList.addEventListener("dragstart", onPaletteDragStart);
+  el.paletteList.addEventListener("dragend", onPaletteDragEnd);
+  el.paletteSearch?.addEventListener("input", () => {
     state.paletteFilter = el.paletteSearch.value;
     renderPalette();
   });
-  el.paletteList.addEventListener("click", (event) => {
-    const button = event.target.closest("[data-add-type]");
-    if (!button) return;
-    addPaletteItem(button.dataset.addType, button.dataset.addName);
-  });
-  el.canvas.addEventListener("pointerdown", onCanvasPointerDown);
-  el.canvas.addEventListener("wheel", onWheel, { passive: false });
-  el.canvas.addEventListener("contextmenu", (event) => {
-    event.preventDefault();
-    if (!event.target.closest("[data-node-id]")) closeContextMenu();
-  });
-  el.nodes.addEventListener("pointerdown", onNodesPointerDown);
-  el.nodes.addEventListener("click", onNodesClick);
-  el.nodes.addEventListener("contextmenu", onNodesContext);
-  el.edges.addEventListener("click", onEdgeClick);
-  window.addEventListener("pointermove", onPointerMove);
-  window.addEventListener("pointerup", onPointerUp);
-  window.addEventListener("pointercancel", onPointerUp);
-  document.addEventListener("keydown", onKeyDown);
-  document.addEventListener("keyup", onKeyUp);
-  document.addEventListener(
-    "pointerdown",
-    (event) => {
-      if (!event.target.closest("#context-root")) closeContextMenu();
-    },
-    true,
-  );
   el.inspector.addEventListener("input", handleInspectorInput);
   el.inspector.addEventListener("change", handleInspectorChange);
   el.inspector.addEventListener("click", handleInspectorClick);
   el.inspector.addEventListener("focusin", (event) => {
-    if (
-      isEditingTarget(event.target) &&
-      !state.editBefore
-    ) {
-      state.editBefore = snapshot();
+    const node = selectedNode();
+    if (!node) return;
+    const target = event.target;
+    if (target.dataset?.ghost === "1") {
+      const key =
+        target.dataset.settingKey ||
+        target.closest("[data-setting-key]")?.dataset.settingKey;
+      if (key) confirmGhost(target, node, key);
     }
   });
-  el.inspector.addEventListener("focusout", (event) => {
-    if (isEditingTarget(event.target)) commitEdit();
+  el.inspector.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter") return;
+    const target = event.target;
+    if (target.matches("[data-camera-rename]")) {
+      event.preventDefault();
+      target.blur();
+    } else if (target.matches("input[type=text], input[type=number]")) {
+      event.preventDefault();
+      target.blur();
+    }
   });
+  el.btnUndo?.addEventListener("click", undo);
+  el.btnRedo?.addEventListener("click", redo);
+  el.btnFit?.addEventListener("click", () => fitGraph(true));
+  el.btnReload?.addEventListener("click", reloadGraph);
+  el.btnValidate?.addEventListener("click", () => postGraph("/api/editor/validate", "Validate"));
+  el.btnSave?.addEventListener("click", () => postGraph("/api/editor/graph", "Save"));
+  el.btnUseDefaultsAll?.addEventListener("click", useDefaultsAll);
+  el.btnZoomIn?.addEventListener("click", () => zoomBy(1.15));
+  el.btnZoomOut?.addEventListener("click", () => zoomBy(1 / 1.15));
+  el.btnShortcuts?.addEventListener("click", openShortcuts);
+  window.addEventListener("keydown", onKeyDown);
   window.addEventListener("beforeunload", (event) => {
     if (!state.dirty) return;
     event.preventDefault();
     event.returnValue = "";
   });
-  let lastReload = 0;
-  document.addEventListener("visibilitychange", () => {
-    if (
-      document.hidden ||
-      state.dirty ||
-      state.busy ||
-      Date.now() - lastReload < 1500
-    ) {
-      return;
-    }
-    lastReload = Date.now();
-    loadGraph({ silent: true });
+  window.addEventListener("resize", () => {
+    renderHeaders();
+    renderDropState();
   });
 }
 
-async function loadPublishSources() {
-  try {
-    const response = await fetch("/api/plugins/publish-sources", {
-      cache: "no-store",
-    });
-    if (!response.ok) return;
-    const data = await response.json();
-    state.publishSources = Array.isArray(data.sources) ? data.sources : [];
-    if (
-      selectedNode() &&
-      el.inspector &&
-      !el.inspector.contains(document.activeElement)
-    ) {
-      renderInspector();
+function highlightEdge(edgeId) {
+  if (!el.edges) return;
+  const flow = edgeId ? connectedFlow(state.edges, edgeId) : new Set();
+  el.edges.querySelectorAll("[data-edge-id]").forEach((path) => {
+    path.classList.toggle("flow", flow.has(path.dataset.edgeId));
+    path.classList.toggle("flow-origin", path.dataset.edgeId === edgeId);
+  });
+  if (el.nodes) {
+    el.nodes.querySelectorAll(".node").forEach((node) => node.classList.remove("port-hover"));
+  }
+  if (edgeId) {
+    const edge = state.edges.find((item) => item.id === edgeId);
+    for (const nodeId of [edge?.from, edge?.to]) {
+      if (!nodeId) continue;
+      const node = el.nodes.querySelector(
+        `[data-node-id="${CSS.escape(nodeId)}"]`,
+      );
+      node?.classList.add("port-hover");
     }
-  } catch (error) {
-    state.publishSources = [];
   }
 }
 
-function init() {
+function onKeyDown(event) {
+  const tag = event.target?.tagName?.toLowerCase();
+  const editing =
+    ["input", "textarea", "select"].includes(tag) ||
+    event.target?.isContentEditable;
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+    event.preventDefault();
+    postGraph("/api/editor/graph", "Save");
+    return;
+  }
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
+    event.preventDefault();
+    if (event.shiftKey) redo();
+    else undo();
+    return;
+  }
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "y") {
+    event.preventDefault();
+    redo();
+    return;
+  }
+  if (editing) return;
+  if (event.key.toLowerCase() === "f") {
+    event.preventDefault();
+    fitGraph(true);
+  } else if (event.key === "Escape") {
+    state.selected = new Set();
+    state.selectedEdge = null;
+    renderNodes();
+    renderInspector();
+  } else if (event.key === "Delete" || event.key === "Backspace") {
+    if (state.selected.size) {
+      event.preventDefault();
+      removeNodes([...state.selected]);
+    }
+  } else if (event.key === "?" || (event.shiftKey && event.key === "/")) {
+    openShortcuts();
+  }
+  // Arrow keys are intentionally not handled: node positions are locked to
+  // their column and lane.
+}
+
+function cacheElements() {
+  el.page = document.getElementById("editor-page");
+  el.canvas = document.getElementById("canvas");
+  el.world = document.getElementById("world");
+  el.bands = document.getElementById("bands");
+  el.lanes = document.getElementById("lanes");
+  el.headers = document.getElementById("column-headers");
+  el.nodes = document.getElementById("nodes");
+  el.edges = document.getElementById("edges");
+  el.marquee = document.getElementById("marquee");
+  el.dropIndicator = document.getElementById("drop-indicator");
+  el.inspector = document.getElementById("inspector");
+  el.paletteList = document.getElementById("palette-list");
+  el.paletteSearch = document.getElementById("palette-search");
+  el.dirty = document.getElementById("editor-dirty");
+  el.statusLeft = document.getElementById("status-left");
+  el.statusMiddle = document.getElementById("status-middle");
+  el.statusRight = document.getElementById("status-right");
+  el.restartBanner = document.getElementById("restart-banner");
+  el.modalRoot = document.getElementById("modal-root");
+  el.zoomLabel = document.getElementById("zoom-label");
+  el.btnUndo = document.getElementById("btn-undo");
+  el.btnRedo = document.getElementById("btn-redo");
+  el.btnFit = document.getElementById("btn-fit");
+  el.btnReload = document.getElementById("btn-reload");
+  el.btnValidate = document.getElementById("btn-validate");
+  el.btnSave = document.getElementById("btn-save");
+  el.btnUseDefaultsAll = document.getElementById("btn-use-defaults-all");
+  el.btnZoomIn = document.getElementById("btn-zoom-in");
+  el.btnZoomOut = document.getElementById("btn-zoom-out");
+  el.btnShortcuts = document.getElementById("btn-shortcuts");
+}
+
+async function boot() {
   cacheElements();
   bindEvents();
-  updateButtons();
-  loadPublishSources();
-  loadGraph({ first: true });
+  renderPalette();
+  updateDirtyText();
+  try {
+    await fetchGraph();
+  } catch (error) {
+    state.serverErrors = [
+      { code: "load", message: `Could not load editor graph: ${error.message}` },
+    ];
+    renderInspector();
+    renderStatus();
+    toast(String(error.message || error), "error");
+  }
 }
 
-if (document.readyState === "loading") {
-  document.addEventListener("DOMContentLoaded", init, { once: true });
-} else {
-  init();
-}
-
-
-
-
-
+boot();

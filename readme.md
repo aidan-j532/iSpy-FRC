@@ -531,51 +531,47 @@ service manager) to apply the change.
 
 #### Flow and node rules
 
-Nodes live in fixed rows and read top to bottom:
+The canvas is a strict left-to-right lane-based pipeline. Columns are always:
 
-| Row | Node | Rules |
+| Column | Label | Rules |
 |---|---|---|
-| 1 | **Camera** | Starts every chain. At least one camera is required. Camera source/type settings stay in sync with the Cameras page. |
-| 2 | **Frame Processors** | Optional. A camera can have several; their assignment order is execution order. Settings are shared by every camera that uses the same processor. |
-| 3 | **Pipeline** | Exactly one per camera. The required settings come from the real pipeline schema; calibration-requiring pipelines show a warning until the camera is calibrated. |
-| 4 | **Trackers** | Global, not per camera. Horizontal order is execution order; every pipeline feeds the first tracker. |
-| 5 | **Utilities** | Global. Run after trackers; horizontal order is execution order. |
+| 1 | **Camera** | Starts every lane. At least one camera lane is required. Camera source/type settings stay in sync with the Cameras page. |
+| 2 | **Frame Processor** | Exactly one per camera lane. Settings are shared by plugin name across all lanes that use it. Inspector shows "shared with N lanes". |
+| 3 | **Pipeline** | Exactly one per camera lane. Required settings come from the real pipeline schema; calibration-requiring pipelines show a warning until the camera is calibrated. |
+| 4 | **Tracker** | Exactly one per camera lane. Settings are shared by plugin name across lanes. Tracker output may fan out to the Utility column. |
+| 5 | **Utility** | Global column. Only one utility total. Vertically ordered. Accepts multiple tracker inputs (one per camera) and is invalid with zero. Settings are shared (only one instance). |
 
-Each category has a distinct shape and colour on the canvas. RollBack is a core
-service, not a node, so it is deliberately absent from the palette and graph;
-legacy `rollback`/`roll_back` entries in an old config are preserved untouched.
-Camera removal cascades that camera's pipeline and frame-processor nodes. The
-last camera cannot be removed. Removing a pipeline is allowed, but **Save** is
-blocked until that camera has a replacement pipeline.
+Cameras are horizontal lanes; each lane owns exactly one node in every column.
+Utilities are global cards in the last column, vertically ordered.
+
+No free node dragging. Lock X/Y. Only reorder actions are allowed:
+- **Camera handle** (left gripper on the Camera node) — drag vertically to reorder lanes.
+- **Utility handle** (left gripper on the Utility node) — drag vertically to reorder utilities.
+- No arrow-key nudges.
+
+Ports: left input / right output. Camera has no input port; Utility has no output port.
+Edges are horizontal forward-only cubic Bézier curves that never pass through other nodes.
+
+#### Visual system
+
+Flat GitHub-style dark cards using `design.css` tokens:
+- Muted edges (`--ed-line`), alternating column bands (subtle `alt` tint).
+- Sticky column headers with live counts; lane index labels on the left.
+- Category pills (`.node-kind`) use the column label text only.
+- Quiet status indicator (6 px dot): green = complete, amber = needs required fields.
+- Accent colour **only** for selection, hover, and drag handles. No neon, glows, gradients, glass, rings, badges, emoji, or oversized pills.
+- Wheel pan (vertical), Shift+wheel (horizontal), Ctrl+wheel (zoom at pointer), **F** to fit.
+- Narrow-screen (< 960 px): canvas stacks above inspector, horizontal panning works naturally.
 
 #### Editing and validation
 
-- Click a palette item, or use an **Add ...** ghost node, to add a node. The
-  palette and context menu explain why an item is locked when the preceding row
-  is incomplete.
-- Select a node to edit its schema-driven inspector. Browse, source, model,
-  select, range, list, nullable, conditional (`gated_by`), and dynamic publish
-  source fields all use the same schema/coercion paths as the rest of the web UI.
-- Drag output ports to connect nodes. Connections are type-aware: camera and
-  frame-processor outputs can feed pipelines, pipeline/tracker outputs can feed
-  trackers/utilities, cycles are rejected, cross-camera edges are rejected, and a
-  frame processor must support the pipeline it feeds. Rejected connections show
-  the reason instead of silently succeeding.
-- Edges use animated dashed strokes: red while an endpoint is not ready, amber
-  for a half-complete link, and green when both ends are complete. Invalid edges
-  pulse red.
-- The progress ring and corner badge use only **required** settings: red dashed
-  with **×** when incomplete, solid green with **✓** when complete, and a
-  partial solid fill when some required fields are filled. A node with zero
-  required fields is complete immediately.
-- **Validate** checks the graph without writing config. **Save** validates first
-  and either writes the complete change or leaves the config untouched. The
-  inspector shows node-specific server errors and warnings.
-- The Add-ons and Cameras pages share the same config. **Reload** discards
-  unsaved editor state and re-reads changes made there; returning to the tab
-  refreshes automatically when there are no unsaved edits. Because **Save**
-  writes the complete graph, reload after editing the other pages before saving.
-  Reloading or leaving with unsaved edits asks for confirmation first.
+- Click a palette item, or drag it onto a target lane (for Frame Processor / Pipeline / Tracker) or the canvas (for Camera / Utility), to add a node. The palette and drop indicator explain why an item is locked when the preceding column is incomplete.
+- Select a node to edit its schema-driven inspector. Browse, source, model, select, range, list, nullable, conditional (`gated_by`), and dynamic publish source fields all use the same schema/coercion paths as the rest of the web UI.
+- Connections are generated from the fixed column order and utility inputs. Change a utility's source checkboxes or remove a node to rewire. Drag-to-connect is not supported; the graph topology is derived, not drawn.
+- Edge hover highlights **both endpoints** (source and target ports) and the full flow into the same utility.
+- Completion progress (corner badge) uses only **required** settings: red dashed with **×** when incomplete, solid green with **✓** when complete, partial fill when some required fields are filled. A node with zero required fields is complete immediately.
+- **Validate** checks the graph without writing config. **Save** validates first and either writes the complete change or leaves the config untouched. The inspector shows node-specific server errors and warnings.
+- The Add-ons and Cameras pages share the same config. **Reload** discards unsaved editor state and re-reads changes made there; returning to the tab refreshes automatically when there are no unsaved edits. Because **Save** writes the complete graph, reload after editing the other pages before saving. Reloading or leaving with unsaved edits asks for confirmation first.
 
 #### Required-field rule
 
@@ -584,44 +580,46 @@ browser mirrors it live for progress/gating. Unless a schema explicitly sets
 `required`:
 
 - `nullable: true` fields are optional.
-- `model`, `source`, and `browse` fields are required even when their default is
-  an empty value, because they point at a real artifact.
-- Any other field without a `default` is required; a field with a default is
-  optional.
+- `model`, `source`, and `browse` fields are **always required** because they point at a real artifact, even when their default is an empty value.
+- A field **without a default** is required.
+- A field **with a blank default** (empty string, empty list, malformed range) is optional.
+- A field **with a meaningful default** is required, but the default **never satisfies completion** until the user confirms it (Enter/click on the ghost field, or uses "Use Defaults" in the inspector, or "Use Defaults for all nodes" in the toolbar). Defaults are shown as ghost placeholders, not saved values.
 - A field behind an inactive `gated_by` controller is not counted.
-- Empty `source`/`browse`/`text`/`number`/`select` strings, empty `list` values,
-  and malformed `range` values do not satisfy a required field. `toggle: false`
-  is a real value.
-- `required: true` can make an otherwise optional field count; `required: false`
-  can exempt a field. `required: null` is treated as if the rule were absent.
+- `toggle: false` is a real value and satisfies the field.
+- `required: true` can make an otherwise optional field count; `required: false` can exempt a field. `required: null` is treated as if the rule were absent.
 - Zero active required fields means `100%` complete.
 
-The same Python result is used by `GET /api/editor/graph`, `Validate`, and
-`Save`. The browser recomputes the same rule after every edit so the canvas does
-not wait for a server round trip.
+The same Python result is used by `GET /api/editor/graph`, `Validate`, and `Save`. The browser recomputes the same rule after every edit so the canvas does not wait for a server round trip.
+
+#### Ghost defaults & inspector
+
+- Ghost fields show a dashed border and "default" badge; the placeholder shows the default value.
+- **Click / Enter** on a ghost field writes the default explicitly (confirming it).
+- **Typing** in a ghost field replaces the ghost with the typed value on change.
+- Inspector "Use Defaults" writes all ghost defaults for the selected node.
+- Toolbar "Use Defaults for all nodes" writes all ghost defaults globally.
+- API returns explicit settings and defaults separately; runtime merges defaults on load.
 
 #### Config persistence
 
 The editor writes the existing executable structures, not a parallel model:
 
-- Camera assignment and order are stored in
-  `camera_configs.<name>.frame_processors` as an ordered list. Saving always
-  writes an explicit list, including `[]`, so removing every frame processor
-  survives reload. A config from before the editor that omits the key keeps the
-  legacy "all globally enabled processors apply to every camera" behaviour until
-  it is saved from the editor.
-- Pipeline settings stay in
-  `camera_configs.<name>.pipeline.settings`; tracker/utility settings stay under
-  `plugins.trackers.<name>` and `plugins.utilities.<name>`. Presence in those
-  buckets means enabled, matching the Add-ons page.
-- Unassigned frame-processor settings stay under
-  `plugins.frame_processors.<name>` so the Add-ons page and palette keep them.
-- Only canvas metadata lives under `editor_graph`: version, snap grid, viewport,
-  and per-node x/y. Rows are fixed; x is clamped and y is restored to the row.
-  Edges are reconstructed from executable config on load, not stored separately.
-- Saves use the normal atomic `iSpyConfig.save()` path. Add-ons and Cameras edits
-  and editor edits therefore read/write the same config, and the existing
-  local/admin-token guard protects editor write routes.
+- Camera assignment and lane order are stored in `camera_configs` key order. `camera_configs.<name>.trackers` (array of tracker plugin names) is added; absent means legacy global trackers; explicit `[]` means no trackers for that lane.
+- Pipeline settings stay in `camera_configs.<name>.pipeline.settings`.
+- Tracker/utility settings stay under `plugins.trackers.<name>` and `plugins.utilities.<name>`. Presence in those buckets means enabled, matching the Add-ons page.
+- Frame-processor settings stay under `plugins.frame_processors.<name>` (shared by plugin name).
+- Top-level `utility_sources` maps utility plugin name → array of camera names. Missing key means "all cameras"; explicit `[]` means zero inputs (invalid for Save).
+- Only canvas metadata lives under `editor_graph`: `viewport`, `lane_order`, and `utility_order`. No per-node x/y. Edges are reconstructed from executable config on load, not stored separately.
+- Saves use the normal atomic `iSpyConfig.save()` path. Add-ons and Cameras edits and editor edits therefore read/write the same config, and the existing local/admin-token guard protects editor write routes (`restart_allowed` + `allow_remote_restart`). Frontend sends `X-iSpy-Admin-Token` header; server errors are displayed in the inspector.
+
+#### Camera palette rules
+
+- **Detected devices only** (via OpenCV discovery). Claimed devices are filtered; cache with 5 s TTL; **Refresh** button re-probes.
+- **Add-once** behavior: clicking a palette camera item adds it once; dragging allows placement at a specific lane index.
+- **Autofill**: device `source`/`device_id` are pre-filled; name is auto-generated and unique.
+- **Replay camera**: at most one. Uses a session picker (populated from Rollback `data_dir`).
+- **Tello EDU**: only appears in palette and is only creatable when `config.admin == true`. Existing Tello cameras are preserved with a warning; new saves/creates are rejected without admin.
+- **Detected-device enforcement**: new physical cameras must exist in the detected list; URLs/files and existing cameras bypass. Zero detected devices shows an empty state message.
 
 #### Keyboard and mouse
 
@@ -631,21 +629,18 @@ The editor writes the existing executable structures, not a parallel model:
 | `Ctrl`/`Cmd` + `Z` | Undo |
 | `Ctrl`/`Cmd` + `Shift` + `Z` or `Ctrl` + `Y` | Redo |
 | `Ctrl`/`Cmd` + `A` | Select all nodes |
-| `Ctrl`/`Cmd` + `D` | Duplicate the selected camera |
 | `Shift`/`Ctrl`/`Cmd` + click node | Toggle multi-select |
 | `Shift` + drag empty canvas | Marquee-select nodes |
 | `Delete` / `Backspace` | Remove selected nodes (confirmation when needed) |
-| Arrow keys | Nudge selected nodes horizontally by the snap grid; `Shift` moves 5× |
 | `F` | Fit graph |
 | `+` / `-` | Zoom |
-| `0` | Reset viewport |
 | `?` | Show shortcuts |
-| Wheel/trackpad | Pan horizontally and vertically |
-| `Ctrl`/`Cmd` + wheel | Zoom at the pointer |
+| Wheel / trackpad | Pan vertically |
 | `Shift` + wheel | Pan horizontally |
+| `Ctrl`/`Cmd` + wheel | Zoom at pointer |
 | Drag empty canvas | Pan |
-| Drag node body | Move row-locked, grid-snapped nodes |
-| Drag output port | Create a validated connection |
+| Drag camera handle | Reorder lane |
+| Drag utility handle | Reorder utility |
 
 ---
 

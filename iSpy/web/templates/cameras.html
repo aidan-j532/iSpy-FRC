@@ -437,6 +437,7 @@ document.addEventListener('ispy:performance', () => {
 let knownCameras = new Map();
 const camerasConn = connTracker(2);
 let pipelineSchemas = {};
+const CAMERA_ADMIN = {{ editor_admin|tojson }};
 let cameraSchemas = {};   // camera_type -> config_schema() from /api/camera_schemas
 
 const camModal = {
@@ -471,7 +472,7 @@ async function _syncUnit() {
 const COMMON_FIELDS = {
   device: { label: 'Device', type: 'device', required: true, help: 'A physical camera detected on this machine.' },
   source: { label: 'Source', type: 'text', required: true, help: 'Camera index (e.g. 0), a /dev/video path, or an RTSP / MJPEG URL.' },
-  camera_type: { label: 'Camera Type', type: 'select', required: true, default: 'opencv', options: ['opencv', 'tello'], help: 'Select the camera source type (most likely OpenCV). Replay cameras are not created here - use `ispy-boot --replay <session folder>`.' },
+  camera_type: { label: 'Camera Type', type: 'select', required: true, default: 'opencv', options: CAMERA_ADMIN ? ['opencv', 'tello'] : ['opencv'], help: 'Select the camera source type (most likely OpenCV). Replay cameras are not created here - use `ispy-boot --replay <session folder>`.' },
   name: { label: 'Name', type: 'text', required: true, default: '', help: 'Short unique name used on the dashboard and in code (e.g. front_cam).' },
   pipeline: { label: 'Pipeline', type: 'pipeline', required: true },
   replay_cam: { label: 'Recorded Camera', type: 'text', default: '', help: 'Which camera to replay out of a session folder. Leave blank to take the first one found.' },

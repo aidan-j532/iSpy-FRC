@@ -2,378 +2,376 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  addGate,
-  chainReady,
+  COLUMN_X,
+  applyDefaults,
+  cameraNameError,
   completion,
+  connectedFlow,
   connectionError,
   deriveEdges,
   edgePath,
-  edgeState,
-  executionOrder,
+  firstEmptyCell,
   fitViewport,
-  gateActive,
-  nextOrder,
+  inputPorts,
+  laneNodes,
+  layoutNodes,
   nodePayload,
   removalPlan,
-  ringPath,
+  renameCameraNodes,
   settingIsRequired,
-  snap,
-  uniqueCameraName,
+  utilitySourceChange,
+  validateGraph,
 } from "../iSpy/web/static/js/editor_core.js";
 
-const camera = (settings = {}) => ({
-  id: "camera:cam",
-  type: "camera",
-  label: "cam",
-  camera: "cam",
-  x: 80,
-  y: 40,
-  schema: { source: { type: "source", label: "Source" } },
-  settings: { source: "0", ...settings },
-  completion: { complete: true },
-});
-const processor = (name, order, settings = {}) => ({
-  id: `frame_processor:cam:${name}`,
-  type: "frame_processor",
-  label: name,
-  camera: "cam",
-  plugin: name,
-  order,
-  schema: {},
-  settings,
-  completion: { complete: true },
-});
-const pipeline = (name = "yolo", complete = true) => ({
-  id: "pipeline:cam",
-  type: "pipeline",
-  label: "cam pipeline",
-  camera: "cam",
-  plugin: name,
-  x: 700,
-  y: 400,
-  schema: {},
-  settings: {},
-  completion: { complete },
-});
-const tracker = (name, order, supported = []) => ({
-  id: `tracker:${name}`,
-  type: "tracker",
-  label: name,
-  plugin: name,
-  order,
-  supported_pipelines: supported,
-  schema: {},
-  settings: {},
-  completion: { complete: true },
-});
-const utility = (name, order, supported = []) => ({
-  id: `utility:${name}`,
-  type: "utility",
-  label: name,
-  plugin: name,
-  order,
-  supported_pipelines: supported,
-  schema: {},
-  settings: {},
-  completion: { complete: true },
-});
+const schema = {
+  source: { type: "source", label: "Source", default: "" },
+  device_id: { type: "text", label: "Device ID", default: "" },
+  distance_threshold: {
+    type: "number",
+    label: "Distance",
+    default: 0.5,
+  },
+  nullable_note: { type: "text", label: "Note", nullable: true },
+};
 
-test("required fields follow the shared backend rule", () => {
-  const schema = {
-    source: { type: "source" },
-    model: { type: "model" },
-    browse: { type: "browse" },
-    optional_default: { type: "text", default: "x" },
-    optional_nullable: { type: "text", nullable: true },
-    explicitly_optional: { type: "text", required: false },
-    explicitly_required: { type: "text", default: "x", required: true },
+function camera(name, lane, extra = {}) {
+  return {
+    id: `camera:${name}`,
+    type: "camera",
+    column: "camera",
+    camera: name,
+    label: name,
+    lane,
+    settings: { source: "0" },
+    schema,
+    ...extra,
   };
-  assert.equal(settingIsRequired(schema, {}, "source"), true);
-  assert.equal(settingIsRequired(schema, {}, "model"), true);
-  assert.equal(settingIsRequired(schema, {}, "browse"), true);
-  assert.equal(settingIsRequired(schema, {}, "optional_default"), false);
-  assert.equal(settingIsRequired(schema, {}, "optional_nullable"), false);
-  assert.equal(settingIsRequired(schema, {}, "explicitly_optional"), false);
-  assert.equal(settingIsRequired(schema, {}, "explicitly_required"), true);
+}
 
-  assert.equal(completion({}, {}).complete, true);
-  assert.equal(completion({ a: { type: "text" } }, {}).complete, false);
-  assert.equal(completion({ a: { type: "text" } }, { a: "ok" }).complete, true);
-  assert.equal(
-    completion({ a: { type: "model" } }, { a: { source_pt: "" } }).complete,
-    false,
+function lane(name, laneIndex, { utility = "util", processors = 1 } = {}) {
+  const nodes = [camera(name, laneIndex)];
+  for (let index = 0; index < processors; index += 1) {
+    nodes.push({
+      id: `frame_processor:${name}:passthrough${index || ""}`,
+      type: "frame_processor",
+      camera: name,
+      plugin: `passthrough${index || ""}`,
+      label: "Pass-through",
+      lane: laneIndex,
+      settings: {},
+      schema: {},
+    });
+  }
+  nodes.push({
+    id: `pipeline:${name}`,
+    type: "pipeline",
+    camera: name,
+    plugin: "object_detection",
+    label: "Object Detection",
+    lane: laneIndex,
+    settings: {},
+    schema: {},
+  });
+  nodes.push({
+    id: `tracker:${name}:object_tracker`,
+    type: "tracker",
+    camera: name,
+    plugin: "object_tracker",
+    label: "Object Tracker",
+    lane: laneIndex,
+    settings: {},
+    schema: {},
+  });
+  if (utility) {
+    const existing = nodes.find(
+      (node) => node.type === "utility" && node.plugin === utility,
+    );
+    if (!existing) {
+      nodes.push({
+        id: `utility:${utility}`,
+        type: "utility",
+        plugin: utility,
+        label: "Network Tables",
+        lane: null,
+        settings: {},
+        schema: {},
+        sources: [name],
+      });
+    } else {
+      existing.sources.push(name);
+    }
+  }
+  return nodes;
+}
+
+function graph(twoLanes = false) {
+  const nodes = lane("front", 0);
+  if (twoLanes) {
+    for (const node of lane("back", 1)) {
+      const found = nodes.find((item) => item.id === node.id);
+      if (found?.type === "utility") found.sources.push("back");
+      else nodes.push(node);
+    }
+  }
+  return nodes;
+}
+
+test("layout locks nodes to lane/column and utilities to their own order", () => {
+  const nodes = graph(true);
+  nodes[4].utility_index = 0;
+  layoutNodes(nodes);
+  const frontCamera = nodes.find((node) => node.id === "camera:front");
+  const backTracker = nodes.find(
+    (node) => node.id === "tracker:back:object_tracker",
   );
-  assert.equal(
-    completion({ a: { type: "number" } }, { a: "" }).complete,
-    false,
-  );
-  assert.equal(
-    completion(
-      { mode: { type: "select" }, regions: { type: "list" } },
-      { mode: "", regions: [] },
-    ).complete,
-    false,
-  );
-  assert.equal(
-    completion({ a: { type: "text", required: null } }, {}).complete,
-    false,
-  );
+  const utility = nodes.find((node) => node.type === "utility");
+  assert.equal(frontCamera.x, COLUMN_X.camera);
+  assert.equal(backTracker.x, COLUMN_X.tracker);
+  assert.ok(backTracker.y > frontCamera.y);
+  assert.equal(utility.x, COLUMN_X.utility);
+  assert.equal(utility.lane, null);
 });
 
-test("gated fields are only required when their gate is enabled", () => {
-  const schema = {
-    use_gpu: { type: "toggle", default: false },
-    device: { type: "text", gated_by: "use_gpu" },
-  };
-  assert.equal(gateActive(schema, {}, schema.device), false);
-  assert.equal(settingIsRequired(schema, {}, "device"), false);
-  assert.equal(settingIsRequired(schema, { use_gpu: true }, "device"), true);
-  assert.equal(completion(schema, { use_gpu: false }).complete, true);
-  assert.equal(completion(schema, { use_gpu: true }).complete, false);
-});
-
-test("connection validation is type, camera, support, and cycle aware", () => {
-  const cam = camera();
-  const fp = processor("depth", 0);
-  const pipe = pipeline();
-  const track = tracker("bytetrack", 0, ["yolo"]);
-  const util = utility("annotate", 0, ["yolo"]);
-  const other = { ...camera(), id: "camera:other", camera: "other", label: "other" };
-  const otherPipe = {
-    ...pipeline("other-pipeline"),
-    id: "pipeline:other",
-    camera: "other",
-  };
-  const nodes = [cam, fp, pipe, track, util, other, otherPipe];
-
-  assert.equal(connectionError(cam, fp, nodes, []), "");
-  assert.equal(connectionError(fp, pipe, nodes, []), "");
-  const limited = {
-    ...fp,
-    id: "frame_processor:cam:limited",
-    plugin: "limited",
-    supported_pipelines: ["other-pipeline"],
-  };
-  assert.match(
-    connectionError(limited, pipe, [...nodes, limited], []),
-    /does not support pipeline/,
-  );
-  assert.equal(connectionError(cam, track, nodes, []), "Can't connect camera 'cam' to tracker 'bytetrack'.");
-  assert.equal(
-    connectionError(cam, otherPipe, nodes, []),
-    "A frame-processor chain cannot cross cameras.",
-  );
-  assert.match(
-    connectionError(otherPipe, track, nodes, []),
-    /does not support pipeline/,
-  );
-  assert.match(
-    connectionError(cam, fp, nodes, [{ from: cam.id, to: fp.id }]),
-    /already connected/,
-  );
-  const firstTracker = tracker("t0", 0);
-  const secondTracker = tracker("t1", 1);
-  assert.match(
-    connectionError(secondTracker, firstTracker, nodes, [
-      { from: firstTracker.id, to: secondTracker.id },
-    ]),
-    /cycle/,
-  );
-});
-
-test("derived edges preserve camera and global execution order", () => {
-  const nodes = [
-    camera(),
-    processor("first", 0),
-    processor("second", 1),
-    pipeline(),
-    tracker("t1", 1, ["yolo"]),
-    tracker("t0", 0, ["yolo"]),
-    utility("u0", 0, ["yolo"]),
-    utility("u1", 1, ["yolo"]),
-  ];
+test("deriveEdges builds the five-column chain and utility branches", () => {
+  const nodes = graph(true);
+  layoutNodes(nodes);
   const edges = deriveEdges(nodes);
-  const ids = edges.map((edge) => edge.id);
-  assert.deepEqual(ids.slice(0, 4), [
-    "e:camera:cam->frame_processor:cam:first",
-    "e:frame_processor:cam:first->frame_processor:cam:second",
-    "e:frame_processor:cam:second->pipeline:cam",
-    "e:pipeline:cam->tracker:t0",
-  ]);
-  assert.ok(ids.includes("e:tracker:t0->tracker:t1"));
-  assert.ok(ids.includes("e:tracker:t1->utility:u0"));
-  assert.ok(ids.includes("e:tracker:t1->utility:u1"));
-  assert.ok(!ids.includes("e:tracker:t1->tracker:t0"));
-});
-
-test("execution order uses horizontal position and stays stable on ties", () => {
-  const left = { ...tracker("left", 2), x: 100 };
-  const middle = { ...tracker("middle", 1), x: 300 };
-  const right = { ...tracker("right", 0), x: 300 };
-  const ordered = executionOrder([right, left, middle]);
-  assert.deepEqual(
-    ordered.map((node) => node.plugin),
-    ["left", "right", "middle"],
-  );
-
-  // Equal x positions fall back to the previous order, then id.
-  const tie = { ...tracker("tie", 1), x: 300 };
-  const tied = executionOrder([right, tie, middle]);
-  assert.deepEqual(
-    tied.map((node) => node.plugin),
-    ["right", "middle", "tie"],
-  );
-});
-
-test("adding nodes is gated by completed predecessor rows", () => {
-  const cam = camera();
-  const fp = processor("first", 0);
-  const pipe = pipeline();
-  const nodes = [cam, fp, pipe];
-
-  assert.equal(chainReady([]), false);
-  assert.equal(chainReady([cam]), false);
-  assert.equal(chainReady(nodes), true);
-  assert.equal(
-    chainReady([cam, fp, { ...pipe, completion: { complete: false } }]),
-    false,
-  );
-  assert.equal(
-    chainReady([cam, fp, pipe, { ...pipe, id: "pipeline:cam:extra" }]),
-    false,
-  );
-
-  assert.deepEqual(addGate([], "camera"), { allowed: true, reason: "" });
-  assert.match(
-    addGate([], "pipeline", {}).reason,
-    /Select a camera/,
-  );
-  const incompleteCamera = { ...cam, completion: { complete: false } };
-  assert.match(
-    addGate([incompleteCamera], "frame_processor", {
-      camera: incompleteCamera,
-    }).reason,
-    /Complete the camera/,
-  );
-  assert.match(
-    addGate(nodes, "pipeline", { camera: cam }).reason,
-    /exactly one pipeline/,
-  );
-  assert.match(
-    addGate(
-      [cam, { ...fp, completion: { complete: false } }],
-      "pipeline",
-      { camera: cam },
-    ).reason,
-    /Complete every frame processor/,
-  );
-  assert.match(
-    addGate(nodes, "frame_processor", {
-      camera: cam,
-      plugin: "first",
-    }).reason,
-    /already assigned/,
-  );
-  assert.equal(
-    addGate(nodes, "tracker", { plugin: "bytetrack" }).allowed,
-    true,
-  );
-  assert.match(
-    addGate([cam, fp], "utility", { plugin: "annotate" }).reason,
-    /Complete every camera chain/,
-  );
-  const track = tracker("bytetrack", 0, ["yolo"]);
-  assert.match(
-    addGate([...nodes, track], "tracker", { plugin: "bytetrack" }).reason,
-    /already in the graph/,
-  );
-});
-
-test("removal plans cascade camera chains and protect the last camera", () => {
-  const cam = camera();
-  const fp = processor("first", 0);
-  const pipe = pipeline();
-  const otherCamera = {
-    ...camera(),
-    id: "camera:other",
-    label: "other",
-    camera: "other",
-  };
-  const otherPipe = {
-    ...pipeline(),
-    id: "pipeline:other",
-    camera: "other",
-  };
-  const nodes = [cam, fp, pipe, otherCamera, otherPipe];
-  const cameraPlan = removalPlan(nodes, [cam.id]);
-  assert.deepEqual(cameraPlan.removeIds, [cam.id, fp.id, pipe.id]);
-  assert.deepEqual(cameraPlan.remainingCameras, ["other"]);
-  assert.equal(cameraPlan.blocked, false);
-  assert.deepEqual(cameraPlan.orphanedCameras, []);
-
-  const pipelinePlan = removalPlan(nodes, [pipe.id]);
-  assert.deepEqual(pipelinePlan.removeIds, [pipe.id]);
-  assert.deepEqual(pipelinePlan.orphanedCameras, ["cam"]);
-  assert.equal(pipelinePlan.blocked, false);
-
-  const allCameras = removalPlan(nodes, [cam.id, otherCamera.id]);
-  assert.equal(allCameras.blocked, true);
-  assert.match(allCameras.reason, /at least one camera/);
-
-  const onlyCamera = removalPlan([cam, pipe], [cam.id]);
-  assert.equal(onlyCamera.blocked, true);
-  assert.deepEqual(removalPlan(nodes, ["missing"]).selectedIds, []);
-});
-
-test("edge states animate incomplete, half, complete, and invalid", () => {
-  const source = { ...camera(), completion: { complete: false } };
-  const target = { ...pipeline(), completion: { complete: false } };
-  assert.equal(edgeState(source, target), "dashed");
-  assert.equal(
-    edgeState({ ...source, completion: { complete: true } }, target),
-    "half",
-  );
-  assert.equal(
-    edgeState(
-      { ...source, completion: { complete: true } },
-      { ...target, completion: { complete: true } },
+  assert.equal(edges.length, 8); // 2 x 3 internal + 2 utility fan-in
+  assert.ok(
+    edges.some(
+      (edge) =>
+        edge.from === "camera:front" &&
+        edge.to === "frame_processor:front:passthrough",
     ),
-    "complete",
   );
   assert.equal(
-    edgeState(
-      { ...source, completion: { complete: true } },
-      { ...target, completion: { complete: true } },
-      { warning: "unsupported" },
-    ),
-    "invalid",
+    edges.filter(
+      (edge) => edge.to === "utility:util" && edge.kind === "tracker_utility",
+    ).length,
+    2,
   );
 });
 
-test("layout, geometry, naming, and save metadata stay deterministic", () => {
-  assert.equal(snap(33, 20), 40);
-  assert.equal(snap(-13, 20), -20);
-  assert.equal(uniqueCameraName([camera()], "cam"), "cam_2");
-  assert.equal(nextOrder([tracker("a", 3)], (node) => node.type === "tracker"), 4);
-  assert.notEqual(ringPath("camera", 206, 128), ringPath("pipeline", 214, 116));
-  assert.match(edgePath(camera(), pipeline()), /^M /);
+test("completion only counts explicit non-blank values; defaults are ghosts", () => {
+  const values = { source: "0" };
+  assert.equal(settingIsRequired(schema, values, "distance_threshold"), true);
+  assert.equal(settingIsRequired(schema, values, "device_id"), false);
+  assert.equal(settingIsRequired(schema, values, "nullable_note"), false);
+  assert.equal(completion(schema, values).complete, false);
+  assert.deepEqual(completion(schema, values).missing, ["distance_threshold"]);
+  const confirmed = applyDefaults({
+    schema,
+    settings: values,
+    defaults: { distance_threshold: 0.5, device_id: "" },
+  });
+  assert.equal(confirmed.settings.distance_threshold, 0.5);
+  assert.equal(confirmed.settings.device_id, "");
+  assert.equal(confirmed.completion.complete, true);
+});
 
-  const viewport = fitViewport([camera(), pipeline()], 1200, 800);
-  assert.ok(viewport.zoom > 0.25 && viewport.zoom <= 1.15);
-  assert.ok(Number.isFinite(viewport.x) && Number.isFinite(viewport.y));
-
-  const payload = nodePayload(
-    [camera(), pipeline()],
-    [{ id: "e:x", from: "camera:cam", to: "pipeline:cam" }],
-    { x: 12, y: 22, zoom: 1.25 },
-    20,
+test("validateGraph reports lane-specific errors", () => {
+  const nodes = graph();
+  const missing = validateGraph(
+    nodes.filter((node) => node.type !== "tracker" && node.type !== "utility"),
+    [],
   );
-  assert.equal(payload.layout.version, 1);
-  assert.equal(payload.layout.grid, 20);
-  assert.equal(payload.layout.viewport.zoom, 1.25);
-  assert.equal(payload.layout.nodes["camera:cam"].y, 40);
-  assert.equal(payload.layout.nodes["pipeline:cam"].y, 400);
-  assert.deepEqual(payload.edges, [
-    { from: "camera:cam", to: "pipeline:cam" },
+  assert.ok(
+    missing.some(
+      (error) =>
+        error.code === "lane_missing_tracker" &&
+        error.message.includes("Lane 'front'"),
+    ),
+  );
+  const zeroInput = nodes.map((node) =>
+    node.type === "utility" ? { ...node, sources: [] } : node,
+  );
+  const errors = validateGraph(zeroInput, []);
+  assert.ok(
+    errors.some(
+      (error) =>
+        error.code === "utility_no_inputs" &&
+        error.message === "Utility 'util' needs at least one tracker input.",
+    ),
+  );
+  assert.ok(
+    errors.some(
+      (error) =>
+        error.code === "tracker_without_utility" &&
+        error.message.includes("Tracker 'object_tracker' on lane 'front'"),
+    ),
+  );
+});
+
+test("validateGraph flags duplicate cells and unsupported processors", () => {
+  const nodes = graph();
+  const tracker = nodes.find((node) => node.type === "tracker");
+  nodes.push({ ...tracker, id: "tracker:front:second", plugin: "second" });
+  const processor = nodes.find((node) => node.type === "frame_processor");
+  nodes.find((node) => node.type === "pipeline").plugin = "apriltag";
+  processor.supported_pipelines = ["object_detection"];
+  const errors = validateGraph(nodes, []);
+  assert.ok(errors.some((error) => error.code === "duplicate_column"));
+  assert.ok(errors.some((error) => error.code === "edge_pipeline_unsupported"));
+});
+
+test("connectionError mirrors lane, direction, skip, support and cycle rules", () => {
+  const nodes = graph(true);
+  layoutNodes(nodes);
+  const pipeline = nodes.find((node) => node.id === "pipeline:front");
+  const tracker = nodes.find((node) => node.id === "tracker:front:object_tracker");
+  const otherProcessor = nodes.find(
+    (node) => node.id === "frame_processor:back:passthrough",
+  );
+  const utility = nodes.find((node) => node.type === "utility");
+  const camera = nodes.find((node) => node.id === "camera:front");
+  assert.equal(
+    connectionError(camera, pipeline, nodes, []),
+    "Edges cannot skip a column. Connect Camera directly to the next column.",
+  );
+  assert.equal(
+    connectionError(tracker, pipeline, nodes, []),
+    "Edges must move left to right to the next column.",
+  );
+  assert.equal(
+    connectionError(camera, otherProcessor, nodes, []),
+    "Edges may only connect nodes in the same camera lane, except a Tracker -> Utility connection.",
+  );
+  assert.equal(
+    connectionError(tracker, utility, nodes, []),
+    "",
+  );
+  assert.equal(
+    connectionError(tracker, camera, nodes, []),
+    "Edges must move left to right to the next column.",
+  );
+  assert.equal(
+    connectionError(utility, tracker, nodes, []),
+    "Utility nodes have no output. Edges must move left to right.",
+  );
+});
+
+test("edgePath is always a forward horizontal cubic bezier", () => {
+  const source = { type: "camera", x: 10, y: 20 };
+  const target = { type: "frame_processor", x: 300, y: 240 };
+  const path = edgePath(source, target);
+  assert.match(path, /^M 234 72 C /);
+  assert.ok(path.includes("300"));
+  const backwards = edgePath(
+    { type: "tracker", x: 600, y: 20 },
+    { type: "utility", x: 300, y: 20 },
+  );
+  assert.match(backwards, /C /);
+  assert.ok(backwards.includes("C "));
+});
+
+test("connectedFlow keeps other lanes into the same utility untouched", () => {
+  const nodes = graph(true);
+  layoutNodes(nodes);
+  const edges = deriveEdges(nodes);
+  const frontEdge = edges.find((edge) => edge.from === "camera:front");
+  const flow = connectedFlow(edges, frontEdge.id);
+  assert.ok(
+    flow.has(
+      "edge:tracker:front:object_tracker->utility:util",
+    ),
+  );
+  assert.ok(
+    !flow.has("edge:tracker:back:object_tracker->utility:util"),
+  );
+  assert.equal(flow.size, 4);
+});
+
+test("utility input ports are N evenly spaced left-edge dots", () => {
+  const nodes = graph(true);
+  layoutNodes(nodes);
+  const utility = nodes.find((node) => node.type === "utility");
+  const ports = inputPorts(utility, nodes);
+  assert.equal(ports.length, 2);
+  assert.deepEqual(
+    ports.map((port) => port.camera),
+    ["front", "back"],
+  );
+  assert.ok(ports[0].y < ports[1].y);
+  assert.equal(ports[0].x, utility.x);
+  assert.deepEqual(inputPorts(nodes.find((node) => node.type === "camera")), []);
+});
+
+test("nodePayload strips coordinates and keeps explicit settings only", () => {
+  const nodes = graph();
+  layoutNodes(nodes);
+  const edges = deriveEdges(nodes);
+  const payload = nodePayload(nodes, edges, { x: 12, y: 34, zoom: 0.8 });
+  assert.equal(payload.layout.viewport.zoom, 0.8);
+  for (const node of payload.nodes) {
+    assert.equal("x" in node, false);
+    assert.equal("y" in node, false);
+  }
+  assert.equal(payload.nodes[0].settings.source, "0");
+  assert.equal("device_id" in payload.nodes[0].settings, false);
+  assert.deepEqual(payload.layout.lane_order, ["front"]);
+  assert.deepEqual(payload.layout.utility_order, ["util"]);
+});
+
+test("lane helpers add into the selected/first empty lane and utility once", () => {
+  const nodes = graph();
+  layoutNodes(nodes);
+  assert.deepEqual(firstEmptyCell(nodes, "tracker", 0), null);
+  const withoutTracker = nodes.filter((node) => node.type !== "tracker");
+  assert.deepEqual(firstEmptyCell(withoutTracker, "tracker", 0), {
+    lane: 0,
+    camera: "front",
+  });
+  assert.equal(firstEmptyCell(nodes, "utility"), null);
+  const withoutUtility = nodes.filter((node) => node.type !== "utility");
+  assert.deepEqual(firstEmptyCell(withoutUtility, "utility"), {
+    lane: null,
+    camera: null,
+  });
+});
+
+test("camera rename updates lane nodes and utility sources", () => {
+  const nodes = graph();
+  assert.equal(cameraNameError("front", nodes), "Camera 'front' already exists.");
+  const renamed = renameCameraNodes(nodes, "front", "left");
+  assert.ok(renamed.some((node) => node.id === "camera:left"));
+  assert.ok(renamed.some((node) => node.id === "pipeline:left"));
+  assert.deepEqual(
+    renamed.find((node) => node.type === "utility").sources,
+    ["left"],
+  );
+});
+
+test("removing a camera removes its lane and utility source", () => {
+  const nodes = graph(true);
+  layoutNodes(nodes);
+  const plan = removalPlan(nodes, "camera:back");
+  assert.ok(plan.remove.includes("tracker:back:object_tracker"));
+  const utility = plan.nodes.find((node) => node.type === "utility");
+  assert.deepEqual(utility.sources, ["front"]);
+});
+
+test("utilitySourceChange filters unknown cameras and dedupes", () => {
+  const nodes = graph(true);
+  const changed = utilitySourceChange(nodes, "util", [
+    "back",
+    "ghost",
+    "front",
+    "back",
   ]);
+  assert.deepEqual(
+    changed.find((node) => node.type === "utility").sources,
+    ["back", "front"],
+  );
+});
+
+test("fitViewport centers the fixed canvas without free node positions", () => {
+  const viewport = fitViewport(
+    { width: 1400, height: 500 },
+    { width: 900, height: 700 },
+  );
+  assert.ok(viewport.zoom > 0.25 && viewport.zoom <= 1.4);
+  assert.ok(viewport.x <= 48);
+  assert.ok(viewport.y >= 0);
+  const cameraNodes = laneNodes(graph(), "camera");
+  assert.equal(cameraNodes.length, 1);
 });
