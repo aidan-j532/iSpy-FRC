@@ -1730,7 +1730,7 @@ def _convert_rknn(
             finally:
                 rknn.release()
     finally:
-        if dataset_path is not None and calib_dir != Path(dataset_path):
+        if calib_dir != ds_path:
             shutil.rmtree(str(calib_dir), ignore_errors=True)
         if surgery_path.exists():
             surgery_path.unlink()
@@ -2437,7 +2437,6 @@ def _convert_model_subprocess_report(
                     "exit_code": proc.returncode,
                     "error_type": error_type,
                 }
-                last_report = report
                 if log_failure:
                     logger.error(
                         "Conversion subprocess for %s -> %s failed: %s",
@@ -2461,7 +2460,6 @@ def _convert_model_subprocess_report(
                     ),
                     "exit_code": 0,
                 }
-                last_report = report
                 if log_failure:
                     logger.error(
                         "Conversion subprocess for %s -> %s failed: %s",

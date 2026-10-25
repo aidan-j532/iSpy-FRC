@@ -71,6 +71,14 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     env_path.add_argument("format", help="Conversion format (for example rknn)")
 
+    # optimize - forward all remaining args to ispy-optimize
+    optimize = subparsers.add_parser(
+        "optimize",
+        help="Convert YoloModels/pytorch .pt checkpoints into optimized backend artifacts",
+        add_help=False,
+    )
+    optimize.add_argument("optimize_args", nargs=argparse.REMAINDER)
+
     return parser
 
 
@@ -370,6 +378,15 @@ def _run_setup(args) -> int:
 
 
 def main(argv=None) -> int:
+    if argv is None:
+        argv = sys.argv[1:]
+
+    # optimize forwards everything after the subcommand name to its own parser
+    if argv and argv[0] == "optimize":
+        from iSpy.validations.optimize import main as optimize_main
+
+        return optimize_main(argv[1:])
+
     args = _build_parser().parse_args(argv)
 
     if args.command == "performance":
@@ -377,6 +394,11 @@ def main(argv=None) -> int:
 
     if args.command == "env":
         return _run_env(args)
+
+    if args.command == "optimize":
+        from iSpy.validations.optimize import main as optimize_main
+
+        return optimize_main(args.optimize_args)
 
     if args.command == "setup":
         return _run_setup(args)

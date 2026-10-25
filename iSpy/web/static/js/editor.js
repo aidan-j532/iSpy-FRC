@@ -494,10 +494,22 @@ function nodeFooter(node) {
   return `<span>${esc(node.plugin || node.camera_type || "")}</span>`;
 }
 
+function nodeRingPath(w, h, radius = 8) {
+  const r = Math.min(radius, w / 2, h / 2);
+  return `M ${r} 0 H ${w - r} A ${r} ${r} 0 0 1 ${w} ${r} V ${h - r} A ${r} ${r} 0 0 1 ${w - r} ${h} H ${r} A ${r} ${r} 0 0 1 0 ${h - r} V ${r} A ${r} ${r} 0 0 1 ${r} 0 Z`;
+}
+
 function nodeHtml(node) {
   const complete = node.completion?.complete;
   const selected = state.selected.has(node.id);
   const missing = node.completion?.missing || [];
+  const percent = Math.max(
+    0,
+    Math.min(100, Number(node.completion?.percent ?? 100)),
+  );
+  const width = node.w || NODE_W;
+  const height = node.h || NODE_H;
+  const ring = nodeRingPath(width, height);
   const utilityPorts =
     node.type === "utility"
       ? (node.sources || []).map((camera, index, list) => {
@@ -525,6 +537,10 @@ function nodeHtml(node) {
         ? '<button class="drag-handle utility-handle" type="button" title="Drag to reorder utility" aria-label="Reorder utility"><span></span><span></span><span></span><span></span><span></span><span></span></button>'
         : "";
   return `<article class="node node-${node.type} ${selected ? "selected" : ""} ${complete ? "complete" : "incomplete"}" data-node-id="${esc(node.id)}" data-column="${node.type}" style="left:${node.x}px;top:${node.y}px;width:${node.w}px;height:${node.h}px">
+    <svg class="node-ring" viewBox="0 0 ${width} ${height}" aria-hidden="true">
+      <path class="ring-track" d="${ring}" pathLength="100"></path>
+      <path class="ring-progress" d="${ring}" pathLength="100" stroke-dasharray="100" stroke-dashoffset="${100 - percent}"></path>
+    </svg>
     <div class="node-accent"></div>
     ${input}${output}
     <header class="node-head">
@@ -572,8 +588,15 @@ function renderEdges() {
       const target = byId(edge.to);
       if (!source || !target) return "";
       const selected = state.selectedEdge === edge.id;
-      const stateClass = edge.state || "incomplete";
-      return `<path class="edge ${selected ? "selected" : ""} state-${esc(stateClass)}" data-edge-id="${esc(edge.id)}" d="${edgePathWithPorts(edge)}"></path>`;
+      const stateClass = edge.state || "dashed";
+      const d = edgePathWithPorts(edge);
+      const halfFill =
+        stateClass === "half"
+          ? `<path class="edge-half-fill ${source.completion?.complete ? "from-source" : "from-target"}" d="${d}" pathLength="100"></path>`
+          : "";
+      return `<path class="edge-hit" data-edge-id="${esc(edge.id)}" d="${d}"></path>
+        <path class="edge ${selected ? "selected" : ""} state-${esc(stateClass)}" data-edge-id="${esc(edge.id)}" d="${d}"></path>
+        ${halfFill}`;
     })
     .join("");
   el.edges.innerHTML = paths;

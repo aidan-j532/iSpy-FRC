@@ -1603,21 +1603,26 @@ class TestOfflineGate(unittest.TestCase):
         return _Needy
 
     def test_critical_requirement_is_skipped_not_raised(self):
-        import logging
-
         from iSpy.core import network_policy
 
         needy = self._requirement_class()
         network_policy.set_offline(True, "unit-test")
 
-        gate_logger = logging.getLogger("iSpy.validations.offline_test")
-        with self.assertLogs(gate_logger, level="WARNING") as logs:
-            allowed = self._gate(needy, logger=gate_logger)
+        # boot validation runs this suite with logging.disable(ERROR), which
+        # would silently drop the warning before assertLogs could see it.
+        # Spy on the logger the gate is handed instead - independent of the
+        # global logging state, so this passes both standalone and at boot.
+        gate_logger = MagicMock()
+        allowed = self._gate(needy, logger=gate_logger)
 
         self.assertFalse(allowed, "a critical need must keep the add-on unconstructed")
+        warnings = [
+            call.args[0] % call.args[1:]
+            for call in gate_logger.warning.call_args_list
+        ]
         self.assertTrue(
-            any("skipping tracker 'probe'" in line for line in logs.output),
-            logs.output,
+            any("skipping tracker 'probe'" in message for message in warnings),
+            warnings,
         )
 
         report = network_policy.get_report()

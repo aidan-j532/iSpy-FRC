@@ -99,7 +99,8 @@ Use this to train models, convert formats, or modify the pipeline on a regular c
 git clone https://github.com/aidan-j532/iSpy-FRC
 cd iSpy-FRC
 chmod +x install.sh
-./install.sh dev
+# x86_64 installs the dev extras automatically
+./install.sh
 ```
 
 Run the pipeline locally (uses a webcam or image file):
@@ -495,6 +496,78 @@ from iSpy.vision.optimizer import convert_model
 
 convert_model("my_model.pt", target_format="rknn", input_size=(640, 640))
 ```
+
+### Optimizing models with `ispy-optimize`
+
+`ispy-optimize` is a standalone CLI that converts the `.pt` checkpoints you
+already manage into every backend artifact iSpy can run (rknn / onnx / openvino /
+tflite / engine / qnn / hailo / tpu passthrough). It runs each conversion in the
+same isolated environments as the web UI optimizer, but in bulk or one at a time,
+with explicit control over quantization, calibration data, input size, and
+post-build actions.
+
+```bash
+# list all .pt models and what artifacts exist / are stale / are missing
+ispy-optimize --list
+
+# convert a single model to the recommended format (auto)
+ispy-optimize fuel_detection_v26
+
+# convert everything in YoloModels/pytorch/ to every format this machine can build
+ispy-optimize --all --all-formats
+
+# convert a specific model to rknn (int8) and onnx, using a real calibration set
+ispy-optimize my_model --format rknn,onnx --calib-dataset QuantizeDataset/coco128
+
+# convert the model used by camera "cam0" with that camera's own settings
+ispy-optimize --camera cam0
+
+# convert all configured cameras' models, then update those cameras to use the artifacts
+ispy-optimize --configured --apply
+
+# verify every artifact loads and runs one dummy frame; delete failures
+ispy-optimize --all --verify --remove-bad
+
+# dry-run: print the exact job plan without converting
+ispy-optimize --all --dry-run
+
+# machine-readable results (JSON on stdout with `-`)
+ispy-optimize --all --json -
+```
+
+| Flag | Meaning |
+|---|---|
+| `MODEL ...` | Paths, bare names (`fuel_detection_v26`), or globs. Resolved against `YoloModels/pytorch/` then CWD. |
+| `--all` | Every `.pt` directly in `YoloModels/pytorch/` (deduped by file fingerprint). Excludes `world/` and `*.part`. |
+| `--camera NAME` | Optimize the model a configured camera uses (repeatable). |
+| `--configured` | Same as `--camera` for every model-backed camera. |
+| `--exclude PATTERN` | Glob on filename to skip (repeatable). |
+| `--skip-defaults` | Skip stock `_default_*.pt` checkpoints. |
+| `--format FMT[,FMT...]` | Target format(s): `auto`, `rknn`, `onnx`, `openvino`, `tflite`, `engine`, `qnn`, `hailo`, `coreml`, `tpu`. Repeatable, comma-separated. |
+| `--all-formats` | Every format this machine can build/run (hardware gates from `ispy-bench`) plus `onnx`. Never includes `coreml`/`hailo` unless explicitly named. |
+| `--quantize` / `--no-quantize` | Force int8 on/off (default: rknn/tflite/hailo int8 on, others off). |
+| `--calib-dataset PATH` | Calibration images. Falls back to camera setting, a real `QuantizeDataset/<name>/`, COCO128 download, then synthetic noise (warns loudly). |
+| `--input-size N|WxH` | Override conversion input size (default: sidecar, else 640). |
+| `--rknn-target-platform CHIP` | Sets `ISPY_RKNN_TARGET_PLATFORM` for child processes. |
+| `--force` | Rebuild even when a valid cached artifact exists. |
+| `--only-missing` | Default: skip fresh artifacts (mtime + sidecar quantize flag match). |
+| `--jobs N` | Concurrent builds (default 1; RKNN always serial). |
+| `--fail-fast` | Stop at first failure (default: continue). |
+| `--timeout SECONDS` | Per-job timeout; kills the child on expiry. |
+| `--install-deps` | Best-effort install of build dependencies for planned formats. |
+| `--no-disk-check` | Skip free-space pre-flight (default: on, uses RKNN env floor ~8 GiB when rknn is planned). |
+| `--verify` / `--no-verify` | Default on: load each fresh artifact with GenericYolo + dummy predict. |
+| `--remove-bad` | Delete artifacts that fail `--verify`. |
+| `--compare` | Surface verdict/speedup from `Outputs/optimized_model_report.json` (worker already ran it). |
+| `--apply` | Point matching camera configs at the new artifacts (never implied; only on success). |
+| `--bench` | Quick predict pass per artifact (2s), print FPS. |
+| `--clean` | Remove orphaned artifacts + sidecars + `*_rknn_ready.onnx` leftovers (dry-run with `--dry-run`). |
+| `--list` | Table of models × formats: model, task, nc, input size, MB, and per-format state (built/stale/missing/unsupported) with artifact size. |
+| `--dry-run` | Print the exact job plan and exit 0. |
+| `--json [PATH]` | Machine-readable results. Default: `Outputs/optimize_results.json`. `-` = stdout. |
+| `-v` / `-q` | Verbose (shows worker output) / quiet (summary + errors only). |
+
+**Exit codes**: `0` all jobs OK or skipped-as-fresh, `1` at least one job FAILED/VERIFY_FAILED, `2` usage/selection error, `130` interrupted (Ctrl-C).
 
 ---
 

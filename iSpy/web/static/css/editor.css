@@ -1,10 +1,12 @@
 /* Pipeline Editor.  Flat GitHub-style surfaces built from design.css tokens.
-   No gradients, glows, animated edges, progress rings, or per-category shapes. */
+   Completion rings and animated flow edges are the only decorative layers. */
 
 #editor-page {
   --ed-line: var(--border);
   --ed-line-strong: var(--border-light);
   --ed-muted: var(--text-dim);
+  --ed-ok: #34d399;
+  --ed-bad: #f87171;
   margin: -28px -36px -56px;
   height: 100vh;
   display: flex;
@@ -308,20 +310,84 @@
   overflow: visible;
   pointer-events: none;
 }
+#editor-page .edge-hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 16;
+  pointer-events: stroke;
+  cursor: pointer;
+}
 #editor-page .edge {
   fill: none;
   stroke: #59616d;
-  stroke-width: 1.5;
+  stroke-width: 2;
+  stroke-linecap: round;
   vector-effect: non-scaling-stroke;
-  pointer-events: stroke;
-  cursor: pointer;
-  transition: stroke 0.12s ease, stroke-width 0.12s ease;
+  pointer-events: none;
+  transition: stroke 0.18s ease, stroke-width 0.18s ease, filter 0.18s ease;
 }
-#editor-page .edge.state-incomplete { stroke-dasharray: 4 3; }
-#editor-page .edge:hover,
-#editor-page .edge.selected { stroke: var(--accent); stroke-width: 2; }
-#editor-page .edge.flow { stroke: #ffffff; stroke-width: 2; }
-#editor-page .edge.flow-origin { stroke-width: 2.5; }
+/* Red = incomplete, half = one configured endpoint, green = both configured.
+   The dash animations make incomplete connections read as "not flowing yet". */
+#editor-page .edge.state-dashed {
+  stroke: var(--ed-bad);
+  stroke-dasharray: 7 6;
+  animation: editor-edge-dash 0.7s linear infinite;
+}
+#editor-page .edge.state-half {
+  stroke: var(--ed-bad);
+  stroke-dasharray: 7 6;
+  opacity: 0.72;
+  animation: editor-edge-dash 1.05s linear infinite;
+}
+#editor-page .edge.state-complete {
+  stroke: var(--ed-ok);
+  stroke-dasharray: 18 5;
+  animation: editor-edge-complete 1.6s linear infinite;
+  filter: drop-shadow(0 0 3px rgba(52, 211, 153, 0.35));
+}
+#editor-page .edge.state-invalid {
+  stroke: var(--ed-bad);
+  stroke-dasharray: 2 5;
+  animation: editor-edge-invalid 1.3s ease-in-out infinite;
+}
+/* The solid green half of a half-complete connection. */
+#editor-page .edge-half-fill {
+  fill: none;
+  stroke: var(--ed-ok);
+  stroke-width: 2;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
+  filter: drop-shadow(0 0 3px rgba(52, 211, 153, 0.45));
+}
+#editor-page .edge-half-fill.from-source { stroke-dasharray: 50 50; stroke-dashoffset: 0; }
+#editor-page .edge-half-fill.from-target { stroke-dasharray: 50 50; stroke-dashoffset: 50; }
+
+#editor-page .edge.flow,
+#editor-page .edge.flow-origin {
+  stroke: #ffffff;
+  stroke-width: 2.5;
+  filter: drop-shadow(0 0 5px rgba(255, 255, 255, 0.55));
+}
+#editor-page .edge.flow + .edge-half-fill { display: none; }
+#editor-page .edge.selected,
+#editor-page .edge.selected.flow {
+  stroke: var(--accent);
+  stroke-width: 3;
+  filter: drop-shadow(0 0 6px rgba(47, 129, 247, 0.7));
+}
+#editor-page .edge.selected + .edge-half-fill { display: none; }
+
+@keyframes editor-edge-dash {
+  to { stroke-dashoffset: -26; }
+}
+@keyframes editor-edge-complete {
+  to { stroke-dashoffset: -46; }
+}
+@keyframes editor-edge-invalid {
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 1; }
+}
 
 #editor-page .editor-nodes { position: absolute; inset: 0; z-index: 3; }
 #editor-page .node {
@@ -343,6 +409,44 @@
 #editor-page .node.selected { border-color: var(--accent); }
 #editor-page .node.drop-dim { opacity: 0.22; }
 #editor-page .node.drop-target { outline: 1px dashed var(--accent); outline-offset: 2px; }
+
+/* Completion ring: the track is always the full outline; progress is the
+   percentage of required settings filled in. Category colors are untouched. */
+#editor-page .node-ring {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+  z-index: 4;
+}
+#editor-page .ring-track {
+  fill: none;
+  stroke: rgba(248, 113, 113, 0.42);
+  stroke-width: 2.2;
+  stroke-dasharray: 3 3;
+  stroke-linejoin: round;
+  transition: stroke 0.2s ease;
+}
+#editor-page .ring-progress {
+  fill: none;
+  stroke: var(--ed-bad);
+  stroke-width: 2.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: stroke-dashoffset 0.25s ease, stroke 0.2s ease;
+}
+#editor-page .node.complete .ring-track {
+  stroke: rgba(52, 211, 153, 0.35);
+  stroke-dasharray: none;
+}
+#editor-page .node.complete .ring-progress { stroke: var(--ed-ok); }
+#editor-page .node.selected .ring-progress {
+  stroke-width: 3.8;
+  filter: drop-shadow(0 0 5px currentColor);
+}
+
 #editor-page .node-accent {
   position: absolute;
   left: -1px;
@@ -367,15 +471,30 @@
   white-space: nowrap;
 }
 #editor-page .node-status {
-  margin-left: auto;
-  width: 6px;
-  height: 6px;
-  flex: 0 0 auto;
+  position: absolute;
+  right: -8px;
+  top: -8px;
+  width: 19px;
+  height: 19px;
+  display: grid;
+  place-items: center;
   border-radius: 50%;
-  background: var(--text-muted);
+  background: var(--ed-bad);
+  color: #fff;
+  box-shadow: 0 0 0 3px var(--bg), 0 0 9px rgba(248, 113, 113, 0.5);
+  font-size: 0.68rem;
+  font-weight: 800;
+  line-height: 1;
+  z-index: 6;
+  transition: background 0.2s ease, box-shadow 0.2s ease;
 }
-#editor-page .node-status.ok { background: var(--ok); }
-#editor-page .node-status.needs { background: var(--warn); }
+#editor-page .node-status::before { content: "\2715"; }
+#editor-page .node-status.ok {
+  background: var(--ed-ok);
+  color: #052e1b;
+  box-shadow: 0 0 0 3px var(--bg), 0 0 9px rgba(52, 211, 153, 0.5);
+}
+#editor-page .node-status.ok::before { content: "\2713"; }
 #editor-page .node-title {
   margin-top: 2px;
   font-size: 0.82rem;
@@ -429,38 +548,54 @@
 #editor-page .node-port {
   position: absolute;
   top: 50%;
-  width: 7px;
-  height: 7px;
-  border: 1px solid var(--border-light);
+  width: 11px;
+  height: 11px;
+  border: 2px solid var(--border-light);
   border-radius: 50%;
   background: var(--bg-elevated);
   transform: translateY(-50%);
+  opacity: 0.55;
+  z-index: 6;
+  transition: opacity 0.15s ease, transform 0.15s ease, border-color 0.15s ease;
 }
-#editor-page .input-port { left: -4px; }
-#editor-page .output-port { right: -4px; }
+#editor-page .input-port { left: -6px; }
+#editor-page .output-port { right: -6px; border-color: rgba(96, 165, 250, 0.7); }
+#editor-page .node:hover .node-port,
+#editor-page .node.selected .node-port { opacity: 1; }
+#editor-page .node-port:hover {
+  transform: translateY(-50%) scale(1.25);
+  border-color: var(--accent);
+}
 #editor-page .node.port-hover .node-port,
 #editor-page .node.port-hover .utility-port .port-dot {
   border-color: var(--accent);
   background: var(--accent-dim);
 }
+#editor-page .node.port-hover .node-port { opacity: 1; }
+#editor-page .node.complete .output-port { border-color: var(--ed-ok); }
 #editor-page .utility-port {
   position: absolute;
-  left: -4px;
-  width: 8px;
-  height: 8px;
+  left: -6px;
+  width: 12px;
+  height: 12px;
   transform: translateY(-50%);
+  opacity: 0.55;
+  transition: opacity 0.15s ease;
 }
+#editor-page .node:hover .utility-port,
+#editor-page .node.selected .utility-port,
+#editor-page .node.port-hover .utility-port { opacity: 1; }
 #editor-page .utility-port .port-dot {
   display: block;
-  width: 7px;
-  height: 7px;
-  border: 1px solid var(--border-light);
+  width: 11px;
+  height: 11px;
+  border: 2px solid var(--border-light);
   border-radius: 50%;
   background: var(--bg-elevated);
 }
 #editor-page .port-label {
   position: absolute;
-  left: 11px;
+  left: 13px;
   top: 50%;
   transform: translateY(-50%);
   display: none;
@@ -797,4 +932,12 @@
   #editor-page .editor-canvas-wrap { flex: 0 0 auto; min-height: 56vh; }
   #editor-page .editor-inspector { flex: 0 0 auto; max-height: 360px; }
   #editor-page .canvas-hint { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #editor-page .edge.state-dashed,
+  #editor-page .edge.state-half,
+  #editor-page .edge.state-complete,
+  #editor-page .edge.state-invalid { animation: none; }
+  #editor-page .ring-progress { transition: none; }
 }
