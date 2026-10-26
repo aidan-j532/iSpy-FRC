@@ -1,6 +1,7 @@
-"""Authoritative runtime-backend dependency registry and provisioner.
+"""Runtime backend registry and provisioner.
 
-Every install path (first boot, normal boot, ``ispy setup``, ``ispy-optimize
+Routes install paths (boot, setup, optimize) to the right wheels for the current platform. PyTorch is never pulled from generic PyPI on CPU-only ARM64. Conversion envs stay in iSpy.boot.converter_envs.
+""" (first boot, normal boot, ``ispy setup``, ``ispy-optimize
 --install-deps``, ``ispy-bench --install-deps`` and the installer scripts that
 call ``ispy setup``) routes through this module.  The registry knows, for each
 runtime backend:
@@ -69,14 +70,8 @@ _ORT_VARIANTS = ("onnxruntime", "onnxruntime-gpu", "onnxruntime-directml")
 
 _SPACE_ERRORS = (
     "no space left",
-    "errno 28",
-    "enospc",
-    "disk is full",
     "disk full",
-    "not enough space",
-    "there is not enough space",
-    "insufficient disk space",
-    "0x80070070",  # windows ERROR_DISK_FULL
+    "0x80070070",
 )
 
 #: Dependencies that must never survive on a CPU-only ARM machine.  They are
@@ -106,7 +101,6 @@ _JETSON_TORCH_HINT = (
 # Platform description
 # ---------------------------------------------------------------------------
 
-
 def _normalize_machine(machine: str) -> str:
     value = (machine or "").strip().lower()
     return {
@@ -119,7 +113,6 @@ def _normalize_machine(machine: str) -> str:
         "armv7": "armv7l",
         "armv6l": "armv6l",
     }.get(value, value)
-
 
 @dataclass(frozen=True)
 class PlatformInfo:
@@ -198,7 +191,6 @@ class PlatformInfo:
             bits.append("edge-tpu")
         return " ".join(bits)
 
-
 def _call_autoopt(name: str, default: bool = False) -> bool:
     """Read one hardware probe from AutoOpt without making it mandatory."""
 
@@ -215,7 +207,6 @@ def _call_autoopt(name: str, default: bool = False) -> bool:
         logger.debug("Hardware probe %s failed: %s", name, exc)
         return default
 
-
 def _detect_cuda_major() -> int | None:
     try:
         proc = subprocess.run(
@@ -229,10 +220,8 @@ def _detect_cuda_major() -> int | None:
     match = re.search(r"CUDA Version:\s*(\d+)\.", proc.stdout or "")
     return int(match.group(1)) if match else None
 
-
 def _python_tag() -> str:
     return f"cp{sys.version_info.major}{sys.version_info.minor}"
-
 
 @lru_cache(maxsize=1)
 def detect_platform() -> PlatformInfo:
@@ -282,15 +271,12 @@ def detect_platform() -> PlatformInfo:
         cuda_major=_detect_cuda_major() if nvidia else None,
     )
 
-
 def clear_platform_cache() -> None:
     detect_platform.cache_clear()
-
 
 # ---------------------------------------------------------------------------
 # Registry types
 # ---------------------------------------------------------------------------
-
 
 @dataclass(frozen=True)
 class PackageSpec:
@@ -315,7 +301,6 @@ class PackageSpec:
     min_free_bytes: int = DEFAULT_MIN_FREE_BYTES
     note: str = ""
 
-
 @dataclass(frozen=True)
 class Resolution:
     """How a backend resolves on one platform.
@@ -328,9 +313,7 @@ class Resolution:
     packages: tuple[PackageSpec, ...] = ()
     reason: str = ""
 
-
 Resolver = Callable[[PlatformInfo], Resolution]
-
 
 @dataclass(frozen=True)
 class BackendSpec:
@@ -344,7 +327,6 @@ class BackendSpec:
     #: The rich registry record for this backend.  Kept as a separate field so
     #: diagnostics can print it without invoking the resolver.
     notes: str = ""
-
 
 # ---------------------------------------------------------------------------
 # Individual resolvers
@@ -366,7 +348,6 @@ _TORCH_JETSON_VERIFY = (
     "print(torch.__version__, 'cuda=' + str(torch.version.cuda))\n"
 )
 
-
 def _torch_cpu_package() -> PackageSpec:
     return PackageSpec(
         dist="torch",
@@ -378,7 +359,6 @@ def _torch_cpu_package() -> PackageSpec:
         min_free_bytes=TORCH_MIN_FREE_BYTES,
         note="CPU wheel index (never the generic CUDA-enabled PyPI wheel)",
     )
-
 
 def _resolve_torch(p: PlatformInfo) -> Resolution:
     if p.is_jetson:
@@ -424,14 +404,12 @@ def _resolve_torch(p: PlatformInfo) -> Resolution:
         return Resolution(mode="install", packages=(cuda, _torch_cpu_package()))
     return Resolution(mode="install", packages=(_torch_cpu_package(),))
 
-
 _ORT_PROVIDER_SCRIPT = (
     "import onnxruntime as ort\n"
     "print(ort.__version__, ','.join(ort.get_available_providers()))\n"
     "assert {provider!r} in ort.get_available_providers(), "
     "'expected {provider} in available providers'\n"
 )
-
 
 def _ort_package(dist: str, provider: str, *, extra: str = "") -> PackageSpec:
     return PackageSpec(
@@ -445,7 +423,6 @@ def _ort_package(dist: str, provider: str, *, extra: str = "") -> PackageSpec:
         verify_script=_ORT_PROVIDER_SCRIPT.format(provider=provider),
         note=extra,
     )
-
 
 def _resolve_onnx(p: PlatformInfo) -> Resolution:
     if p.is_jetson:
@@ -501,7 +478,6 @@ def _resolve_onnx(p: PlatformInfo) -> Resolution:
         reason=f"onnxruntime has no wheel for {p.system} {p.machine}.",
     )
 
-
 def _resolve_qnn(p: PlatformInfo) -> Resolution:
     if p.system not in ("Linux", "Windows"):
         return Resolution(
@@ -545,7 +521,6 @@ def _resolve_qnn(p: PlatformInfo) -> Resolution:
         ),
     )
 
-
 #: RKNN Lite is shipped inside the iSpy wheel; only the inference runtime is
 #: ever installed in the main environment.  The full toolkit2 stays in the
 #: isolated converter env.
@@ -564,7 +539,6 @@ RKNN_LITE_FILENAMES: dict[tuple[str, str], str] = {
     ),
 }
 
-
 def rknn_lite_wheel_dir() -> Path:
     """Directory containing the bundled RKNN Lite wheels."""
 
@@ -577,14 +551,12 @@ def rknn_lite_wheel_dir() -> Path:
             return candidate
     return package_root / "rknn_wheels"
 
-
 def rknn_lite_wheel(machine: str, python_tag: str) -> Path | None:
     filename = RKNN_LITE_FILENAMES.get((machine, python_tag))
     if not filename:
         return None
     wheel = rknn_lite_wheel_dir() / filename
     return wheel if wheel.is_file() else None
-
 
 def _resolve_rknn(p: PlatformInfo) -> Resolution:
     if p.system != "Linux" or p.machine != "aarch64":
@@ -625,7 +597,6 @@ def _resolve_rknn(p: PlatformInfo) -> Resolution:
             ),
         ),
     )
-
 
 def _resolve_tflite(p: PlatformInfo) -> Resolution:
     # tflite-runtime is the light, stable ABI through cp311.  Newer Python
@@ -685,7 +656,6 @@ def _resolve_tflite(p: PlatformInfo) -> Resolution:
         ),
     )
 
-
 def _resolve_openvino(p: PlatformInfo) -> Resolution:
     if p.system not in ("Linux", "Windows", "Darwin"):
         return Resolution(
@@ -719,7 +689,6 @@ def _resolve_openvino(p: PlatformInfo) -> Resolution:
         ),
     )
 
-
 def _resolve_coreml(p: PlatformInfo) -> Resolution:
     if not p.is_macos:
         return Resolution(
@@ -738,7 +707,6 @@ def _resolve_coreml(p: PlatformInfo) -> Resolution:
             ),
         ),
     )
-
 
 def _resolve_engine(p: PlatformInfo) -> Resolution:
     if p.is_jetson:
@@ -801,10 +769,8 @@ def _resolve_engine(p: PlatformInfo) -> Resolution:
     )
     return Resolution(mode="install", packages=tuple(packages))
 
-
 def _resolve_hailo(p: PlatformInfo) -> Resolution:
     return Resolution(mode="manual", reason=_HAILO_MANUAL_HINT)
-
 
 def _resolve_tpu(p: PlatformInfo) -> Resolution:
     if not (p.is_linux and p.machine == "x86_64"):
@@ -836,7 +802,6 @@ def _resolve_tpu(p: PlatformInfo) -> Resolution:
             ),
         ),
     )
-
 
 # ---------------------------------------------------------------------------
 # The registry
@@ -974,15 +939,12 @@ _MODEL_SUFFIX_BACKENDS = {
     ".xml": "openvino",
 }
 
-
 def normalize_backend(name: str | None) -> str:
     key = str(name or "").strip().lower()
     return BACKEND_ALIASES.get(key, key)
 
-
 def get_backend_spec(name: str | None) -> BackendSpec | None:
     return BACKEND_REGISTRY.get(normalize_backend(name))
-
 
 def resolve_backend(
     name: str | None, platform_info: PlatformInfo | None = None
@@ -998,13 +960,11 @@ def resolve_backend(
         )
     return spec.resolver(platform_info or detect_platform())
 
-
 # ---------------------------------------------------------------------------
 # Model/config -> backend selection
 # ---------------------------------------------------------------------------
 
 _MODEL_PATH_KEYS = ("file_path", "path")
-
 
 def backend_for_model_path(path: str | Path | None) -> str | None:
     value = str(path or "").strip()
@@ -1015,7 +975,6 @@ def backend_for_model_path(path: str | Path | None) -> str | None:
         return "openvino"
     suffix = Path(lowered).suffix
     return _MODEL_SUFFIX_BACKENDS.get(suffix)
-
 
 def backends_for_config(
     config: dict | None, platform_info: PlatformInfo | None = None
@@ -1054,11 +1013,9 @@ def backends_for_config(
     order = list(BACKEND_REGISTRY)
     return [name for name in order if name in found]
 
-
 # ---------------------------------------------------------------------------
 # Legacy mapping (kept for callers that only need module/target pairs)
 # ---------------------------------------------------------------------------
-
 
 def legacy_dependencies(
     platform_info: PlatformInfo | None = None,
@@ -1091,26 +1048,21 @@ def legacy_dependencies(
         result[name] = entries
     return result
 
-
 # Compatibility view used by optimizer diagnostics.
 BACKEND_DEPENDENCIES: dict[str, list[tuple]] = legacy_dependencies()
-
 
 # ---------------------------------------------------------------------------
 # Pip plumbing
 # ---------------------------------------------------------------------------
-
 
 def _in_virtualenv() -> bool:
     return hasattr(sys, "real_prefix") or (
         hasattr(sys, "base_prefix") and sys.base_prefix != sys.prefix
     )
 
-
 def looks_out_of_space(text: str) -> bool:
     lowered = (text or "").lower()
     return any(sig in lowered for sig in _SPACE_ERRORS)
-
 
 def purge_pip_cache() -> bool:
     try:
@@ -1129,7 +1081,6 @@ def purge_pip_cache() -> bool:
         return False
     logger.info("Purged the pip cache to free disk space.")
     return True
-
 
 def pip_install(
     install_target: str,
@@ -1219,7 +1170,6 @@ def pip_install(
         logger.warning("pip install failed for: %s (%s)", install_target, exc)
         return False
 
-
 def uninstall_packages(names: Sequence[str]) -> bool:
     """Uninstall existing distributions, ignoring ones that are not present."""
 
@@ -1254,18 +1204,15 @@ def uninstall_packages(names: Sequence[str]) -> bool:
     logger.info("Removed conflicting distributions: %s", ", ".join(present))
     return True
 
-
 # ---------------------------------------------------------------------------
 # Verification
 # ---------------------------------------------------------------------------
-
 
 def installed_version(dist: str) -> str | None:
     try:
         return importlib.metadata.version(dist)
     except importlib.metadata.PackageNotFoundError:
         return None
-
 
 def _satisfies_version(pkg: PackageSpec, version: str | None) -> bool:
     if version is None:
@@ -1284,7 +1231,6 @@ def _satisfies_version(pkg: PackageSpec, version: str | None) -> bool:
         return requirement.specifier.contains(version, prereleases=True)
     except (InvalidVersion, ValueError):
         return True
-
 
 def verify_package(pkg: PackageSpec, timeout: int = VERIFY_TIMEOUT) -> tuple[bool, str]:
     """Import and exercise *pkg* in a fresh interpreter.
@@ -1323,25 +1269,21 @@ def verify_package(pkg: PackageSpec, timeout: int = VERIFY_TIMEOUT) -> tuple[boo
     detail = detail[-1] if detail else f"exit {proc.returncode}"
     return False, detail
 
-
 def _module_present(module: str) -> bool:
     try:
         return importlib.util.find_spec(module) is not None
     except (ImportError, AttributeError, ValueError):
         return False
 
-
 # ---------------------------------------------------------------------------
 # Disk awareness
 # ---------------------------------------------------------------------------
-
 
 def _minimum_free_bytes(path: Path) -> int | None:
     try:
         return shutil.disk_usage(str(path)).free
     except OSError:
         return None
-
 
 def check_disk_space(
     required: int, paths: Iterable[Path | None] = (None,)
@@ -1361,11 +1303,9 @@ def check_disk_space(
             )
     return True, ""
 
-
 # ---------------------------------------------------------------------------
 # ARM CUDA cleanup
 # ---------------------------------------------------------------------------
-
 
 def _cuda_related_distributions() -> list[str]:
     names: set[str] = set()
@@ -1377,7 +1317,6 @@ def _cuda_related_distributions() -> list[str]:
         if name.startswith("nvidia-") or name in _CUDA_ONLY_DISTS:
             names.add(name)
     return sorted(names)
-
 
 def remove_forbidden_cuda_packages(
     platform_info: PlatformInfo,
@@ -1410,7 +1349,6 @@ def remove_forbidden_cuda_packages(
         return []
     return found
 
-
 # ---------------------------------------------------------------------------
 # Provisioning
 # ---------------------------------------------------------------------------
@@ -1418,7 +1356,6 @@ def remove_forbidden_cuda_packages(
 Installer = Callable[[PackageSpec, bool], bool]
 Verifier = Callable[[PackageSpec], tuple[bool, str]]
 Uninstaller = Callable[[Sequence[str]], bool]
-
 
 @dataclass
 class PackageResult:
@@ -1433,7 +1370,6 @@ class PackageResult:
     def ok(self) -> bool:
         return self.status in ("reused", "installed")
 
-
 @dataclass
 class BackendResult:
     backend: str
@@ -1445,7 +1381,6 @@ class BackendResult:
     @property
     def ok(self) -> bool:
         return self.status in ("ok", "system", "reused", "installed")
-
 
 @dataclass
 class ProvisionReport:
@@ -1493,14 +1428,12 @@ class ProvisionReport:
                 )
         return lines
 
-
 class DependencyProvisionError(RuntimeError):
     """An install/repair failure that the caller must not report as success."""
 
     def __init__(self, message: str, report: ProvisionReport):
         super().__init__(message)
         self.report = report
-
 
 def _default_install(pkg: PackageSpec, force: bool) -> bool:
     if pkg.uninstall_first:
@@ -1521,7 +1454,6 @@ def _default_install(pkg: PackageSpec, force: bool) -> bool:
         no_cache=pkg.no_cache,
     )
 
-
 def _verify_managed_backend(
     backend: str, title: str, verifier: Verifier
 ) -> BackendResult | None:
@@ -1539,7 +1471,6 @@ def _verify_managed_backend(
     )
     ok, detail = verifier(pkg)
     return BackendResult(backend, title, "system", detail) if ok else None
-
 
 def _install_one(
     backend: str,
@@ -1694,7 +1625,6 @@ def _install_one(
         result.detail = last_detail
     return result
 
-
 def ensure_backend(
     name: str,
     *,
@@ -1725,7 +1655,6 @@ def ensure_backend(
     if backend == "pytorch" and auto_install:
         remove_forbidden_cuda_packages(p, uninstaller)
     return result
-
 
 def ensure_backends(
     names: Iterable[str],
@@ -1783,7 +1712,6 @@ def ensure_backends(
                 report.results.append(fallback_result)
     return report
 
-
 def raise_for_actionable_failures(report: ProvisionReport) -> None:
     failures = report.actionable_failures
     if not failures:
@@ -1796,11 +1724,9 @@ def raise_for_actionable_failures(report: ProvisionReport) -> None:
         report,
     )
 
-
 # ---------------------------------------------------------------------------
 # Diagnostics
 # ---------------------------------------------------------------------------
-
 
 def registry_snapshot(platform_info: PlatformInfo | None = None) -> list[dict]:
     p = platform_info or detect_platform()
@@ -1826,7 +1752,6 @@ def registry_snapshot(platform_info: PlatformInfo | None = None) -> list[dict]:
             }
         )
     return rows
-
 
 def format_registry(platform_info: PlatformInfo | None = None) -> str:
     p = platform_info or detect_platform()
