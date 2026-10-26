@@ -381,6 +381,10 @@ def main(argv=None) -> int:
     if argv is None:
         argv = sys.argv[1:]
 
+    # Bare `ispy` is a convenience for the normal boot+run path (supervisor).
+    if not argv:
+        argv = ["start"]
+
     # optimize forwards everything after the subcommand name to its own parser
     if argv and argv[0] == "optimize":
         from iSpy.validations.optimize import main as optimize_main

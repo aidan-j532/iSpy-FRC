@@ -323,9 +323,18 @@ class CameraBase:
         deadline = time.perf_counter() + timeout
         while time.perf_counter() < deadline:
             try:
+                # Some UVC drivers (e.g. Microsoft LifeCam Cinema under
+                # DirectShow) report grab() == False even though read() returns a
+                # valid frame, so prefer read() and fall back to grab/retrieve.
+                ret, frame = cap.read()
+                if ret and frame is not None and frame.size > 0 and frame.max() >= 1:
+                    return True
+            except Exception:
+                pass
+            try:
                 if cap.grab():
                     ok, frame = cap.retrieve()
-                    if ok and frame is not None and frame.max() >= 1:
+                    if ok and frame is not None and frame.size > 0 and frame.max() >= 1:
                         return True
             except Exception:
                 pass

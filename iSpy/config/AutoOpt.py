@@ -413,12 +413,17 @@ def recommend_format(
         return "onnx"
 
     # desktop hardware
-    if os.name != "nt" and has_intel_vpu() and runtime_supported:
+    # OpenVINO is a runtime-loadable format (GenericYolo can load and run the IR),
+    # so it stays a valid recommendation even when `runtime_supported=False` (the
+    # build-target path used by auto-opt / ispy-optimize). Only formats that
+    # cannot actually be loaded at runtime (CoreML) or need a separate compiled
+    # runtime that may be absent (TensorRT engine) stay gated on that flag.
+    if os.name != "nt" and has_intel_vpu():
         logger.info(
             "Intel VPU detected - using OpenVINO format for hardware acceleration."
         )
         return "openvino"
-    if has_intel_gpu() and runtime_supported:
+    if has_intel_gpu():
         logger.info(
             "Intel GPU detected - using OpenVINO format for hardware acceleration."
         )

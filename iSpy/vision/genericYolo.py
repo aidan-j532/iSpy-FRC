@@ -1259,7 +1259,14 @@ class GenericYolo:
         out["format"] = "raw_detect"
         out["layout"] = "features_first"
         out["box_format"] = "xywh"
-        if out.get("score_mode") not in ("objectness", "classwise"):
+        # The IR's real feature width is (4 + score columns). A single-class
+        # model keeps score_mode='objectness' (5 columns); anything wider is a
+        # multi-class head and must use 'multi_class' (4 + num_classes), otherwise
+        # _feature_width() (5) disagrees with the tensor (e.g. 84) and verification
+        # fails with "Tensor shape ... vs feature width 5".
+        if int(ov_out_shape[1]) != 5 and out.get("score_mode") == "objectness":
+            out["score_mode"] = "multi_class"
+        if out.get("score_mode") not in ("objectness", "classwise", "multi_class"):
             out["score_mode"] = "classwise"
         # Ultralytics detect heads emit sigmoid-activated class probabilities.
         out["scores_are_logits"] = False

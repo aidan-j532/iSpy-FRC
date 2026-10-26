@@ -1104,6 +1104,7 @@ async function openCameraModal(mode, arg) {
   COMMON_FIELDS.height.unit = _posUnit();
   camModal.mode = mode;
   camModal.data = null;
+  camModal.discoverPath = arg;
   if (mode === 'edit') {
     if (!arg) return;
     const r = await fetch(`/api/cameras/config/${encodeURIComponent(arg)}`).then(r => r.json());
@@ -1251,7 +1252,14 @@ function renderSourceSection(cameraType) {
       const field = buildField('device', COMMON_FIELDS.device, 'common');
       newRow.appendChild(field);
       newRow.dataset.fieldKey = 'device';
-      populateDevices().then(() => initSettingsFlow());
+      populateDevices().then(() => {
+        if (camModal.discoverPath) {
+          const sel = $id(fieldId('device'));
+          const opt = sel.querySelector(`option[value="${camModal.discoverPath}"]`);
+          if (opt) opt.selected = true;
+        }
+        initSettingsFlow();
+      });
     }
   } else if (cameraType === 'tello') {
     // Text input for Tello UDP source
