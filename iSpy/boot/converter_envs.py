@@ -287,7 +287,12 @@ CONVERTER_ENVS: dict[str, EnvSpec | None] = {
         format="rknn",
         reason=CONVERTER_ENV_REASONS["rknn"],
         toolkit_version=RKNN_TOOLKIT_VERSION,
-        depset_version=6,
+        # v7: force a clean rebuild of envs that predate the protobuf/onnx
+        # compatibility probe or drifted onto protobuf >= 5.  protobuf 7
+        # removed FieldDescriptor.label, which onnx still reads in
+        # strip_doc_string(), so the failure otherwise surfaces inside
+        # rknn.build() as "'FieldDescriptor' object has no attribute 'label'".
+        depset_version=7,
         requirements=_RKNN_REQUIREMENTS,
         wheel_resolver=_rknn_wheel_url,
         verify_script=_RKNN_VERIFY_SCRIPT,

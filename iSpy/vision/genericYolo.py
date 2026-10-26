@@ -1062,11 +1062,25 @@ class GenericYolo:
 
     def _load_tflite(self, model_file: str):
         num_threads = max(1, (os.cpu_count() or 4) - 1)
-        try:
-            from tflite_runtime.interpreter import Interpreter, load_delegate
+        interpreter = None
+        load_delegate = None
+        for module_name in ("tflite_runtime.interpreter", "ai_edge_litert.interpreter"):
+            try:
+                module = __import__(module_name, fromlist=["Interpreter", "load_delegate"])
+                interpreter = module.Interpreter
+                load_delegate = getattr(module, "load_delegate", None)
+                break
+            except ImportError:
+                continue
+        if interpreter is None:
+            from tensorflow.lite.python.interpreter import Interpreter
 
+            self.model = Interpreter(model_path=model_file, num_threads=num_threads)
+        else:
             delegates = []
             try:
+                if load_delegate is None:
+                    raise ImportError("no load_delegate")
                 delegates = [load_delegate("libedgetpu.so.1")]
                 self.logger.info("Coral Edge TPU delegate loaded.")
             except Exception:
@@ -1074,15 +1088,11 @@ class GenericYolo:
                     "No Edge TPU delegate - running TFLite on CPU (%d threads).",
                     num_threads,
                 )
-            self.model = Interpreter(
+            self.model = interpreter(
                 model_path=model_file,
                 experimental_delegates=delegates,
                 num_threads=num_threads,
             )
-        except ImportError:
-            from tensorflow.lite.python.interpreter import Interpreter
-
-            self.model = Interpreter(model_path=model_file, num_threads=num_threads)
 
         self.model.allocate_tensors()
         self._tflite_inp = self.model.get_input_details()[0]

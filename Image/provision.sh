@@ -31,6 +31,17 @@ fi
 
 pip3 install "$INSTALL_DIR"
 
+# One unified setup/repair pass: selects CPU/CUDA torch for this board, installs
+# only the backend the generated .pt config needs, verifies imports, and writes
+# Config/config.json. ISPY_TARGET_ARCH makes the registry explicitly target the
+# board even when this script runs under an image-build chroot.
+echo "Running hardware-aware dependency setup..."
+(
+    cd "$INSTALL_DIR"
+    ISPY_TARGET_ARCH="$(uname -m)" ISPY_TARGET_OS="$(uname -s)" \
+        python3 -m iSpy.boot.boot -f
+)
+
 if ! id "$SERVICE_USER" &>/dev/null; then
     useradd -r -s /bin/false -d "$INSTALL_DIR" "$SERVICE_USER"
 fi

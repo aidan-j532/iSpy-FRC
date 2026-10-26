@@ -177,21 +177,21 @@ def _file_fingerprint(path: Path) -> tuple[int, str]:
 
 
 def _install_plan_dependencies(active: dict) -> None:
-    from iSpy.vision.optimizer import BACKEND_DEPENDENCIES, _is_installed, _pip_install
+    from iSpy.boot.backend_deps import ensure_backends
 
-    fmts = {fmt for fmt, _dev, _masks in active.values()}
-    for fmt in sorted(fmts):
-        deps = BACKEND_DEPENDENCIES.get(fmt)
-        if not deps:
-            continue
-        for entry in deps:
-            mod, target = entry[0], entry[1]
-            extra_args = list(entry[2]) if len(entry) > 2 else None
-            if _is_installed(mod):
-                continue
-            print(f"Installing {target} for backend '{fmt}'...")
-            if not _pip_install(target, extra_args=extra_args):
-                print(f"  failed to install {target} - '{fmt}' will likely fail below")
+    fmts = sorted({fmt for fmt, _dev, _masks in active.values()})
+    if not fmts:
+        return
+    report = ensure_backends(fmts, auto_install=True)
+    for line in report.lines():
+        print(line)
+    for item in report.actionable_failures:
+        print(
+            f"  failed to provision {item.backend}: "
+            f"{item.detail or item.status} - '{item.backend}' may fail below"
+        )
+    for item in report.manual_requirements:
+        print(f"  {item.backend} needs manual setup: {item.detail or item.status}")
 
 
 def find_pt_files() -> list[Path]:

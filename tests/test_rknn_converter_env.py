@@ -275,6 +275,7 @@ class ConversionRoutingTests(unittest.TestCase):
             env = mock_run.call_args[1].get("env")
             self.assertEqual(env.get("PYTHONPATH"), str(_REPO_ROOT))
             self.assertEqual(env.get("PYTHONNOUSERSITE"), "1")
+            self.assertEqual(env.get("ISPY_CONVERTER_ENV"), "rknn")
 
     def test_non_rknn_uses_main_python(self):
         """Non-RKNN conversion continues using sys.executable."""
@@ -570,14 +571,21 @@ class MainEnvSeparationTests(unittest.TestCase):
 
     def test_backend_deps_rknn_only_lite(self):
         """BACKEND_DEPENDENCIES['rknn'] contains only the lite wheel, not the full toolkit."""
-        from iSpy.vision import optimizer as opt
+        from iSpy.boot import backend_deps
 
-        # On aarch64 the lite wheel is found; on other platforms the list is
-        # empty.  Recompute the deps with a mocked platform to verify content.
-        with mock.patch.object(opt, "_IS_AARCH64", True), \
-             mock.patch.object(opt, "_PY_TAG", "cp312"), \
-             mock.patch.object(opt, "_RKNN_LITE_DIR", _REPO_ROOT / "iSpy" / "rknn_wheels"):
-            deps = opt._backend_dependencies().get("rknn", [])
+        with tempfile.TemporaryDirectory() as tmp:
+            wheel = Path(tmp) / (
+                "rknn_toolkit_lite2-2.3.2-cp312-cp312-manylinux_2_17_"
+                "aarch64.manylinux2014_aarch64.whl"
+            )
+            wheel.write_bytes(b"")
+            platform = backend_deps.PlatformInfo(
+                system="Linux", machine="aarch64", python_tag="cp312"
+            )
+            with mock.patch.object(
+                backend_deps, "rknn_lite_wheel_dir", return_value=Path(tmp)
+            ):
+                deps = backend_deps.legacy_dependencies(platform).get("rknn", [])
 
         # Should have exactly one entry: the lite wheel
         self.assertEqual(len(deps), 1)
@@ -602,44 +610,26 @@ class MainEnvSeparationTests(unittest.TestCase):
             self.assertNotIn("protobuf", target)
 
     def test_install_special_deps_does_not_install_full_toolkit(self):
-        """install_special_dependencies for RKNN only installs the lite wheel."""
-        from iSpy.config import AutoOpt
+        """install_special_dependencies delegates to the central registry.
 
+        The registry resolves RKNN only to the bundled lite wheel (see
+        test_backend_deps_rknn_only_lite); this test pins the delegation so the
+        optimizer cannot quietly grow its own installer again.
+        """
         from iSpy.vision import optimizer as opt
 
-        installed = []
-
-        def fake_pip(target, **kwargs):
-            installed.append(target)
-            return True
-
-        with tempfile.TemporaryDirectory() as tmp:
-            lite_target = str(
-                Path(tmp)
-                / "rknn_toolkit_lite2-2.3.2-cp312-cp312-manylinux_2_17_"
-                  "aarch64.manylinux2014_aarch64.whl"
+        report = mock.Mock()
+        report.lines.return_value = []
+        report.results = []
+        with mock.patch(
+            "iSpy.boot.backend_deps.ensure_backends", return_value=report
+        ) as ensure:
+            result = opt.install_special_dependencies(
+                auto_install=True, backend="rknn"
             )
-            deps = {
-                "onnx": [("onnxruntime", "onnxruntime")],
-                "rknn": [("rknnlite", lite_target)],
-            }
 
-            with mock.patch.object(opt, "BACKEND_DEPENDENCIES", deps), \
-                 mock.patch.object(AutoOpt, "recommend_format", return_value="rknn"), \
-                 mock.patch.object(AutoOpt, "has_jetson", return_value=False), \
-                 mock.patch.object(opt, "_is_installed", return_value=False), \
-                 mock.patch.object(opt, "_pip_install", side_effect=fake_pip), \
-                 mock.patch.object(opt, "_ensure_onnxruntime_variant"), \
-                 mock.patch.object(opt, "_ensure_cuda_torch"), \
-                 mock.patch("platform.machine", return_value="x86_64"):
-                opt.install_special_dependencies(auto_install=True)
-
-            # Exactly one install: the local lite wheel, never the full toolkit
-            self.assertEqual(installed, [lite_target])
-        for target in installed:
-            self.assertNotIn("rknn_toolkit2", target)
-            self.assertNotIn("ultralytics", target)
-            self.assertNotIn("http", target)  # no remote toolkit URL
+        self.assertIs(result, report)
+        ensure.assert_called_once_with(["rknn"], auto_install=True)
 
     def test_ensure_export_deps_noop_in_converter_env(self):
         """_ensure_export_deps is a no-op when deps are already present."""
@@ -648,6 +638,18 @@ class MainEnvSeparationTests(unittest.TestCase):
         with mock.patch.object(opt, "_is_installed", return_value=True):
             result = opt._ensure_export_deps()
         self.assertTrue(result)
+
+    def test_converter_env_never_installs_unpinned_export_deps(self):
+        """A missing dep must rebuild the env, not pip-mutate its pins."""
+        from iSpy.vision import optimizer as opt
+
+        with mock.patch.object(opt, "_in_converter_env", return_value=True), \
+             mock.patch.object(opt, "_is_installed", return_value=False), \
+             mock.patch.object(opt, "_pip_install") as pip_install:
+            result = opt._ensure_export_deps()
+
+        self.assertFalse(result)
+        pip_install.assert_not_called()
 
     def test_rknn_wheel_targets_never_offers_full_toolkit(self):
         """The normal-env wheel helper returns lite only, never the full toolkit."""
@@ -839,6 +841,17 @@ class WorkerFailureClassificationTests(unittest.TestCase):
     def test_missing_module_is_dependency(self):
         self.assertEqual(
             self._classify(1, "No module named 'pkg_resources'", "ModuleNotFoundError"),
+            "dependency",
+        )
+
+    def test_protobuf_onnx_label_mismatch_is_dependency(self):
+        """A drifted protobuf must be reported as a broken converter env."""
+        self.assertEqual(
+            self._classify(
+                1,
+                "'google._upb._message.FieldDescriptor' object has no attribute 'label'",
+                "AttributeError",
+            ),
             "dependency",
         )
 

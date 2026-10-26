@@ -1550,22 +1550,16 @@ def _install_dependencies(jobs: list[Job], out: _Output) -> None:
             "Jobs with missing build dependencies will be skipped."
         )
         return
-    from iSpy.vision.optimizer import (
-        BACKEND_DEPENDENCIES,
-        _is_installed,
-        _pip_install,
-        install_special_dependencies,
-    )
+    from iSpy.boot.backend_deps import ensure_backends
 
-    install_special_dependencies(auto_install=True)
-    for fmt in sorted(formats):
-        for entry in BACKEND_DEPENDENCIES.get(fmt, ()):
-            module, target = entry[0], entry[1]
-            extra_args = list(entry[2]) if len(entry) > 2 else None
-            if _is_installed(module):
-                continue
-            out.warn(f"installing {target} for {fmt}...")
-            _pip_install(target, extra_args=extra_args)
+    report = ensure_backends(sorted(formats), auto_install=True)
+    for line in report.lines():
+        out.info(line)
+    if not report.ok:
+        for item in report.manual_requirements:
+            out.warn(f"{item.backend}: {item.detail or item.status}")
+        for item in report.actionable_failures:
+            out.error(f"failed to provision {item.backend}: {item.detail or item.status}")
 
 
 # ---------------------------------------------------------------------------

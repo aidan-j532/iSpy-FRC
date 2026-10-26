@@ -85,7 +85,10 @@ class RegistryTests(unittest.TestCase):
         from iSpy.vision.optimizer import BACKEND_DEPENDENCIES
 
         targets = [entry[1] for entry in BACKEND_DEPENDENCIES["tflite"]]
-        self.assertTrue(any("tflite" in target for target in targets))
+        self.assertTrue(
+            any("tflite" in target or "litert" in target for target in targets),
+            targets,
+        )
         self.assertFalse(any("tensorflow" in target for target in targets))
 
     def test_cache_override_prefers_general_name(self):
