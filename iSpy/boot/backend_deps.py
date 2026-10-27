@@ -1,7 +1,7 @@
 """Runtime backend registry and provisioner.
 
 Routes install paths (boot, setup, optimize) to the right wheels for the current platform. PyTorch is never pulled from generic PyPI on CPU-only ARM64. Conversion envs stay in iSpy.boot.converter_envs.
-""" (first boot, normal boot, ``ispy setup``, ``ispy-optimize
+ (first boot, normal boot, ``ispy setup``, ``ispy-optimize
 --install-deps``, ``ispy-bench --install-deps`` and the installer scripts that
 call ``ispy setup``) routes through this module.  The registry knows, for each
 runtime backend:

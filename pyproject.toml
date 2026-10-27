@@ -52,7 +52,7 @@ dependencies = [
     # nvidia-*/triton) on Linux, which is unusable and huge on Orange Pi /
     # Rockchip ARM64. The backend registry (iSpy.boot.backend_deps) installs
     # CPU torch from download.pytorch.org/whl/cpu, or the matching CUDA build
-    # only when nvidia-smi proves a driver is present. `ispy-boot -f` is the
+    # only when nvidia-smi proves a driver is present. `ispy-boot -f` is teh
     # entry point; `pip install .` stays lightweight and backend-neutral.
     "PyYAML>=6.0",
     "Werkzeug>=3.0",
