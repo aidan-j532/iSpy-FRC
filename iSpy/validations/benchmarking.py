@@ -511,14 +511,7 @@ def _ensure_calibration_dataset(fmt) -> Path:
 
 
 def get_or_convert(pt_path, fmt, input_size=(640, 640), calib_dataset=None):
-    """Convert *pt_path* to *fmt* (or reuse a cached artifact).
-
-    Returns ``(artifact_path, report)``: ``(Path, None)`` on success; on
-    ``(None, report)`` the conversion failed and *report* explains why
-    (a JSON-serialisable dict with ``status`` and ``error``).  Callers use the
-    report so a failed RKNN conversion is recorded as a failure instead of
-    silently benchmarking the source .pt as if it were the converted backend.
-    """
+    """Convert *pt_path* to *fmt* (or reuse cached). Returns (artifact, report)."""
     if fmt in ("tpu", "pt"):
         return pt_path, None
     quantize = fmt in _QUANTIZABLE_FORMATS
@@ -551,12 +544,7 @@ def get_or_convert(pt_path, fmt, input_size=(640, 640), calib_dataset=None):
 
 
 def _conversion_failure_result(model_name, fmt, device, report) -> dict:
-    """Build an ok=False result entry so a failed conversion is visible.
-
-    Benchmarks must never *report* a backend as benchmarked when its
-    conversion failed - this entry has ``ok=False`` plus the real reason, so
-    ``_fmt_result`` shows an explicit error instead of a fabricated FPS.
-    """
+    """Build an ok=False result entry for a failed conversion."""
     return {
         "model": model_name,
         "backend": f"Auto/{fmt.upper()}",
