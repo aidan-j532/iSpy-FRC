@@ -345,12 +345,8 @@ def _rknn_wheel_targets(report_missing: bool = True) -> list[tuple[str, str]]:
 
 
 def _backend_dependencies() -> dict[str, list[tuple]]:
-    """Backward-compatible view of the central backend registry.
+    """Backward-compatible view of the backend registry."""
 
-    New code should call :func:`iSpy.boot.backend_deps.ensure_backends`; this
-    wrapper exists for diagnostics and older call sites that only need
-    ``(module, target)`` pairs.
-    """
 
     from iSpy.boot.backend_deps import legacy_dependencies
 
@@ -401,19 +397,15 @@ def _generic_converter_env_module():
 
 
 def _converter_env_for(target_format: str):
-    """Return the module that can provide *target_format*'s worker Python."""
+    """Return the module that can provide target_format worker Python."""
     if target_format == "rknn":
         return _converter_env_module()
     return _generic_converter_env_module()
 
 
 def _in_converter_env() -> bool:
-    """True when this interpreter is a provisioned converter environment.
+    """True when this interpreter is a provisioned converter environment."""
 
-    Conversion workers set ``ISPY_CONVERTER_ENV`` explicitly.  The path check
-    keeps the guard working for direct/manual invocations of the worker module
-    under the env's Python too.
-    """
     if os.environ.get("ISPY_CONVERTER_ENV"):
         return True
     try:
@@ -518,7 +510,7 @@ def _pip_install(
     force_reinstall: bool = False,
     extra_args: list[str] | None = None,
 ) -> bool:
-    """Compatibility wrapper around the single runtime pip installer."""
+    """Compatibility wrapper for the runtime pip installer."""
 
     from iSpy.boot.backend_deps import pip_install
 
@@ -530,7 +522,7 @@ def _pip_install(
 
 
 def _ensure_onnxruntime_variant() -> bool:
-    """Select the ORT wheel this hardware can actually use (central manager)."""
+    """Select the ORT wheel for this hardware."""
 
     from iSpy.boot.backend_deps import ensure_backend
 
@@ -540,13 +532,8 @@ def _ensure_onnxruntime_variant() -> bool:
 def install_special_dependencies(
     auto_install: bool = False, backend: str | None = None
 ):
-    """Provision runtime dependencies for *backend* (or the recommended one).
+    """Provision runtime dependencies for *backend* or the recommended one."""
 
-    Kept as the public optimizer entry point; all policy lives in
-    :mod:`iSpy.boot.backend_deps`, which is also used by boot, optimize and
-    benchmarking.  Returns a ``ProvisionReport`` so callers can inspect failures
-    instead of assuming success.
-    """
 
     from iSpy.boot.backend_deps import ensure_backends
     from iSpy.config.AutoOpt import recommend_format

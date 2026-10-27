@@ -1,28 +1,6 @@
 """Runtime backend registry and provisioner.
 
 Routes install paths (boot, setup, optimize) to the right wheels for the current platform. PyTorch is never pulled from generic PyPI on CPU-only ARM64. Conversion envs stay in iSpy.boot.converter_envs.
- (first boot, normal boot, ``ispy setup``, ``ispy-optimize
---install-deps``, ``ispy-bench --install-deps`` and the installer scripts that
-call ``ispy setup``) routes through this module.  The registry knows, for each
-runtime backend:
-
-* which operating systems, architectures and Python ABIs can run it;
-* which hardware/vendor feature makes it useful (or makes it system-managed);
-* which wheel index/version to install, in preference order;
-* how to verify the installation from a *fresh interpreter* (not just pip
-  metadata); and
-* what to do when the platform cannot support it.
-
-The strongest rule here is that PyTorch is never installed from the generic
-PyPI index on a CPU-only machine.  On Linux ARM64 specifically, a plain
-``pip install torch`` can pull the ``nvidia-*``/``triton`` dependency chain,
-which is both huge and unusable on an Orange Pi / Rockchip board.  CPU builds
-come from PyTorch's CPU wheel index; CUDA builds are only considered when an
-NVIDIA driver is actually present.
-
-Conversion toolchains are *not* handled here.  They remain in the isolated,
-per-format environments owned by :mod:`iSpy.boot.converter_envs`; the runtime
-registry only ever installs inference wheels into the main interpreter.
 """
 
 from __future__ import annotations
@@ -74,12 +52,11 @@ _SPACE_ERRORS = (
     "0x80070070",
 )
 
-#: Dependencies that must never survive on a CPU-only ARM machine.  They are
-#: pulled by CUDA-enabled PyTorch builds and are unusable without an NVIDIA GPU.
+#: Generic PyPI torch wheels can leave nvidia/triton behind after a CPU install.
+#: On ARM64/CPU-only boards these are useless and can be hundreds of MB.
 _CUDA_ONLY_DISTS = {
     "triton",
     "pytorch-triton",
-    "pytorch-triton-rocm",
 }
 
 _HAILO_MANUAL_HINT = (
@@ -91,10 +68,8 @@ _HAILO_MANUAL_HINT = (
 )
 
 _JETSON_TORCH_HINT = (
-    "Jetson PyTorch is supplied by NVIDIA for the installed JetPack/L4T "
-    "release (the generic PyPI wheel is not usable). Install the matching "
-    "wheel from NVIDIA's Jetson PyTorch page, ideally into a venv created "
-    "with --system-site-packages, then rerun 'ispy-boot -f' to verify it."
+    "Jetson PyTorch comes from NVIDIA JetPack - install the matching wheel "
+    "and rerun 'ispy-boot -f'."
 )
 
 # ---------------------------------------------------------------------------
@@ -225,13 +200,7 @@ def _python_tag() -> str:
 
 @lru_cache(maxsize=1)
 def detect_platform() -> PlatformInfo:
-    """Describe the *running* interpreter, respecting image-build overrides.
-
-    ``ISPY_TARGET_OS`` and ``ISPY_TARGET_ARCH`` let an image builder evaluate a
-    target root filesystem without mistaking the build host's hardware for the
-    board's.  Hardware probes are skipped whenever the target differs from the
-    host, because the host's GPU/NPU/SoC says nothing about the image.
-    """
+    """Describe the running interpreter, respecting image-build overrides."""
 
     target_os = os.environ.get("ISPY_TARGET_OS", "").strip()
     target_arch = os.environ.get("ISPY_TARGET_ARCH", "").strip()

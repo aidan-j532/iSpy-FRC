@@ -680,7 +680,6 @@ def cleanup_broken_images(config: iSpyConfig) -> None:
 
 
 def _runtime_dependency_backends(config) -> list[str]:
-    """Return the runtime backends the configured models actually need."""
 
     from iSpy.boot.backend_deps import backends_for_config
 
@@ -696,12 +695,7 @@ def _runtime_dependency_backends(config) -> list[str]:
 
 
 def _provision_runtime_dependencies(config, *, fresh: bool):
-    """Verify/provision the configured backends and report honestly.
 
-    ``-f`` is the setup/repair entry point, so it installs missing packages.
-    A normal boot only verifies; if something is missing it points at ``-f``
-    instead of starting a surprise multi-gigabyte download.
-    """
 
     from iSpy.boot import backend_deps
     from iSpy.core import network_policy
