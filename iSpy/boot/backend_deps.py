@@ -249,13 +249,7 @@ def clear_platform_cache() -> None:
 
 @dataclass(frozen=True)
 class PackageSpec:
-    """One concrete pip distribution to try.
-
-    A resolver returns several ``PackageSpec`` objects when it has an ordered
-    fallback list (for example CUDA torch -> CPU torch).  ``requirement`` is
-    passed to pip verbatim; for wheels shipped inside the package it is an
-    absolute path.
-    """
+    """One concrete pip distribution to try."""
 
     dist: str
     requirement: str
@@ -272,11 +266,7 @@ class PackageSpec:
 
 @dataclass(frozen=True)
 class Resolution:
-    """How a backend resolves on one platform.
-
-    ``mode`` is one of ``install``, ``system``, ``manual`` or ``unsupported``.
-    Only ``install`` may run pip.
-    """
+    """How a backend resolves on one platform."""
 
     mode: str
     packages: tuple[PackageSpec, ...] = ()
@@ -948,12 +938,7 @@ def backend_for_model_path(path: str | Path | None) -> str | None:
 def backends_for_config(
     config: dict | None, platform_info: PlatformInfo | None = None
 ) -> list[str]:
-    """Return only the runtime backends the configured models actually need.
-
-    ``source_pt`` is deliberately ignored: a converted .rknn/.onnx model does
-    not need PyTorch at inference time.  Conversion paths ensure their own
-    build dependencies later.
-    """
+    """Return the runtime backends the configured models actually need."""
 
     found: set[str] = set()
 
@@ -989,12 +974,7 @@ def backends_for_config(
 def legacy_dependencies(
     platform_info: PlatformInfo | None = None,
 ) -> dict[str, list[tuple]]:
-    """Return ``{backend: [(module, target, extra_args?) ...]}``.
-
-    The boot/optimize/bench paths now use :func:`ensure_backends`, but a few
-    diagnostics still consume the old shape.  It is derived from the registry,
-    never maintained separately.
-    """
+    """Return {backend: [(module, target, extra_args?) ...]}."""
 
     p = platform_info or detect_platform()
     result: dict[str, list[tuple]] = {}
@@ -1060,11 +1040,7 @@ def pip_install(
     no_cache: bool = False,
     timeout: int = INSTALL_TIMEOUT,
 ) -> bool:
-    """Install *install_target* with the running interpreter.
-
-    This is the only runtime pip installer.  Conversion environments use their
-    own interpreter and keep their existing installer in ``converter_envs``.
-    """
+    """Install *install_target* with the running interpreter."""
 
     try:
         from iSpy.core import network_policy
@@ -1202,11 +1178,7 @@ def _satisfies_version(pkg: PackageSpec, version: str | None) -> bool:
         return True
 
 def verify_package(pkg: PackageSpec, timeout: int = VERIFY_TIMEOUT) -> tuple[bool, str]:
-    """Import and exercise *pkg* in a fresh interpreter.
-
-    Metadata alone is not trusted: a half-uninstalled ORT variant or a CUDA
-    torch build on a CPU-only board both look "installed" to pip.
-    """
+    """Import and exercise *pkg* in a fresh interpreter."""
 
     if installed_version(pkg.dist) is None and not _module_present(pkg.module):
         return False, "not installed"
@@ -1291,12 +1263,7 @@ def remove_forbidden_cuda_packages(
     platform_info: PlatformInfo,
     uninstaller: Callable[[Sequence[str]], bool] | None = None,
 ) -> list[str]:
-    """Strip CUDA-only packages from CPU-only Linux ARM64 environments.
-
-    Generic PyPI torch wheels can leave ``nvidia-*`` and ``triton`` behind even
-    after a CPU torch is installed.  On an Orange Pi/Rockchip board they serve
-    no purpose and can be hundreds of megabytes.
-    """
+    """Strip CUDA-only packages from CPU-only Linux ARM64 environments."""
 
     if (
         platform_info.system != "Linux"
@@ -1362,12 +1329,7 @@ class ProvisionReport:
 
     @property
     def actionable_failures(self) -> list[BackendResult]:
-        """Failures an install/repair run can actually fix.
-
-        Manual/vendor/unsupported platforms are reported honestly but do not
-        make a setup run loop forever trying to pip-install something that does
-        not exist.
-        """
+        """Failures an install/repair run can actually fix."""
 
         return [
             result
@@ -1634,12 +1596,7 @@ def ensure_backends(
     verifier: Verifier | None = None,
     uninstaller: Uninstaller | None = None,
 ) -> ProvisionReport:
-    """Provision every requested backend, reusing valid installs.
-
-    Requested order is preserved except that PyTorch is resolved first: TPU and
-    CUDA wheels may need to see the selected torch build.  Fallback backends
-    (TensorRT -> ONNX) are provisioned only when the primary backend failed.
-    """
+    """Provision every requested backend, reusing valid installs."""
 
     p = platform_info or detect_platform()
     normalized: list[str] = []

@@ -1,17 +1,4 @@
-"""Persistent, isolated environments for model conversion.
-
-Conversion toolchains do not have the same dependency requirements as iSpy's
-runtime.  RKNN's full toolkit pins NumPy 1.x/protobuf 4.25.x, and Ultralytics'
-TFLite exporter needs TensorFlow/onnx2tf with its own NumPy/protobuf stack.
-Installing either into the runtime environment can break inference imports and
-mutates packages the robot depends on.
-
-This module owns one lazily provisioned virtual environment per conversion
-format.  Environments are permanent (until their identity changes or the user
-removes them) and live outside the project and the main virtual environment.
-Only conversion workers run inside them; inference backends stay in the main
-environment.
-"""
+"""Persistent, isolated environments for model conversion."""
 
 from __future__ import annotations
 
@@ -381,12 +368,7 @@ def _require_env_spec(fmt: str | None) -> EnvSpec:
 
 
 def _cache_root() -> Path:
-    """Return the platform-appropriate base cache directory.
-
-    ``ISPY_CONVERTER_ENV_HOME`` is the general override.  The historical
-    ``ISPY_RKNN_CONVERTER_HOME`` still works as a fallback so existing
-    deployments keep their cache location.
-    """
+    """Return the platform-appropriate base cache directory."""
     override = os.environ.get("ISPY_CONVERTER_ENV_HOME", "").strip()
     if not override:
         override = os.environ.get("ISPY_RKNN_CONVERTER_HOME", "").strip()
@@ -942,12 +924,7 @@ def _offline_error(spec: EnvSpec) -> ConverterEnvError:
 
 
 def converter_python(fmt: str = "rknn") -> Path:
-    """Return the Python executable of a ready converter environment.
-
-    The environment is provisioned on first use and reused thereafter.  Hailo
-    is registry-visible but manual-only: this function raises its actionable
-    install hint rather than attempting a pip install.
-    """
+    """Return the Python executable of a ready converter environment."""
     spec = _require_env_spec(fmt)
     if spec.manual_install_hint:
         raise ConverterEnvError(
@@ -1010,12 +987,7 @@ def rebuild_env(fmt: str) -> Path:
 
 
 def remove_env(fmt: str) -> bool:
-    """Delete all identities and files for one format.
-
-    Returns True when something was removed.  The per-format lock file is kept
-    until after the deletion so another process cannot start provisioning in
-    the middle of it.
-    """
+    """Delete all identities and files for one format."""
     spec = _require_env_spec(fmt)
     root = _env_root(spec)
     if not root.exists():

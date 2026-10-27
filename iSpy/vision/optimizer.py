@@ -2003,12 +2003,7 @@ def _cached_converter_artifact(
     quantize: bool | None = None,
     force: bool = False,
 ) -> Path | None:
-    """Return an existing artifact for any env-backed conversion format.
-
-    Checking the cache before provisioning matters for TFLite too: a model that
-    already has a valid .tflite should be usable on a machine that has never
-    built the multi-GB TensorFlow conversion environment.
-    """
+    """Return an existing artifact for any env-backed conversion format."""
     if force:
         return None
     if target_format == "rknn":
