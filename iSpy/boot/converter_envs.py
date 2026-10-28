@@ -24,7 +24,13 @@ logger = logging.getLogger(__name__)
 
 WheelResolver = Callable[[str, str], str | None]
 
-DEFAULT_MIN_FREE_BYTES = 8 * 1024 ** 3
+# RKNN full toolkit + torch is roughly 1-2 GiB; 6 GiB leaves room for pip's
+# unpack/temp copies.  The old 8 GiB floor rejected 8 GB boards even though
+# the install fits.
+DEFAULT_MIN_FREE_BYTES = 6 * 1024 ** 3
+# TensorFlow 2.19 + onnx2tf + torch is a ~4 GiB install, so TFLite gets its
+# own slightly lower floor instead of inheriting the RKNN one.
+_TFLITE_MIN_FREE_BYTES = 5 * 1024 ** 3
 _LIGHT_VERIFY_INTERVAL = 24 * 60 * 60
 _SPACE_ERRORS = (
     "no space left",
@@ -90,13 +96,20 @@ RKNN_FULL_WHEELS: dict[tuple[str, str], str] = {
 }
 
 _RKNN_REQUIREMENTS: tuple[str, ...] = (
-    "numpy>=1.26.0,<2",
+    # Match rknn-toolkit2 2.3.2's own METADATA exactly.  Ranges here let a
+    # later resolver pass replace protobuf with 5/6/7, and onnx 1.16 then
+    # crashes inside rknn.build() because FieldDescriptor.label is gone.
+    "numpy==1.26.4",
     "scipy>=1.10.0,<1.15",
-    "onnx>=1.16.0,<1.17",
-    "protobuf>=4.21.6,<=4.25.4",
+    "onnx==1.16.1",
+    "protobuf==4.25.4",
     # setuptools 82 removed pkg_resources; the toolkit still imports it.
     "setuptools>=64,<82",
-    "torch>=2.0.0",
+    # torchvision 0.17.x is the matching build for torch 2.2.0; without the
+    # pin pip can pull a newer torchvision that upgrades torch past the
+    # version rknn-toolkit2 2.3.2 declares support for.
+    "torch==2.2.0",
+    "torchvision==0.17.0",
     "ultralytics>=8.3.0",
     "onnxslim>=0.1.87",
     "opencv-python>=4.8.0,<4.12",
@@ -106,19 +119,20 @@ _RKNN_REQUIREMENTS: tuple[str, ...] = (
 
 _RKNN_VERIFY_SCRIPT = "\n".join(
     [
-        "import numpy; assert numpy.__version__.split('.')[0] == '1', numpy.__version__",
+        "import numpy; assert numpy.__version__ == '1.26.4', numpy.__version__",
         "import scipy",
-        "import onnx",
+        "import onnx; assert onnx.__version__ == '1.16.1', onnx.__version__",
         # Exercise the exact API rknn.build() uses.  onnx 1.16 reads
-        # FieldDescriptor.label; protobuf builds that dropped it (>=5.x in
-        # some releases) fail here instead of deep inside the toolkit.
+        # FieldDescriptor.label; protobuf builds that dropped it (>=7) fail
+        # here instead of deep inside the toolkit.
         "onnx.helper.strip_doc_string(onnx.ModelProto())",
-        "import google.protobuf",
-        "assert (4, 21, 6) <= tuple(map(int, google.protobuf.__version__.split('.')[:3])) <= (4, 25, 4), google.protobuf.__version__",
+        "import google.protobuf; assert google.protobuf.__version__ == '4.25.4', google.protobuf.__version__",
         "from ruamel.yaml import YAML",
         "import setuptools; assert int(setuptools.__version__.split('.')[0]) < 82",
         "import pkg_resources",
-        "import torch",
+        "import torch; assert torch.__version__.split('+')[0] == '2.2.0', torch.__version__",
+        "torch.from_numpy(numpy.zeros(1, dtype=numpy.float32))",
+        "import torchvision",
         "import ultralytics",
         "import onnxslim",
         "import cv2",
@@ -130,9 +144,12 @@ _RKNN_VERIFY_SCRIPT = "\n".join(
 
 _RKNN_LIGHT_VERIFY_SCRIPT = "\n".join(
     [
-        "import numpy; assert numpy.__version__.split('.')[0] == '1', numpy.__version__",
-        "import onnx",
+        "import numpy; assert numpy.__version__ == '1.26.4', numpy.__version__",
+        "import onnx; assert onnx.__version__ == '1.16.1', onnx.__version__",
+        "import google.protobuf; assert google.protobuf.__version__ == '4.25.4', google.protobuf.__version__",
         "onnx.helper.strip_doc_string(onnx.ModelProto())",
+        "import torch; assert torch.__version__.split('+')[0] == '2.2.0', torch.__version__",
+        "torch.from_numpy(numpy.zeros(1, dtype=numpy.float32))",
         "from rknn.api import RKNN",
         "print('OK')",
     ]
@@ -159,18 +176,27 @@ def _rknn_wheel_url(arch: str, python_tag: str) -> str:
 # The TFLite exporter is driven by Ultralytics and ultimately by onnx2tf and
 # TensorFlow.  Ultralytics 8.3/8.4 checks for these exact packages; pinning the
 # pair avoids silently accepting TensorFlow 2.20+ (which Ultralytics rejects).
+#
+# Keep this env internally coherent: TensorFlow 2.19 accepts NumPy
+# >=1.26,<2.2, while torch 2.2.0 is the matching build for NumPy 1.26.4.
+# onnx 1.16.1 still reads FieldDescriptor.label, so protobuf stays on 4.25.4
+# here too (protobuf 7 removed it).
 _TFLITE_REQUIREMENTS: tuple[str, ...] = (
-    "numpy>=1.26.0,<2.2",
-    "protobuf>=3.20.3,<6,!=4.21.0,!=4.21.1,!=4.21.2,!=4.21.3,!=4.21.4,!=4.21.5",
+    "numpy==1.26.4",
+    "protobuf==4.25.4",
+    # setuptools 82 removed pkg_resources, which TensorBoard (pulled in by
+    # TensorFlow) still imports.  Keep the build env's tooling stable.
+    "setuptools>=64,<82",
     "tensorflow==2.19.0",
     "tf_keras==2.19.0",
-    "onnx>=1.16.0,<1.17",
+    "onnx==1.16.1",
     "onnx2tf>=1.26.3,<1.29.0",
     "onnx_graphsurgeon>=0.3.26",
     "sng4onnx>=1.0.1",
     "ai-edge-litert>=1.2.0,<2.4",
     "onnxslim>=0.1.87",
-    "torch>=2.0.0",
+    "torch==2.2.0",
+    "torchvision==0.17.0",
     "ultralytics>=8.3.0",
     "opencv-python>=4.8.0,<4.12",
     "tqdm>=4.65.0,<5",
@@ -179,20 +205,22 @@ _TFLITE_REQUIREMENTS: tuple[str, ...] = (
 
 _TFLITE_VERIFY_SCRIPT = "\n".join(
     [
-        "import numpy",
-        "from packaging.version import Version",
-        "assert Version(numpy.__version__) < Version('2.2.0'), numpy.__version__",
+        "import numpy; assert numpy.__version__ == '1.26.4', numpy.__version__",
+        "import google.protobuf; assert google.protobuf.__version__ == '4.25.4', google.protobuf.__version__",
+        "import setuptools; assert int(setuptools.__version__.split('.')[0]) < 82",
+        "import pkg_resources",
         "import tensorflow as tf",
         "assert tf.__version__ == '2.19.0', tf.__version__",
         "import tf_keras",
-        "import onnx",
+        "import onnx; assert onnx.__version__ == '1.16.1', onnx.__version__",
         "onnx.helper.strip_doc_string(onnx.ModelProto())",
         "import onnx2tf",
         "import onnx_graphsurgeon",
         "import sng4onnx",
         "import ai_edge_litert",
         "import onnxslim",
-        "import torch",
+        "import torch; assert torch.__version__.split('+')[0] == '2.2.0', torch.__version__",
+        "torch.from_numpy(numpy.zeros(1, dtype=numpy.float32))",
         "import ultralytics",
         "import cv2",
         "import tqdm",
@@ -203,15 +231,18 @@ _TFLITE_VERIFY_SCRIPT = "\n".join(
 
 _TFLITE_LIGHT_VERIFY_SCRIPT = "\n".join(
     [
-        "import numpy",
-        "from packaging.version import Version",
-        "assert Version(numpy.__version__) < Version('2.2.0'), numpy.__version__",
+        "import numpy; assert numpy.__version__ == '1.26.4', numpy.__version__",
+        "import google.protobuf; assert google.protobuf.__version__ == '4.25.4', google.protobuf.__version__",
+        "import setuptools; assert int(setuptools.__version__.split('.')[0]) < 82",
+        "import pkg_resources",
         "import tensorflow as tf",
         "assert tf.__version__ == '2.19.0', tf.__version__",
-        "import onnx",
+        "import onnx; assert onnx.__version__ == '1.16.1', onnx.__version__",
         "onnx.helper.strip_doc_string(onnx.ModelProto())",
         "import onnx2tf",
         "import ai_edge_litert",
+        "import torch; assert torch.__version__.split('+')[0] == '2.2.0', torch.__version__",
+        "torch.from_numpy(numpy.zeros(1, dtype=numpy.float32))",
         "print('OK')",
     ]
 )
@@ -233,9 +264,8 @@ CONVERTER_ENV_REASONS: dict[str, str] = {
         "and setuptools<82, which conflicts with the runtime's inference stack."
     ),
     "tflite": (
-        "TensorFlow 2.19/onnx2tf select NumPy 2.1 and protobuf 5.x, while the "
-        "runtime uses a different NumPy/protobuf set (and aarch64 pins "
-        "NumPy<2/protobuf<4); the build stack is also multi-GB and build-only."
+        "TensorFlow 2.19/onnx2tf need a NumPy/protobuf set that may differ "
+        "from the runtime's; the build stack is also multi-GB and build-only."
     ),
     "hailo": (
         "Hailo Dataflow Compiler is vendor-installed, not available on PyPI, "
@@ -274,12 +304,15 @@ CONVERTER_ENVS: dict[str, EnvSpec | None] = {
         format="rknn",
         reason=CONVERTER_ENV_REASONS["rknn"],
         toolkit_version=RKNN_TOOLKIT_VERSION,
-        # v7: force a clean rebuild of envs that predate the protobuf/onnx
-        # compatibility probe or drifted onto protobuf >= 5.  protobuf 7
-        # removed FieldDescriptor.label, which onnx still reads in
-        # strip_doc_string(), so the failure otherwise surfaces inside
-        # rknn.build() as "'FieldDescriptor' object has no attribute 'label'".
-        depset_version=7,
+        # v8: exact pins matching rknn-toolkit2 2.3.2's METADATA
+        # (numpy 1.26.4, onnx 1.16.1, protobuf 4.25.4, torch 2.2.0) plus a
+        # clean rebuild.  protobuf 7 removed FieldDescriptor.label, which
+        # onnx 1.16 still reads in strip_doc_string(), so a drifted env fails
+        # inside rknn.build() with "'FieldDescriptor' object has no attribute
+        # 'label'".  v7 envs can already be drifted even though their
+        # manifest matches, so bumping the identity is the only reliable way
+        # to force a rebuild.
+        depset_version=8,
         requirements=_RKNN_REQUIREMENTS,
         wheel_resolver=_rknn_wheel_url,
         verify_script=_RKNN_VERIFY_SCRIPT,
@@ -295,7 +328,7 @@ CONVERTER_ENVS: dict[str, EnvSpec | None] = {
         requirements=_TFLITE_REQUIREMENTS,
         verify_script=_TFLITE_VERIFY_SCRIPT,
         light_verify_script=_TFLITE_LIGHT_VERIFY_SCRIPT,
-        min_free_bytes=DEFAULT_MIN_FREE_BYTES,
+        min_free_bytes=_TFLITE_MIN_FREE_BYTES,
         supported=(
             ("aarch64", "cp310"),
             ("aarch64", "cp311"),
@@ -396,12 +429,32 @@ def _python_tag() -> str:
     return f"cp{sys.version_info.major}{sys.version_info.minor}"
 
 
+def _spec_hash(spec: EnvSpec) -> str:
+    """Fingerprint of the dependency set and probes, not just the toolkit.
+
+    Changing a pin or a verify probe must create a new environment
+    automatically.  Relying on a hand-bumped ``depset_version`` is how a
+    stale env can survive a dependency drift on one board but not another.
+    """
+    payload = json.dumps(
+        {
+            "requirements": list(spec.requirements),
+            "toolkit_version": spec.toolkit_version,
+            "verify": spec.verify_script,
+            "light_verify": spec.light_verify_script,
+        },
+        sort_keys=True,
+    )
+    return hashlib.sha256(payload.encode()).hexdigest()[:16]
+
+
 def _identity(spec: EnvSpec) -> dict[str, str]:
     return {
         "python_tag": _python_tag(),
         "arch": _arch_key(),
         "toolkit_version": spec.toolkit_version,
         "depset_version": str(spec.depset_version),
+        "spec_hash": _spec_hash(spec),
     }
 
 
@@ -782,6 +835,38 @@ def _free_bytes(env_dir: Path) -> tuple[int, Path] | None:
     return None
 
 
+def _effective_min_free_bytes(spec: EnvSpec) -> int:
+    """Return the format's disk floor, honoring a per-format override.
+
+    ``ISPY_RKNN_MIN_FREE_GIB`` / ``ISPY_TFLITE_MIN_FREE_GIB`` let an operator
+    adjust the estimate for an unusual filesystem without changing code.
+    """
+    override = os.environ.get(
+        f"ISPY_{spec.format.upper()}_MIN_FREE_GIB", ""
+    ).strip()
+    if override:
+        try:
+            gib = float(override)
+            if gib >= 0:
+                return int(gib * 1024 ** 3)
+        except ValueError:
+            pass
+        logger.warning(
+            "Ignoring invalid ISPY_%s_MIN_FREE_GIB=%r",
+            spec.format.upper(),
+            override,
+        )
+    return spec.min_free_bytes
+
+
+def min_free_bytes(fmt: str) -> int:
+    """Effective build floor for *fmt*; 0 when no auto-provisioned env is used."""
+    spec = get_env_spec(fmt)
+    if spec is None or spec.manual_install_hint:
+        return 0
+    return _effective_min_free_bytes(spec)
+
+
 def _check_disk_space(
     spec: EnvSpec,
     env_dir: Path,
@@ -792,7 +877,8 @@ def _check_disk_space(
     if probed is None:
         return
     free, base = probed
-    if free >= spec.min_free_bytes:
+    floor = _effective_min_free_bytes(spec)
+    if free >= floor:
         return
 
     logger.warning(
@@ -804,7 +890,7 @@ def _check_disk_space(
     )
     if purge_cache():
         probed = _free_bytes(env_dir)
-        if probed is not None and probed[0] >= spec.min_free_bytes:
+        if probed is not None and probed[0] >= floor:
             logger.info(
                 "Pip cache purge freed enough room (%.1f GiB now free) - "
                 "continuing the build.",
@@ -816,7 +902,7 @@ def _check_disk_space(
     raise ConverterEnvError(
         f"Not enough free disk space to build the {spec.format} converter "
         f"environment: {free / 1024 ** 3:.1f} GiB free on {base}, "
-        f"need at least {spec.min_free_bytes / 1024 ** 3:.1f} GiB. The pip "
+        f"need at least {floor / 1024 ** 3:.1f} GiB. The pip "
         "cache has already been purged. Free space or point "
         "ISPY_CONVERTER_ENV_HOME at a different location."
     )
@@ -1085,7 +1171,7 @@ def converter_env_status(fmt: str = "rknn") -> dict:
             "toolkit_version": spec.toolkit_version,
             "depset_version": spec.depset_version,
             "supported": [f"{a} {p}" for a, p in spec.supported],
-            "min_free_bytes": spec.min_free_bytes,
+            "min_free_bytes": _effective_min_free_bytes(spec),
             "manual_install_hint": spec.manual_install_hint,
             "toolkit_wheel_url": _safe_wheel_url(spec),
         }

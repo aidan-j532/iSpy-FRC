@@ -153,11 +153,13 @@ class ConverterEnvDependencyTests(unittest.TestCase):
     """The pinned dependency set is correct and minimal."""
 
     def test_numpy_pinned_below_2(self):
-        """NumPy must be <2 (toolkit2 2.3.2 ABI compatibility)."""
+        """NumPy must be 1.26.4 (toolkit2 2.3.2 ABI compatibility)."""
         from iSpy.boot._rknn_converter_env import _CONVERTER_REQUIREMENTS
 
         numpy_req = next(r for r in _CONVERTER_REQUIREMENTS if r.startswith("numpy"))
-        self.assertIn("<2", numpy_req)
+        # Exact pin matching rknn-toolkit2 2.3.2's METADATA; also satisfies
+        # the old "numpy<2" contract.
+        self.assertIn("1.26.4", numpy_req)
 
     def test_setuptools_pinned_below_82(self):
         """setuptools must be <82 (provides pkg_resources)."""
@@ -172,6 +174,23 @@ class ConverterEnvDependencyTests(unittest.TestCase):
 
         scipy_req = next(r for r in _CONVERTER_REQUIREMENTS if r.startswith("scipy"))
         self.assertIn("<1.15", scipy_req)
+
+    def test_legacy_identity_includes_spec_hash(self):
+        """A pin/probe change must invalidate the legacy RKNN env too."""
+        from iSpy.boot import _rknn_converter_env
+
+        identity = _rknn_converter_env._identity()
+        self.assertIn("spec_hash", identity)
+        self.assertIn("spec_hash", _rknn_converter_env._canonical_identity(identity))
+
+    def test_pyproject_has_no_platform_wide_numpy_pin(self):
+        """Runtime NumPy is resolved per host, not assumed for all aarch64."""
+        import tomllib
+
+        data = tomllib.loads((_REPO_ROOT / "pyproject.toml").read_text())
+        deps = " ".join(data["project"]["dependencies"])
+        self.assertNotIn("platform_machine == 'aarch64'", deps)
+        self.assertNotIn("platform_system == 'Linux'", deps)
 
     def test_no_ultralytics_in_main_runtime_deps(self):
         """Ultralytics must NOT be a main runtime dependency."""
@@ -276,6 +295,53 @@ class ConversionRoutingTests(unittest.TestCase):
             self.assertEqual(env.get("PYTHONPATH"), str(_REPO_ROOT))
             self.assertEqual(env.get("PYTHONNOUSERSITE"), "1")
             self.assertEqual(env.get("ISPY_CONVERTER_ENV"), "rknn")
+
+    def test_protobuf_mismatch_rebuilds_env_and_retries_once(self):
+        """A drifted env is rebuilt once, then the conversion is retried."""
+        from iSpy.boot import _rknn_converter_env
+        from iSpy.vision import optimizer as opt
+
+        calls = {"n": 0}
+
+        def fake_run(cmd, **kwargs):
+            calls["n"] += 1
+            args_path = Path(cmd[-1])
+            result_path = Path(str(args_path) + ".result.json")
+            if calls["n"] == 1:
+                result_path.write_text(
+                    json.dumps(
+                        {
+                            "error": (
+                                "'google._upb._message.FieldDescriptor' object "
+                                "has no attribute 'label'"
+                            ),
+                            "error_type": "AttributeError",
+                            "traceback": "Traceback ...",
+                        }
+                    )
+                )
+                return mock.Mock(returncode=1, stdout="", stderr="")
+            result_path.write_text(json.dumps({"result": "out.rknn"}))
+            return mock.Mock(returncode=0, stdout="", stderr="")
+
+        with mock.patch.object(
+            _rknn_converter_env,
+            "converter_python",
+            return_value=Path("/fake/converter/bin/python"),
+        ), mock.patch.object(
+            _rknn_converter_env, "ispy_source_root", return_value=_REPO_ROOT
+        ), mock.patch(
+            "iSpy.boot.converter_envs.rebuild_env",
+            return_value=Path("/fake/converter/bin/python"),
+        ) as rebuild, mock.patch("subprocess.run", side_effect=fake_run):
+            result, report = opt._convert_model_subprocess_report(
+                "model.pt", "rknn", [640, 640], quantize=False, force=True
+            )
+
+        self.assertIsNone(report)
+        self.assertEqual(result, Path("out.rknn"))
+        rebuild.assert_called_once_with("rknn")
+        self.assertEqual(calls["n"], 2)
 
     def test_non_rknn_uses_main_python(self):
         """Non-RKNN conversion continues using sys.executable."""
@@ -854,6 +920,18 @@ class WorkerFailureClassificationTests(unittest.TestCase):
             ),
             "dependency",
         )
+
+    def test_protobuf_onnx_mismatch_helper(self):
+        """Only the onnx/protobuf crash triggers the env self-heal retry."""
+        from iSpy.vision.optimizer import _is_protobuf_onnx_mismatch
+
+        self.assertTrue(
+            _is_protobuf_onnx_mismatch(
+                "'google._upb._message.FieldDescriptor' object has no attribute 'label'"
+            )
+        )
+        self.assertFalse(_is_protobuf_onnx_mismatch("rknn build failed with code 8"))
+        self.assertFalse(_is_protobuf_onnx_mismatch("No module named 'onnx'"))
 
     def test_memory_error_is_resource(self):
         self.assertEqual(

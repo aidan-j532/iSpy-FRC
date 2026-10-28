@@ -48,6 +48,12 @@ class TorchSelectionTests(unittest.TestCase):
         self.assertEqual(pkg.index_url, bd.TORCH_CPU_INDEX)
         self.assertIn("torch.version.cuda is None", pkg.verify_script)
 
+    def test_torch_verify_exercises_numpy_bridge(self):
+        """A torch built for another NumPy ABI must fail verification."""
+        pkg = bd.resolve_backend("pytorch", LINUX_ARM).packages[0]
+        self.assertIn("from_numpy", pkg.verify_script)
+        self.assertIn("NumPy", pkg.verify_script)
+
     def test_linux_cpu_x86_never_uses_generic_index(self):
         resolution = bd.resolve_backend("pytorch", LINUX_X86)
 
@@ -638,6 +644,55 @@ class LegacyViewTests(unittest.TestCase):
             )
         )
         self.assertEqual(old["tflite"][0][0], "tflite_runtime")
+
+    def test_backend_dependencies_view_is_lazy(self):
+        """Importing the optimizer must not probe hardware or import torch."""
+        import subprocess
+        import sys
+
+        root = Path(__file__).resolve().parents[1]
+        env = dict(os.environ)
+        env["PYTHONPATH"] = str(root)
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import sys; import iSpy.vision.optimizer; "
+                "print('torch' in sys.modules)",
+            ],
+            cwd=str(root),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.strip(), "False")
+
+    def test_has_nvidia_probe_does_not_import_torch(self):
+        """A hardware yes/no must not pull torch into the main process."""
+        import subprocess
+        import sys
+
+        root = Path(__file__).resolve().parents[1]
+        env = dict(os.environ)
+        env["PYTHONPATH"] = str(root)
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import sys; from iSpy.config import AutoOpt; "
+                "AutoOpt.has_nvidia.cache_clear(); AutoOpt.has_nvidia(); "
+                "print('torch' in sys.modules)",
+            ],
+            cwd=str(root),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.strip(), "False")
 
 
 if __name__ == "__main__":

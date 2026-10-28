@@ -45,7 +45,12 @@ class RegistryTests(unittest.TestCase):
             self.assertTrue(spec.reason)
             self.assertTrue(spec.verify_script)
             self.assertTrue(spec.light_verify_script)
-            self.assertGreaterEqual(spec.min_free_bytes, 8 * 1024 ** 3)
+            if fmt == "tflite":
+                # TensorFlow/onnx2tf/torch fit in ~4 GiB; the old 8 GiB
+                # floor rejected boards with 5-7 GiB free.
+                self.assertGreaterEqual(spec.min_free_bytes, 4 * 1024 ** 3)
+            else:
+                self.assertGreaterEqual(spec.min_free_bytes, 6 * 1024 ** 3)
             if spec.manual_install_hint:
                 self.assertFalse(spec.supported)
             else:
@@ -78,8 +83,89 @@ class RegistryTests(unittest.TestCase):
             "ruamel.yaml",
         ):
             self.assertIn(name, blob)
-        self.assertIn("numpy>=1.26.0,<2.2", spec.requirements)
-        self.assertIn("protobuf>=3.20.3,<6", blob)
+        self.assertIn("numpy==1.26.4", spec.requirements)
+        self.assertIn("protobuf==4.25.4", spec.requirements)
+        self.assertIn("torch==2.2.0", spec.requirements)
+        self.assertIn("torchvision==0.17.0", spec.requirements)
+        self.assertIn("onnx==1.16.1", spec.requirements)
+
+    def test_rknn_pins_match_toolkit_metadata(self):
+        """Exact pins keep a resolver/auto-install from drifting the env."""
+        spec = envs.get_env_spec("rknn")
+        blob = " ".join(spec.requirements)
+        for requirement in (
+            "numpy==1.26.4",
+            "onnx==1.16.1",
+            "protobuf==4.25.4",
+            "torch==2.2.0",
+            "torchvision==0.17.0",
+        ):
+            self.assertIn(requirement, blob)
+        # v8 forces a rebuild of envs built before the exact pins/probe.
+        self.assertGreaterEqual(spec.depset_version, 8)
+
+    def test_identity_fingerprints_dependency_set(self):
+        """A pin or probe change must invalidate the env automatically."""
+        from dataclasses import replace
+
+        spec = envs.get_env_spec("rknn")
+        before = envs._identity(spec)
+        changed = replace(spec, requirements=spec.requirements + ("example==1",))
+        after = envs._identity(changed)
+
+        self.assertIn("spec_hash", before)
+        self.assertNotEqual(before["spec_hash"], after["spec_hash"])
+        self.assertNotEqual(
+            envs._identity_hash(before), envs._identity_hash(after)
+        )
+
+    def test_disk_floor_override(self):
+        """Per-format overrides work without changing the registry."""
+        default = envs.get_env_spec("tflite").min_free_bytes
+        with mock.patch.dict(
+            os.environ, {"ISPY_TFLITE_MIN_FREE_GIB": "2.5"}, clear=False
+        ):
+            self.assertEqual(envs.min_free_bytes("tflite"), int(2.5 * 1024 ** 3))
+        with mock.patch.dict(
+            os.environ, {"ISPY_TFLITE_MIN_FREE_GIB": "not-a-number"}, clear=False
+        ):
+            self.assertEqual(envs.min_free_bytes("tflite"), default)
+
+    def test_disk_check_accepts_7_9_gib_for_both_envs(self):
+        """7.9 GiB is enough for either converter stack."""
+        free = int(7.9 * 1024 ** 3)
+        for fmt in ("rknn", "tflite"):
+            with mock.patch.object(
+                envs, "_free_bytes", return_value=(free, Path("/tmp"))
+            ):
+                envs._check_disk_space(
+                    envs.get_env_spec(fmt), Path("/tmp/env"), purge_cache=lambda: False
+                )
+
+    def test_disk_check_rejects_too_little_space(self):
+        free = int(4.5 * 1024 ** 3)
+        with mock.patch.object(
+            envs, "_free_bytes", return_value=(free, Path("/tmp"))
+        ):
+            with self.assertRaises(envs.ConverterEnvError):
+                envs._check_disk_space(
+                    envs.get_env_spec("tflite"),
+                    Path("/tmp/env"),
+                    purge_cache=lambda: False,
+                )
+
+    def test_optimize_preflight_uses_env_floors(self):
+        """Serial builds use the largest floor; concurrent builds add them."""
+        from iSpy.validations.optimize import _estimated_disk_bytes
+
+        rknn = envs.min_free_bytes("rknn")
+        tflite = envs.min_free_bytes("tflite")
+        self.assertEqual(
+            _estimated_disk_bytes(["rknn", "tflite"], jobs=1), max(rknn, tflite)
+        )
+        self.assertEqual(
+            _estimated_disk_bytes(["rknn", "tflite"], jobs=2), rknn + tflite
+        )
 
     def test_runtime_inference_is_not_moved_into_tflite_env(self):
         from iSpy.vision.optimizer import BACKEND_DEPENDENCIES

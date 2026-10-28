@@ -291,20 +291,30 @@ class BackendSpec:
 # Individual resolvers
 # ---------------------------------------------------------------------------
 
+_TORCH_NUMPY_PROBE = (
+    "import warnings\n"
+    "import numpy\n"
+    "with warnings.catch_warnings(record=True) as caught:\n"
+    "    warnings.simplefilter('always')\n"
+    "    import torch\n"
+    "    torch.from_numpy(numpy.zeros(1, dtype=numpy.float32))\n"
+    "bad = [w for w in caught if 'NumPy' in str(w.message)]\n"
+    "assert not bad, bad[0].message\n"
+)
 _TORCH_CPU_VERIFY = (
-    "import torch\n"
-    "print(torch.__version__)\n"
-    "assert torch.version.cuda is None, "
+    _TORCH_NUMPY_PROBE
+    + "print(torch.__version__)\n"
+    + "assert torch.version.cuda is None, "
     "'CPU-only target received a CUDA-enabled torch build'\n"
 )
 _TORCH_CUDA_VERIFY = (
-    "import torch\n"
-    "print(torch.__version__, 'cuda=' + str(torch.version.cuda))\n"
-    "assert torch.cuda.is_available(), 'torch cannot access the NVIDIA GPU'\n"
+    _TORCH_NUMPY_PROBE
+    + "print(torch.__version__, 'cuda=' + str(torch.version.cuda))\n"
+    + "assert torch.cuda.is_available(), 'torch cannot access the NVIDIA GPU'\n"
 )
 _TORCH_JETSON_VERIFY = (
-    "import torch\n"
-    "print(torch.__version__, 'cuda=' + str(torch.version.cuda))\n"
+    _TORCH_NUMPY_PROBE
+    + "print(torch.__version__, 'cuda=' + str(torch.version.cuda))\n"
 )
 
 def _torch_cpu_package() -> PackageSpec:
@@ -997,8 +1007,15 @@ def legacy_dependencies(
         result[name] = entries
     return result
 
-# Compatibility view used by optimizer diagnostics.
-BACKEND_DEPENDENCIES: dict[str, list[tuple]] = legacy_dependencies()
+def __getattr__(name: str):
+    """Resolve the compatibility view lazily.
+
+    Building it runs platform/hardware probes.  Importing a module that merely
+    wants a helper should not import torch or touch the hardware.
+    """
+    if name == "BACKEND_DEPENDENCIES":
+        return legacy_dependencies()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 # ---------------------------------------------------------------------------
 # Pip plumbing

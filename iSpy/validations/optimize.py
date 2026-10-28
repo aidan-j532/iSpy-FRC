@@ -42,11 +42,11 @@ _DEFAULT_INT8 = {"rknn", "tflite", "hailo"}
 _QUANTIZABLE = {"rknn", "tflite", "hailo", "openvino", "engine"}
 _INT8_FORMATS = {"rknn", "tflite", "hailo", "openvino", "engine"}
 
-# rough per-format build footprints.  rknn uses the converter env's own floor
-# (8 GiB) because provisioning the toolkit is the big one.
+# Rough per-format build footprints for formats that do not use a converter
+# environment.  Env-backed formats (rknn/tflite) use the environment's own
+# floor instead; see converter_envs.min_free_bytes().
 _FORMAT_DISK_ESTIMATE = {
     "onnx": 512 * 1024 ** 2,
-    "tflite": 4 * 1024 ** 3,
     "openvino": 1 * 1024 ** 3,
     "engine": 1 * 1024 ** 3,
     "coreml": 512 * 1024 ** 2,
@@ -1496,23 +1496,38 @@ def _clean_artifacts(out: _Output, dry_run: bool) -> int:
 # ---------------------------------------------------------------------------
 
 
-def _estimated_disk_bytes(formats: list[str]) -> int:
-    total = 0
+def _estimated_disk_bytes(formats: list[str], jobs: int = 1) -> int:
+    """Estimate free space for the planned builds.
+
+    Converter environments own their own floors.  A single job provisions one
+    format at a time, so the largest floor is enough; concurrent jobs can
+    provision different formats at once, so their floors add up.
+    """
+    from iSpy.boot.converter_envs import min_free_bytes
+
+    env_floors: list[int] = []
+    other = 0
     for fmt in set(formats):
-        if fmt == "rknn":
-            try:
-                from iSpy.boot._rknn_converter_env import _MIN_FREE_BYTES
-
-                total += int(_MIN_FREE_BYTES)
-            except Exception:
-                total += 8 * 1024 ** 3
+        try:
+            floor = int(min_free_bytes(fmt))
+        except Exception:
+            floor = 0
+        if floor:
+            env_floors.append(floor)
         else:
-            total += _FORMAT_DISK_ESTIMATE.get(fmt, 0)
-    return total
+            other += _FORMAT_DISK_ESTIMATE.get(fmt, 0)
+
+    if not env_floors:
+        env_total = 0
+    elif jobs <= 1:
+        env_total = max(env_floors)
+    else:
+        env_total = sum(env_floors)
+    return env_total + other
 
 
-def _disk_check(formats: list[str], out: _Output) -> bool:
-    needed = _estimated_disk_bytes(formats)
+def _disk_check(formats: list[str], out: _Output, jobs: int = 1) -> bool:
+    needed = _estimated_disk_bytes(formats, jobs)
     try:
         free = shutil.disk_usage(_root()).free
     except OSError:
@@ -2030,7 +2045,9 @@ def _run_plan(args, out: _Output) -> int:
         _install_dependencies(jobs, out)
 
     build_formats = [job.fmt for job in jobs if job.action == "build"]
-    if args.disk_check and build_formats and not _disk_check(build_formats, out):
+    if args.disk_check and build_formats and not _disk_check(
+        build_formats, out, int(getattr(args, "jobs", 1) or 1)
+    ):
         return 2
 
     try:

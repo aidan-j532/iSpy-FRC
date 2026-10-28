@@ -80,7 +80,7 @@ def _identity() -> dict[str, str]:
 
 
 def _canonical_identity(identity: dict[str, str]) -> dict[str, str]:
-    return {
+    canonical = {
         "python_tag": identity.get("python_tag", _python_tag()),
         "arch": identity.get("arch", _arch_key()),
         "toolkit_version": identity.get(
@@ -88,6 +88,14 @@ def _canonical_identity(identity: dict[str, str]) -> dict[str, str]:
         ),
         "depset_version": str(identity.get("depset_version", DEPSET_VERSION)),
     }
+    # The generic registry fingerprints the dependency set and verify probes.
+    # Preserve it here so a changed pin invalidates the legacy RKNN env too.
+    spec_hash = identity.get("spec_hash") or _generic._identity(_RKNN_SPEC).get(
+        "spec_hash"
+    )
+    if spec_hash:
+        canonical["spec_hash"] = spec_hash
+    return canonical
 
 
 def _identity_hash(identity: dict[str, str]) -> str:

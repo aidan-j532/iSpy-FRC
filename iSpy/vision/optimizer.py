@@ -344,16 +344,30 @@ def _rknn_wheel_targets(report_missing: bool = True) -> list[tuple[str, str]]:
     return targets
 
 
+_BACKEND_DEPS_CACHE: dict[str, list[tuple]] | None = None
+
+
 def _backend_dependencies() -> dict[str, list[tuple]]:
-    """Backward-compatible view of the backend registry."""
+    """Backward-compatible view of the backend registry (lazy, cached)."""
+
+    global _BACKEND_DEPS_CACHE
+    if _BACKEND_DEPS_CACHE is None:
+        from iSpy.boot.backend_deps import legacy_dependencies
+
+        _BACKEND_DEPS_CACHE = legacy_dependencies()
+    return _BACKEND_DEPS_CACHE
 
 
-    from iSpy.boot.backend_deps import legacy_dependencies
+def __getattr__(name: str):
+    """Resolve ``BACKEND_DEPENDENCIES`` lazily.
 
-    return legacy_dependencies()
-
-
-BACKEND_DEPENDENCIES = _backend_dependencies()
+    Computing the registry at import time runs hardware probes (including a
+    torch import on some hosts), which is both slow and noisy.  Callers that
+    actually need the table still get it on first access.
+    """
+    if name == "BACKEND_DEPENDENCIES":
+        return _backend_dependencies()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 # Keep the historical private names as thin delegations.  The authoritative
@@ -565,7 +579,13 @@ _EXPORT_DEPS = (
 def _missing_build_modules(backend: str | None = None) -> list[str]:
     missing = [mod for mod, _ in _EXPORT_DEPS if not _is_installed(mod)]
     if backend:
-        for entry in BACKEND_DEPENDENCIES.get(backend, ()):
+        # ``BACKEND_DEPENDENCIES`` is resolved lazily via module __getattr__;
+        # a function-local global lookup would bypass that, so ask for the
+        # table explicitly (while still honoring a test-patched attribute).
+        deps = globals().get("BACKEND_DEPENDENCIES")
+        if deps is None:
+            deps = _backend_dependencies()
+        for entry in deps.get(backend, ()):
             mod = entry[0]
             if mod not in missing and not _is_installed(mod):
                 missing.append(mod)
@@ -1315,10 +1335,9 @@ def _convert_rknn(
         raise ImportError(
             f"Failed to import RKNN Toolkit: {exc}. "
             "The converter environment may have been built with an "
-            "incompatible dependency set (needs numpy<2, scipy<1.15, "
-            "protobuf<4, setuptools<82). Rebuild it by deleting the converter "
-            "environment directory (see iSpy.boot._rknn_converter_env) and "
-            "retrying once."
+            "incompatible dependency set (needs numpy 1.26.4, scipy<1.15, "
+            "onnx 1.16.1, protobuf 4.25.4, setuptools<82). Rebuild it with "
+            "'ispy env rebuild rknn' and retrying once."
         ) from exc
 
     count = calib_count_for_format("rknn")
@@ -1928,6 +1947,14 @@ def convert_model(
     return model_file
 
 
+def _is_protobuf_onnx_mismatch(error: str | None) -> bool:
+    """True for the onnx 1.16 / protobuf >= 7 ``FieldDescriptor.label`` crash."""
+    lowered = (error or "").lower()
+    return "has no attribute 'label'" in lowered and (
+        "fielddescriptor" in lowered or "strip_doc_string" in lowered
+    )
+
+
 def _classify_worker_failure(
     returncode: int | None,
     error: str,
@@ -1938,9 +1965,7 @@ def _classify_worker_failure(
     lowered = (error or "").lower()
     # onnx 1.16 reads FieldDescriptor.label; protobuf 7 removed it.  This is a
     # broken converter env, not a model/conversion problem.
-    if "has no attribute 'label'" in lowered and (
-        "fielddescriptor" in lowered or "strip_doc_string" in lowered
-    ):
+    if _is_protobuf_onnx_mismatch(error):
         return "dependency"
     if error_type in ("ImportError", "ModuleNotFoundError") or any(
         needle in lowered
@@ -2074,6 +2099,11 @@ def _convert_model_subprocess_report(
             worker_env["PYTHONNOUSERSITE"] = "1"
             # lets the worker refuse to mutate the pinned converter env
             worker_env["ISPY_CONVERTER_ENV"] = target_format
+            # Ultralytics calls check_requirements() during export and will
+            # pip-install into the active interpreter.  Inside the pinned
+            # converter env that can silently upgrade protobuf/onnx and break
+            # rknn.build() later, so disable its auto-installer.
+            worker_env["YOLO_AUTOINSTALL"] = "false"
         except Exception as exc:
             # no converter env: fall back to the .pt
             report = {
@@ -2091,6 +2121,42 @@ def _convert_model_subprocess_report(
             return Path(model_file), report
 
     last_code = None
+    env_rebuilt = False
+
+    def _rebuild_broken_env(report: dict | None) -> bool:
+        """Rebuild a drifted converter env once, then let the caller retry.
+
+        A cached env can pass its manifest check yet carry protobuf >= 7 from
+        an earlier resolver/auto-install pass.  onnx 1.16 then fails inside
+        rknn.build() with ``FieldDescriptor has no attribute 'label'``.
+        Rebuilding is the only repair; the pin lives in the env spec.
+        """
+        nonlocal env_rebuilt, worker_python
+        if env_rebuilt or not uses_converter_env or report is None:
+            return False
+        if target_format not in ("rknn", "tflite"):
+            return False
+        if not _is_protobuf_onnx_mismatch(report.get("error")):
+            return False
+        env_rebuilt = True
+        logger.warning(
+            "The %s converter environment has an onnx/protobuf mismatch "
+            "(onnx 1.16 needs protobuf 4.25.x). Rebuilding it once and "
+            "retrying the conversion.",
+            target_format,
+        )
+        try:
+            worker_python = str(
+                _generic_converter_env_module().rebuild_env(target_format)
+            )
+        except Exception as exc:
+            logger.error(
+                "Could not rebuild the %s converter environment: %s",
+                target_format,
+                exc,
+            )
+            return False
+        return True
 
     def _run_once(quantize, log_failure=True) -> tuple[Path | None, dict | None]:
         nonlocal last_code
@@ -2194,6 +2260,8 @@ def _convert_model_subprocess_report(
     # not retried.
     if quantize:
         result, report = _run_once(quantize, log_failure=False)
+        if result is None and _rebuild_broken_env(report):
+            result, report = _run_once(quantize, log_failure=False)
         if result is not None:
             return result, None
         if report is not None and report["status"] in ("terminated", "resource"):
@@ -2219,6 +2287,8 @@ def _convert_model_subprocess_report(
             )
     else:
         result, report = _run_once(quantize, log_failure=True)
+        if result is None and _rebuild_broken_env(report):
+            result, report = _run_once(quantize, log_failure=True)
         if result is not None:
             return result, None
 

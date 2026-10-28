@@ -555,7 +555,7 @@ ispy-optimize --all --json -
 | `--fail-fast` | Stop at first failure (default: continue). |
 | `--timeout SECONDS` | Per-job timeout; kills the child on expiry. |
 | `--install-deps` | Best-effort install of build dependencies for planned formats. |
-| `--no-disk-check` | Skip free-space pre-flight (default: on, uses RKNN env floor ~8 GiB when rknn is planned). |
+| `--no-disk-check` | Skip free-space pre-flight (default: on, uses each planned converter env's own floor). |
 | `--verify` / `--no-verify` | Default on: load each fresh artifact with GenericYolo + dummy predict. |
 | `--remove-bad` | Delete artifacts that fail `--verify`. |
 | `--compare` | Surface verdict/speedup from `Outputs/optimized_model_report.json` (worker already ran it). |
@@ -965,8 +965,14 @@ comparing model execution speed; use the normal `predict` FPS to estimate the
 cost of running inference through iSpy. Device synchronization is included so
 accelerator timings account for completed work.
 
-Linux ARM64 installs constrain NumPy below 2 because the supported PyTorch and
-RKNN runtime wheels on those boards are built against the NumPy 1.x ABI.
+The runtime torch/NumPy pair is chosen by `ispy setup` for the host's actual
+wheels; iSpy does not pin a platform-wide NumPy version. If PyTorch prints
+`A module that was compiled using NumPy 1.x cannot be run in NumPy 2.x`, the
+installed torch wheel and the installed NumPy are from different ABIs. Rerun
+`ispy setup` so it can repair the pair (it reinstalls torch and verifies the
+NumPy bridge), or, if the host has no NumPy 2-compatible torch wheel, install
+`numpy<2` in that environment. The RKNN converter environment pins its own
+NumPy 1.26.4/protobuf 4.25.4 stack and is unaffected by the runtime choice.
 
 ---
 
@@ -1003,11 +1009,14 @@ RKNN runtime wheels on those boards are built against the NumPy 1.x ABI.
   hardware-specific wheels are large. The converter downloads the matching
   `rknn_toolkit2` wheel for your arch/Python from the `RKNN_Wheels` release;
   `rknn_toolkit_lite2` wheels come from a local `rknn_wheels/` folder if present.
-- **Converter environments need disk and internet on first use.** RKNN and
-  TFLite builds download several GB and require at least 8 GiB free; pip's cache
-  is purged once and the install is retried if the disk fills. In offline mode a
-  missing environment fails cleanly and conversion falls back to the `.pt`.
-  Pre-build on a connected machine or copy the cache directory to avoid this.
+- **Converter environments need disk and internet on first use.** RKNN needs
+  about 6 GiB free; the TFLite stack needs about 5 GiB. These are per-format
+  floors, not a global 8 GiB rule; override them with
+  `ISPY_RKNN_MIN_FREE_GIB` / `ISPY_TFLITE_MIN_FREE_GIB` if the filesystem is
+  unusual. pip's cache is purged once and the install is retried if the disk
+  fills. In offline mode a missing environment fails cleanly and conversion
+  falls back to the `.pt`. Pre-build on a connected machine or copy the cache
+  directory to avoid this.
 - **TFLite conversion is narrower than TFLite inference.** The build environment
   supports CPython 3.10-3.12 on `aarch64`/`x86_64` because that is what
   TensorFlow 2.19 publishes. A cached `.tflite` can still be benchmarked or run
