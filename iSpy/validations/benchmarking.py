@@ -12,6 +12,7 @@ from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from functools import partial
 from pathlib import Path
 
+from iSpy.boot.converter_envs import exporter_supported
 from iSpy.config.AutoOpt import (
     has_arm,
     has_edge_tpu,
@@ -440,7 +441,14 @@ def detect_test_plan() -> dict:
             )
     if (has_arm() and not has_nvidia()) or has_edge_tpu():
         # same tflite backend auto-opt picks on arm / edge-tpu boxes
-        plan["tflite"] = ("tflite", "cpu", [(None, "TFLite")])
+        if exporter_supported("tflite"):
+            plan["tflite"] = ("tflite", "cpu", [(None, "TFLite")])
+        else:
+            print(
+                "  [skip] TFLite: Ultralytics' LiteRT exporter only runs on "
+                "Linux x86_64 and macOS - this box can run a cached .tflite "
+                "but cannot convert a .pt to one"
+            )
     if not has_rockchip_npu():
         plan["pt_cpu"] = ("pt", "cpu", [(None, "CPU")])
         plan["onnx_cpu"] = ("onnx", "cpu", [(None, "ONNX-CPU")])
@@ -463,6 +471,14 @@ def _recommended_backend_plan() -> dict[str, tuple]:
         # optimizer's own engine failure path does
         fmt = "onnx"
     if fmt in ("coreml", "hailo", "qnn"):
+        fmt = "onnx"
+    if fmt == "tflite" and not exporter_supported("tflite"):
+        # Auto-opt can still recommend tflite for *inference* on ARM, but this
+        # box cannot export a .pt to .tflite (LiteRT is x86_64/macOS only).
+        print(
+            "  [note] TFLite export is unavailable on this platform - "
+            "benchmarking ONNX instead (a cached .tflite would still run)"
+        )
         fmt = "onnx"
 
     if fmt == "onnx":

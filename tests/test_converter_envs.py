@@ -101,8 +101,46 @@ class RegistryTests(unittest.TestCase):
             "torchvision==0.17.0",
         ):
             self.assertIn(requirement, blob)
-        # v8 forces a rebuild of envs built before the exact pins/probe.
-        self.assertGreaterEqual(spec.depset_version, 8)
+        # v9 forces a rebuild of envs built before the toolkit's remaining
+        # METADATA deps (onnxruntime et al.) were listed.
+        self.assertGreaterEqual(spec.depset_version, 9)
+
+    def test_rknn_requirements_cover_toolkit_metadata(self):
+        """The --no-deps vendor wheel needs its METADATA deps listed explicitly."""
+        spec = envs.get_env_spec("rknn")
+        for requirement in (
+            "onnxruntime==1.23.0",
+            "fast-histogram==0.14",
+            "psutil>=5.9.0",
+            "Pillow>=10.0.1",
+        ):
+            self.assertIn(requirement, spec.requirements)
+        for probe in (
+            "import onnxruntime",
+            "import fast_histogram",
+            "import psutil",
+            "from PIL import Image",
+        ):
+            self.assertIn(probe, spec.verify_script)
+        # rknn.build() imports onnxruntime lazily, so the cheap daily check
+        # must catch a missing wheel before the next conversion.
+        self.assertIn("import onnxruntime", spec.light_verify_script)
+
+    def test_tflite_export_is_gated_on_arm64(self):
+        with mock.patch.object(envs.sys, "platform", "linux"), mock.patch.object(
+            envs, "_arch_key", return_value="aarch64"
+        ):
+            self.assertFalse(envs.exporter_supported("tflite"))
+        with mock.patch.object(envs.sys, "platform", "linux"), mock.patch.object(
+            envs, "_arch_key", return_value="x86_64"
+        ):
+            self.assertTrue(envs.exporter_supported("tflite"))
+        # macOS ARM64 is supported by the LiteRT exporter.
+        with mock.patch.object(envs.sys, "platform", "darwin"), mock.patch.object(
+            envs, "_arch_key", return_value="aarch64"
+        ):
+            self.assertTrue(envs.exporter_supported("tflite"))
+        self.assertTrue(envs.exporter_supported("rknn"))
 
     def test_identity_fingerprints_dependency_set(self):
         """A pin or probe change must invalidate the env automatically."""
@@ -290,6 +328,88 @@ class RegistryTests(unittest.TestCase):
             )
 
 
+class TfliteExportGateTests(unittest.TestCase):
+    """ARM64 keeps TFLite inference but cannot export a .pt to .tflite."""
+
+    def _detect_plan(self, *, arm, supported):
+        from iSpy.validations import benchmarking
+
+        with mock.patch.object(
+            benchmarking, "has_rockchip_npu", return_value=False
+        ), mock.patch.object(benchmarking, "has_tpu", return_value=False), mock.patch.object(
+            benchmarking, "has_nvidia", return_value=False
+        ), mock.patch.object(
+            benchmarking, "has_tensorrt", return_value=False
+        ), mock.patch.object(
+            benchmarking, "_has_openvino", return_value=False
+        ), mock.patch.object(
+            benchmarking, "has_arm", return_value=arm
+        ), mock.patch.object(
+            benchmarking, "has_edge_tpu", return_value=False
+        ), mock.patch.object(
+            benchmarking, "exporter_supported", return_value=supported
+        ):
+            with redirect_stdout(io.StringIO()):
+                return benchmarking.detect_test_plan()
+
+    def test_all_backends_skips_tflite_when_export_unsupported(self):
+        plan = self._detect_plan(arm=True, supported=False)
+        self.assertNotIn("tflite", plan)
+        self.assertIn("pt_cpu", plan)
+        self.assertIn("onnx_cpu", plan)
+
+    def test_all_backends_keeps_tflite_when_export_supported(self):
+        plan = self._detect_plan(arm=True, supported=True)
+        self.assertIn("tflite", plan)
+
+    def test_recommended_plan_falls_back_to_onnx(self):
+        from iSpy.validations import benchmarking
+
+        with mock.patch(
+            "iSpy.config.AutoOpt.recommend_format", return_value="tflite"
+        ), mock.patch.object(
+            benchmarking, "exporter_supported", return_value=False
+        ), mock.patch.object(
+            benchmarking, "has_nvidia", return_value=False
+        ):
+            with redirect_stdout(io.StringIO()):
+                plan = benchmarking._recommended_backend_plan()
+
+        self.assertEqual(set(plan), {"onnx"})
+        self.assertEqual(plan["onnx"][1], "cpu")
+
+    def test_optimize_all_formats_skips_tflite(self):
+        from iSpy.validations import optimize
+
+        with mock.patch.object(
+            optimize, "exporter_supported", return_value=False
+        ), mock.patch(
+            "iSpy.config.AutoOpt.has_arm", return_value=True
+        ), mock.patch(
+            "iSpy.config.AutoOpt.has_nvidia", return_value=False
+        ), mock.patch(
+            "iSpy.config.AutoOpt.has_edge_tpu", return_value=False
+        ), mock.patch(
+            "iSpy.config.AutoOpt.has_rockchip_npu", return_value=False
+        ), mock.patch(
+            "iSpy.config.AutoOpt.has_qualcomm_npu", return_value=False
+        ), mock.patch(
+            "iSpy.config.AutoOpt.has_tpu", return_value=False
+        ), mock.patch(
+            "iSpy.config.AutoOpt.has_intel_gpu", return_value=False
+        ), mock.patch(
+            "iSpy.config.AutoOpt.has_intel_vpu", return_value=False
+        ), mock.patch.object(
+            optimize, "_rknn_env_ready", return_value=False
+        ), mock.patch.object(
+            optimize, "_module_installed", return_value=False
+        ):
+            formats = optimize._all_formats()
+
+        self.assertNotIn("tflite", formats)
+        self.assertIn("onnx", formats)
+
+
 class OptimizerRoutingTests(unittest.TestCase):
     def test_tflite_uses_converter_env_python(self):
         from iSpy.vision import optimizer as opt
@@ -321,6 +441,22 @@ class OptimizerRoutingTests(unittest.TestCase):
         worker_env = run.call_args[1]["env"]
         self.assertEqual(worker_env["PYTHONPATH"], str(_REPO_ROOT))
         self.assertEqual(worker_env["PYTHONNOUSERSITE"], "1")
+
+    def test_convert_model_refuses_new_tflite_on_arm64(self):
+        from iSpy.vision import optimizer as opt
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pt = Path(tmp) / "model.pt"
+            pt.write_bytes(b"pt")
+            with mock.patch.object(
+                opt, "exporter_supported", return_value=False
+            ), mock.patch.object(opt, "_ensure_export_deps") as deps:
+                result = opt.convert_model(
+                    str(pt), "tflite", (640, 640), quantize=False
+                )
+
+        self.assertEqual(Path(result), pt)
+        deps.assert_not_called()
 
     def test_cached_tflite_skips_provisioning_and_worker(self):
         from iSpy.vision import optimizer as opt

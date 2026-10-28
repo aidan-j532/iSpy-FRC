@@ -18,6 +18,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from iSpy.boot.converter_envs import exporter_supported
 from iSpy.core import network_policy
 
 logger = logging.getLogger(__name__)
@@ -566,7 +567,15 @@ def _recommended_format() -> str:
     try:
         from iSpy.config.AutoOpt import recommend_format
 
-        return recommend_format(ignore_dependencies=True, runtime_supported=False)
+        fmt = recommend_format(ignore_dependencies=True, runtime_supported=False)
+        if fmt == "tflite" and not exporter_supported("tflite"):
+            # Auto-opt can recommend tflite for inference on ARM, but this
+            # box cannot build a new .tflite (LiteRT is x86_64/macOS only).
+            logger.info(
+                "TFLite export is unavailable on this platform - building ONNX instead."
+            )
+            return "onnx"
+        return fmt
     except Exception:
         logger.warning(
             "AutoOpt.recommend_format did not work for this device - falling back to onnx"
@@ -609,7 +618,10 @@ def _all_formats() -> list[str]:
         formats.append("openvino")
     if AutoOpt.has_qualcomm_npu():
         formats.append("qnn")
-    if (AutoOpt.has_arm() and not AutoOpt.has_nvidia()) or AutoOpt.has_edge_tpu():
+    if (
+        (AutoOpt.has_arm() and not AutoOpt.has_nvidia())
+        or AutoOpt.has_edge_tpu()
+    ) and exporter_supported("tflite"):
         formats.append("tflite")
     if AutoOpt.has_tpu():
         formats.append("tpu")

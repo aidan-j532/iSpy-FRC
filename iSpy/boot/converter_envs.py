@@ -110,6 +110,14 @@ _RKNN_REQUIREMENTS: tuple[str, ...] = (
     # version rknn-toolkit2 2.3.2 declares support for.
     "torch==2.2.0",
     "torchvision==0.17.0",
+    # The toolkit wheel is installed with --no-deps, so its remaining METADATA
+    # requirements must be listed here or rknn.build() fails at runtime.
+    # onnxruntime 1.23.0 is the newest release that still supports CPython
+    # 3.10 and does not require protobuf>=4.25.8 (which would break onnx 1.16).
+    "onnxruntime==1.23.0",
+    "fast-histogram==0.14",
+    "psutil>=5.9.0",
+    "Pillow>=10.0.1",
     "ultralytics>=8.3.0",
     "onnxslim>=0.1.87",
     "opencv-python>=4.8.0,<4.12",
@@ -133,6 +141,10 @@ _RKNN_VERIFY_SCRIPT = "\n".join(
         "import torch; assert torch.__version__.split('+')[0] == '2.2.0', torch.__version__",
         "torch.from_numpy(numpy.zeros(1, dtype=numpy.float32))",
         "import torchvision",
+        "import onnxruntime; assert onnxruntime.__version__ == '1.23.0', onnxruntime.__version__",
+        "import fast_histogram",
+        "import psutil",
+        "from PIL import Image",
         "import ultralytics",
         "import onnxslim",
         "import cv2",
@@ -150,6 +162,9 @@ _RKNN_LIGHT_VERIFY_SCRIPT = "\n".join(
         "onnx.helper.strip_doc_string(onnx.ModelProto())",
         "import torch; assert torch.__version__.split('+')[0] == '2.2.0', torch.__version__",
         "torch.from_numpy(numpy.zeros(1, dtype=numpy.float32))",
+        # rknn.build() imports onnxruntime lazily during constant folding, so a
+        # missing wheel only surfaces deep inside the toolkit.  Probe it here.
+        "import onnxruntime; assert onnxruntime.__version__ == '1.23.0', onnxruntime.__version__",
         "from rknn.api import RKNN",
         "print('OK')",
     ]
@@ -181,6 +196,11 @@ def _rknn_wheel_url(arch: str, python_tag: str) -> str:
 # >=1.26,<2.2, while torch 2.2.0 is the matching build for NumPy 1.26.4.
 # onnx 1.16.1 still reads FieldDescriptor.label, so protobuf stays on 4.25.4
 # here too (protobuf 7 removed it).
+#
+# The env itself still builds on aarch64 because Depth Anything converts ONNX
+# to TFLite with onnx2tf directly.  YOLO .pt export is gated separately by
+# exporter_supported() - Ultralytics' LiteRT exporter only runs on Linux
+# x86_64 and macOS.
 _TFLITE_REQUIREMENTS: tuple[str, ...] = (
     "numpy==1.26.4",
     "protobuf==4.25.4",
@@ -267,7 +287,9 @@ CONVERTER_ENV_REASONS: dict[str, str] = {
     ),
     "tflite": (
         "TensorFlow 2.19/onnx2tf need a NumPy/protobuf set that may differ "
-        "from the runtime's; the build stack is also multi-GB and build-only."
+        "from the runtime's; the build stack is also multi-GB and build-only. "
+        "YOLO .pt export additionally needs Linux x86_64 or macOS because "
+        "Ultralytics now uses the LiteRT exporter."
     ),
     "hailo": (
         "Hailo Dataflow Compiler is vendor-installed, not available on PyPI, "
@@ -306,15 +328,13 @@ CONVERTER_ENVS: dict[str, EnvSpec | None] = {
         format="rknn",
         reason=CONVERTER_ENV_REASONS["rknn"],
         toolkit_version=RKNN_TOOLKIT_VERSION,
-        # v8: exact pins matching rknn-toolkit2 2.3.2's METADATA
-        # (numpy 1.26.4, onnx 1.16.1, protobuf 4.25.4, torch 2.2.0) plus a
-        # clean rebuild.  protobuf 7 removed FieldDescriptor.label, which
-        # onnx 1.16 still reads in strip_doc_string(), so a drifted env fails
-        # inside rknn.build() with "'FieldDescriptor' object has no attribute
-        # 'label'".  v7 envs can already be drifted even though their
-        # manifest matches, so bumping the identity is the only reliable way
-        # to force a rebuild.
-        depset_version=8,
+        # v9: v8 plus the toolkit's remaining METADATA requirements
+        # (onnxruntime 1.23.0, fast-histogram 0.14, psutil, Pillow).  The
+        # wheel is installed with --no-deps, so without these rknn.build()
+        # dies in GraphOptimizer.fold_constant with "No module named
+        # 'onnxruntime'".  v8 envs pass their manifest but are missing the
+        # package, so the identity must change to force a rebuild.
+        depset_version=9,
         requirements=_RKNN_REQUIREMENTS,
         wheel_resolver=_rknn_wheel_url,
         verify_script=_RKNN_VERIFY_SCRIPT,
@@ -429,6 +449,24 @@ def _arch_key() -> str:
 
 def _python_tag() -> str:
     return f"cp{sys.version_info.major}{sys.version_info.minor}"
+
+
+def exporter_supported(fmt: str | None) -> bool:
+    """True when the *export toolchain* for *fmt* can run on this platform.
+
+    This is narrower than :func:`needs_env`.  TFLite inference still works on
+    every platform, and the depth-estimation ONNX->TFLite worker calls
+    onnx2tf directly, but the YOLO ``.pt`` exporter cannot run on Linux ARM64:
+    Ultralytics 8.4.83+ replaced its TensorFlow/onnx2tf path with LiteRT,
+    which asserts ``MACOS or (LINUX and not ARM64)``.
+    """
+    name = _normalize_format(fmt)
+    if name == "tflite":
+        # macOS ARM64 is explicitly supported by the LiteRT exporter.
+        if sys.platform == "darwin":
+            return True
+        return _arch_key() != "aarch64"
+    return True
 
 
 def _spec_hash(spec: EnvSpec) -> str:

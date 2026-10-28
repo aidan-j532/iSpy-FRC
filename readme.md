@@ -457,8 +457,8 @@ dependency-set version) or when you explicitly remove them. Inference packages
 
 | Format | Environment | Notes |
 |---|---|---|
-| `rknn` | `rknn_env` | Full `rknn-toolkit2` (NumPy 1.x, SciPy, protobuf 4.25.x, `pkg_resources`); downloaded from the `RKNN_Wheels` GitHub release. |
-| `tflite` | `tflite_env` | Build-only TensorFlow 2.19 / tf-keras / onnx2tf stack. Requires CPython 3.10-3.12 on `aarch64` or `x86_64`; runtime `tflite_runtime` remains in the main env. |
+| `rknn` | `rknn_env` | Full `rknn-toolkit2` (NumPy 1.x, SciPy, protobuf 4.25.x, `onnxruntime`, `fast-histogram`, `pkg_resources`); downloaded from the `RKNN_Wheels` GitHub release. |
+| `tflite` | `tflite_env` | Build-only TensorFlow 2.19 / tf-keras / onnx2tf stack. Requires CPython 3.10-3.12 on `aarch64` or `x86_64`; runtime `tflite_runtime` remains in the main env. YOLO `.pt` export needs Linux x86_64 or macOS because Ultralytics uses the LiteRT exporter; on `aarch64` the env is still used by Depth Anything's ONNX-to-TFLite worker. |
 | `hailo` | `hailo_env` | Registry-visible but manual-only. iSpy never pip-installs the vendor Dataflow Compiler; pre-convert with Hailo's toolchain and place the `.hef` in `YoloModels/hailo/`. An existing `.hef` can still be used or benchmarked. |
 
 Depth Anything's ONNX-to-TFLite conversion also runs in `tflite_env`; a cached
@@ -1019,8 +1019,12 @@ NumPy 1.26.4/protobuf 4.25.4 stack and is unaffected by the runtime choice.
   directory to avoid this.
 - **TFLite conversion is narrower than TFLite inference.** The build environment
   supports CPython 3.10-3.12 on `aarch64`/`x86_64` because that is what
-  TensorFlow 2.19 publishes. A cached `.tflite` can still be benchmarked or run
-  on other Python/OS combinations; only producing a new one needs the build env.
+  TensorFlow 2.19 publishes. YOLO `.pt` export additionally requires Linux
+  x86_64 or macOS: Ultralytics 8.4.83+ uses the LiteRT exporter, which refuses
+  Linux ARM64. On ARM64, `ispy-bench`/`ispy-optimize` therefore skip TFLite
+  export and benchmark the next best format; Depth Anything's ONNX-to-TFLite
+  worker still uses `tflite_env`, and a cached `.tflite` can still be
+  benchmarked or run on any platform.
 - **Hailo conversion is manual-only.** The Hailo Dataflow Compiler is not on
   PyPI and has its own supported Python/OS combinations. `ispy env list` shows
   the `hailo` entry so the requirement is visible, but iSpy will raise the

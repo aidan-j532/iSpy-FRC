@@ -18,7 +18,7 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
-from iSpy.boot.converter_envs import needs_env
+from iSpy.boot.converter_envs import exporter_supported, needs_env
 
 _PROJECT_ROOT = Path.cwd().resolve()
 _PACKAGE_ROOT = Path(__file__).resolve().parent
@@ -1848,6 +1848,21 @@ def convert_model(
                 logger.info("Cached %s model found: %s", target_format, desired)
                 return str(desired)
 
+    # A cached artifact above is still usable everywhere; only creating a new
+    # one is platform-limited.  Ultralytics 8.4.83+ uses LiteRT for TFLite and
+    # refuses Linux ARM64/Windows, so fail here instead of deep inside the
+    # exporter after provisioning a multi-GB environment.
+    if target_format == "tflite" and not exporter_supported(target_format):
+        logger.error(
+            "TFLite export is not supported on %s/%s: Ultralytics uses the "
+            "LiteRT exporter, which only runs on Linux x86_64 and macOS. "
+            "Use an existing .tflite, convert on a supported machine, or pick "
+            "another format. Falling back to .pt.",
+            platform.system() or sys.platform,
+            platform.machine(),
+        )
+        return model_file
+
     dataset_root = str(_PROJECT_ROOT / "QuantizeDataset")
     data_yaml = None
     if quantize:
@@ -2080,6 +2095,28 @@ def _convert_model_subprocess_report(
         )
         if cached is not None:
             return cached, None
+
+    # Refuse before provisioning: on Linux ARM64/Windows the TFLite exporter
+    # cannot produce an artifact, so building tflite_env there only wastes
+    # several GiB and ends in an Ultralytics assertion.
+    if uses_converter_env and not exporter_supported(target_format):
+        report = {
+            "status": "dependency",
+            "error": (
+                f"{target_format} export is not supported on "
+                f"{platform.system() or sys.platform}/{platform.machine()}: "
+                "Ultralytics uses the LiteRT exporter, which only runs on "
+                "Linux x86_64 and macOS."
+            ),
+            "category": "platform",
+        }
+        logger.error(
+            "%s conversion of %s cannot run on this platform - %s",
+            target_format.upper(),
+            Path(model_file).name,
+            report["error"],
+        )
+        return Path(model_file), report
 
     # Env-backed conversions run in their dedicated interpreter; formats whose
     # registry entry is None continue to use the main runtime Python.
