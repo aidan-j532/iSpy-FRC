@@ -837,9 +837,9 @@ class iSpy:
         t_vis = time.perf_counter()
         self._reset_frame_processor_times()
         detections, frame = self.run_solo_vision(camera)
-        inference_s = time.perf_counter() - t_vis
-        inference_s -= self._merge_frame_processor_times(code_times)
-        code_times["vision"] = max(0.0, inference_s)
+        vision_s = time.perf_counter() - t_vis
+        vision_s -= self._merge_frame_processor_times(code_times)
+        code_times["vision"] = max(0.0, vision_s)
 
         pose = self._get_pose(code_times)
 
@@ -923,9 +923,17 @@ class iSpy:
         t_vis = time.perf_counter()
         self._reset_frame_processor_times()
         detections, frame = self.run_multi_vision(handler)
-        inference_s = time.perf_counter() - t_vis
-        inference_s -= self._merge_frame_processor_times(code_times)
-        code_times["vision"] = max(0.0, inference_s)
+        # Measure model predict time only.
+        # The pipeline records "device" ms (just model.predict) in _record_inference.
+        # We get it from the model's last_tpu_stage_ms if available, otherwise fallback.
+        if hasattr(handler, "model") and hasattr(handler.model, "last_tpu_stage_ms"):
+            inference_s = getattr(handler.model, "last_tpu_stage_ms", {}).get("device", 0.0)
+        else:
+            # Fallback: use the vision processor time as before
+            inference_s = code_times.get("vision", 0)
+        vision_s = inference_s  # both now measure model predict time
+        vision_s -= self._merge_frame_processor_times(code_times)
+        code_times["vision"] = max(0.0, vision_s)
 
         pose = self._get_pose(code_times)
 
@@ -1017,7 +1025,8 @@ class iSpy:
 
                 actual_fps = 1.0 / max(time.perf_counter() - t_start, 1e-6)
                 if print_fps:
-                    print(f"\rFPS: {actual_fps:.1f}   ", end="")
+                    inf_ms = frame_data.get("vision_s", 0) * 1000
+                    print(f"\rFPS: {actual_fps:.1f} | Inf: {inf_ms:.1f}ms   ", end="")
 
         finally:
             if print_fps:
@@ -1069,7 +1078,8 @@ class iSpy:
 
                 actual_fps = 1.0 / max(time.perf_counter() - t_start, 1e-6)
                 if print_fps:
-                    print(f"\rFPS: {actual_fps:.1f}   ", end="")
+                    inf_ms = frame_data.get("vision_s", 0) * 1000
+                    print(f"\rFPS: {actual_fps:.1f} | Inf: {inf_ms:.1f}ms   ", end="")
 
         finally:
             if print_fps:
