@@ -221,6 +221,7 @@ _TFLITE_VERIFY_SCRIPT = "\n".join(
         "import onnxslim",
         "import torch; assert torch.__version__.split('+')[0] == '2.2.0', torch.__version__",
         "torch.from_numpy(numpy.zeros(1, dtype=numpy.float32))",
+        "import torchvision",
         "import ultralytics",
         "import cv2",
         "import tqdm",
@@ -243,6 +244,7 @@ _TFLITE_LIGHT_VERIFY_SCRIPT = "\n".join(
         "import ai_edge_litert",
         "import torch; assert torch.__version__.split('+')[0] == '2.2.0', torch.__version__",
         "torch.from_numpy(numpy.zeros(1, dtype=numpy.float32))",
+        "import torchvision",
         "print('OK')",
     ]
 )
