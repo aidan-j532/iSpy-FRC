@@ -586,6 +586,38 @@ class BootSelectionTests(unittest.TestCase):
             ["pytorch"],
         )
 
+    def test_all_backend_names_excludes_coreml(self):
+        from iSpy.boot import backend_deps
+
+        names = backend_deps.all_backend_names()
+        self.assertIn("pytorch", names)
+        self.assertIn("rknn", names)
+        self.assertIn("tflite", names)
+        self.assertIn("onnx", names)
+        self.assertNotIn("coreml", names)
+
+    def test_fresh_boot_provisions_all_backends(self):
+        from iSpy.boot import boot
+
+        report = bd.ProvisionReport(
+            platform=LINUX_X86,
+            results=[bd.BackendResult("pytorch", "PyTorch", "installed", "ok")],
+        )
+        with mock.patch(
+            "iSpy.boot.backend_deps.ensure_backends", return_value=report
+        ) as ensure, mock.patch(
+            "iSpy.core.network_policy.is_offline", return_value=False
+        ):
+            boot._provision_runtime_dependencies(
+                self._config("a/model.pt"), fresh=True
+            )
+        # Fresh install should provision ALL backends, not just pytorch
+        called_backends = ensure.call_args[0][0]
+        self.assertIn("rknn", called_backends)
+        self.assertIn("tflite", called_backends)
+        self.assertIn("onnx", called_backends)
+        self.assertIn("pytorch", called_backends)
+
     def test_fresh_boot_raises_on_actionable_failure(self):
         from iSpy.boot import boot
 

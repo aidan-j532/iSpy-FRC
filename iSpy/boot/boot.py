@@ -702,8 +702,19 @@ def _provision_runtime_dependencies(config, *, fresh: bool):
 
     online = not network_policy.is_offline()
     auto_install = bool(fresh and online)
-    backends = _runtime_dependency_backends(config)
-    logger.info("Runtime backend dependencies: %s", ", ".join(backends))
+    if fresh:
+        # On a fresh install, provision inference runtimes for EVERY backend
+        # so that all backends tested by `ispy-bench --all-backends` work
+        # out of the box.  The registry's resolvers already handle platform
+        # compatibility (unsupported/manual backends are skipped, not errors).
+        backends = backend_deps.all_backend_names()
+        logger.info(
+            "Fresh install: provisioning inference runtimes for all backends: %s",
+            ", ".join(backends),
+        )
+    else:
+        backends = _runtime_dependency_backends(config)
+        logger.info("Runtime backend dependencies: %s", ", ".join(backends))
     report = backend_deps.ensure_backends(
         backends,
         auto_install=auto_install,

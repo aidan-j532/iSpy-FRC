@@ -912,6 +912,22 @@ def normalize_backend(name: str | None) -> str:
     key = str(name or "").strip().lower()
     return BACKEND_ALIASES.get(key, key)
 
+
+#: Backends that are conversion-only or never provisioned from the boot path.
+#: CoreML conversion needs coremltools on macOS but the .mlpackage runtime is
+#: unsupported, so it is never auto-installed from boot.
+_RUNTIME_BACKEND_EXCLUDE = frozenset({"coreml"})
+
+
+def all_backend_names() -> list[str]:
+    """Return every backend whose inference runtime can be provisioned by boot.
+
+    Used by ``ispy-boot -f`` so that all backends tested by
+    ``ispy-bench --all-backends`` are available out of the box instead of
+    requiring a manual ``pip install`` per backend.
+    """
+    return [name for name in BACKEND_REGISTRY if name not in _RUNTIME_BACKEND_EXCLUDE]
+
 def get_backend_spec(name: str | None) -> BackendSpec | None:
     return BACKEND_REGISTRY.get(normalize_backend(name))
 
