@@ -837,9 +837,9 @@ class iSpy:
         t_vis = time.perf_counter()
         self._reset_frame_processor_times()
         detections, frame = self.run_solo_vision(camera)
-        vision_s = time.perf_counter() - t_vis
-        vision_s -= self._merge_frame_processor_times(code_times)
-        code_times["vision"] = max(0.0, vision_s)
+        inference_s = time.perf_counter() - t_vis
+        inference_s -= self._merge_frame_processor_times(code_times)
+        code_times["vision"] = max(0.0, inference_s)
 
         pose = self._get_pose(code_times)
 
@@ -878,7 +878,7 @@ class iSpy:
             "frame": frame,
             "fps": round(1 / loop_s, 1) if loop_s > 0 else 0,
             "loop_s": loop_s,
-            "vision_s": vision_s,
+            "inference_s": inference_s,
             "camera_lag_s": camera_lag_s,
             "cameras": self.cameras,
             "raw_frames": raw_frames,
@@ -923,9 +923,9 @@ class iSpy:
         t_vis = time.perf_counter()
         self._reset_frame_processor_times()
         detections, frame = self.run_multi_vision(handler)
-        vision_s = time.perf_counter() - t_vis
-        vision_s -= self._merge_frame_processor_times(code_times)
-        code_times["vision"] = max(0.0, vision_s)
+        inference_s = time.perf_counter() - t_vis
+        inference_s -= self._merge_frame_processor_times(code_times)
+        code_times["vision"] = max(0.0, inference_s)
 
         pose = self._get_pose(code_times)
 
@@ -953,7 +953,7 @@ class iSpy:
             "frame": frame,
             "fps": round(1 / loop_s, 1) if loop_s > 0 else 0,
             "loop_s": loop_s,
-            "vision_s": vision_s,
+            "inference_s": inference_s,
             "camera_lag_s": camera_lag_s,
             "cameras": self.cameras,
             "camera_frames": handler.get_camera_frames(),
