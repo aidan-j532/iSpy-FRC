@@ -40,8 +40,8 @@ For a field game piece that your trained model already recognizes, `object_detec
 Model settings separate whether optimization runs from which format it should target:
 
 - `optimize`: `off` disables conversion; `auto` asks iSpy to optimize in the background; `onnx` selects the ONNX optimization path.
-- `target_format`: when optimization is enabled, `auto` selects a format based on detected hardware, or you can choose a supported explicit target for the pipeline.
-- `quantize`: optionally requests an INT8 quantized artifact. Quantization can change model accuracy; test the result with representative images before deploying it.
+- `target_format`: when optimization is enabled, `auto` selects a format based on detected hardware, or you can choose a supported explicit target for the pipeline. Object detection's editor no longer shows this field: its `optimize` value is the format choice. Config files may still set `target_format`.
+- `quantize`: optionally requests an INT8 quantized artifact. In object detection the editor shows it only when conversion is enabled on a target that can be quantized; explicit ONNX conversion stays float. Quantization can change model accuracy; test the result with representative images before deploying it.
 
 Supported optimized formats across the model-backed pipeline code include ONNX, RKNN, TFLite, OpenVINO, TensorRT (`engine`), CoreML, TPU, Hailo, and Qualcomm QNN. Individual pipelines expose only the formats they support in the editor. An explicit target does not make the matching hardware or runtime package available.
 

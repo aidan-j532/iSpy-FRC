@@ -56,8 +56,6 @@ Everything lands under the `VisionData` table. The default publish list is:
 | `VisionData/vision_data` | string | The full detection list as a JSON string. |
 | `VisionData/selected_target` | string | The chosen target as JSON, or `null`. |
 
-One more topic exists but is not in the default list: when a camera's `subsystem` is set to `hopper`, the utility publishes `VisionData/hopper_sees_object` as a boolean. It is sent for every camera labeled `hopper`, separately from the publish list.
-
 ## Reading it on the robot
 
 ### The detection list as JSON
@@ -116,7 +114,7 @@ Under `unit: "frc"`, every position and orientation you read from the robot's pe
 
 If you use any other unit mode, `x`, `y`, and `z` come through in that unit and the robot code has to convert. Do not assume the robot sees meters unless the config says `frc`.
 
-The angles are radians in both the JSON and the struct. They arrive in the up-positive robot frame described in the coordinates page, so a `yaw` of zero points along the robot's forward axis.
+The angles are radians in both the JSON and the struct. With `unit: "frc"` they arrive in WPILib convention: `+X` forward, `+Y` left, `+Z` up, yaw CCW-positive, so a `yaw` of zero points along the robot's forward axis. The other built-in packs use iSpy's native frame (see the coordinates page).
 
 ## Robot pose
 
@@ -128,7 +126,7 @@ iSpy can read the robot's pose between frames and use it to express detections i
 
 This is worth understanding because it decides which frame the robot sees, and the answer depends on whether a tracker is enabled:
 
-- **No tracker enabled.** Detections flow straight from the pipeline to the publish entries, so they stay **robot-relative**: `x` is right, `y` is forward. The robot must apply its own heading to place them in the field.
+- **No tracker enabled.** Detections flow straight from the pipeline to the publish entries, so they stay **robot-relative**. With `frc` that means `x` is forward and `y` is left; with the other packs `x` is right and `y` is forward. The robot must apply its own heading to place them in the field.
 - **A tracker enabled.** Before tracking, each detection is transformed into the **field frame** using the pose (`Object.relative_to`). The tracker then maintains tracks in the field frame, and the published detections carry field coordinates, not robot-relative ones.
 
 In other words, adding a tracker silently changes the frame of the data the robot receives. This is a common surprise. If you enable a tracker and the robot's coordinates suddenly look like field coordinates, that is why. If iSpy has no pose (no odometry, no replay), the transform uses an identity pose, so the values are unchanged and remain effectively robot-relative.

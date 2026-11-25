@@ -15,7 +15,6 @@ from iSpy.config.iSpyConfig import (
     get_pipeline_settings,
     iSpyCameraConfig,
     iSpyConfig,
-    unit_to_inches,
 )
 from iSpy.vision import calibration as cam_calibration
 from iSpy.vision import triangulation
@@ -36,6 +35,20 @@ _VM_PIPELINE_SETTING_KEYS = (
     "tpu_dtype",
 )
 _VM_PIPELINE_SETTING_LEGACY = {"quantize": "quantized", "optimize": "auto_opt"}
+
+# Object detection exposes only auto/onnx conversion in the UI. 'auto' can
+# select a quantizable hardware backend, while an explicit ONNX export stays
+# float. Legacy configs may still hold a specific quantizable format, so those
+# values are accepted by the gate too.
+_QUANTIZABLE_OPTIMIZE_CHOICES = (
+    "auto",
+    "rknn",
+    "tflite",
+    "openvino",
+    "engine",
+    "hailo",
+    "qnn",
+)
 
 def _put_latest(target: queue.Queue, item) -> None:
     try:
@@ -67,6 +80,16 @@ def _merge_vm_pipeline_settings(vm: dict, camera_config: iSpyCameraConfig) -> di
 class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
     plugin_name = "object_detection"
     calibration_sections = ["charuco", "focal"]
+
+    @classmethod
+    def calibration_sections_for(cls, settings: dict | None = None) -> list[str]:
+        # Size-based estimation is calibrated with the known-object focal/FOV
+        # wizard. Ground-plane estimation instead needs mount geometry and
+        # per-class plane heights, edited in the 3D ground-plane tab.
+        mode = str((settings or {}).get("z_mode") or "ground_plane")
+        if mode == "size_based":
+            return ["charuco", "focal"]
+        return ["charuco", "ground_plane"]
 
     @classmethod
     def uses_model_profile(cls) -> bool:
@@ -198,13 +221,27 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
             self.known_calibration_pixel_height = camera_config["calibration"]["size"]
             self.fov = camera_config["calibration"]["fov"]
             self.grayscale = camera_config.get("grayscale", False)
-            self.camera_yaw = camera_config["yaw"]
-            self.camera_pitch_angle = camera_config["pitch"]
-
             _pos_unit = config.get("unit", "frc")
-            self.camera_height = unit_to_inches(camera_config["height"], _pos_unit)
-            self.camera_x = unit_to_inches(camera_config["x"], _pos_unit)
-            self.camera_y = unit_to_inches(camera_config["y"], _pos_unit)
+            # Camera mount values are typed in the active pack's published
+            # frame (WPILib for "frc"); the pipeline works in native iSpy
+            # inches/degrees.
+            (
+                self.camera_x,
+                self.camera_y,
+                self.camera_height,
+            ) = unit_packs.native_point_from_published_input(
+                (
+                    camera_config["x"],
+                    camera_config["y"],
+                    camera_config["height"],
+                ),
+                _pos_unit,
+            )
+            self.camera_yaw, self.camera_pitch_angle = unit_packs.native_camera_angles(
+                _pos_unit,
+                camera_config["yaw"],
+                camera_config["pitch"],
+            )
             _legacy_z = camera_config.get("z")
             if _legacy_z not in (None, 0, 0.0):
                 self.logger.warning(
@@ -219,6 +256,9 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
 
         self.object_heights = self._parse_object_heights(
             camera_config.get_pipeline_setting("object_heights")
+        )
+        self.object_sizes = self._parse_object_sizes(
+            camera_config.get_pipeline_setting("object_sizes")
         )
         from iSpy.vision.ModelInspector import fill_missing_config
 
@@ -391,7 +431,8 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
             self.logger.exception("Failed to persist corrected vision_model.file_path")
 
     @staticmethod
-    def _parse_object_heights(raw) -> dict[str, float]:
+    def _parse_class_sizes(raw, value_key: str) -> dict[str, float]:
+        """Read a UI row list (or dict / JSON) into ``class -> size`` map."""
         if not raw:
             return {}
         if isinstance(raw, str):
@@ -401,13 +442,13 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
                 return {}
         if isinstance(raw, dict):
             out = {}
-            for name, height in raw.items():
+            for name, size in raw.items():
                 try:
-                    height = float(height or 0)
+                    size = float(size or 0)
                 except (TypeError, ValueError):
                     continue
-                if str(name).strip() and height > 0:
-                    out[str(name).strip()] = height
+                if str(name).strip() and size > 0:
+                    out[str(name).strip()] = size
             return out
         if not isinstance(raw, list):
             return {}
@@ -419,12 +460,20 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
             if not name:
                 continue
             try:
-                height = float(row.get("height_in", 0) or 0)
+                size = float(row.get(value_key, 0) or 0)
             except (TypeError, ValueError):
                 continue
-            if height > 0:
-                out[name] = height
+            if size > 0:
+                out[name] = size
         return out
+
+    @classmethod
+    def _parse_object_heights(cls, raw) -> dict[str, float]:
+        return cls._parse_class_sizes(raw, "height_in")
+
+    @classmethod
+    def _parse_object_sizes(cls, raw) -> dict[str, float]:
+        return cls._parse_class_sizes(raw, "size_in")
 
     @classmethod
     def config_schema(cls) -> dict:
@@ -446,11 +495,12 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
             "z_mode": {
                 "type": "select",
                 "label": "Depth estimation",
-                "default": "size_based",
+                "default": "ground_plane",
                 "options": ["size_based", "ground_plane"],
                 "help": "How distance to a detected object is computed.\n"
                 "size_based: uses the known object size + calibration "
-                "distance to go from pixel height to distance.\n"
+                "distance to go from pixel height to distance. Set each "
+                "class's real-world height in Calibrate > Focal.\n"
                 "ground_plane: casts the detection ray and intersects "
                 "it with the plane the object sits on (Object heights "
                 "above ground). If the primary method fails, the other "
@@ -465,10 +515,38 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
                 "the floor. Classes without an entry are assumed to "
                 "sit on the ground. This is a flat per-class height "
                 "assumption, not a full 3D size-based fallback.",
+                "gated_by": "z_mode",
+                "gate_values": {"z_mode": "ground_plane"},
                 "default": [],
                 "fields": {
-                    "class_name": {"type": "text", "label": "Class"},
+                    # 'classes' tells the UI to fill this from the model's
+                    # metadata names instead of asking for typed text
+                    "class_name": {"type": "text", "label": "Class", "classes": True},
                     "height_in": {
+                        "type": "number",
+                        "label": "Height (in)",
+                        "default": 0,
+                        "step": 0.5,
+                    },
+                },
+            },
+            "object_sizes": {
+                "type": "list",
+                "label": "Class sizes for distance",
+                "help": "Real-world height (inches) of each YOLO class, used "
+                "by size-based distance estimation with the detected "
+                "box height. Classes without an entry fall back to the "
+                "calibrated game piece size. Configure this in "
+                "Calibrate > Focal while the depth mode is size_based; it "
+                "is not shown in the pipeline editor. Good starting "
+                "points: person ~67 in, sports ball ~9 in.",
+                "gated_by": "z_mode",
+                "gate_values": {"z_mode": "size_based"},
+                "calibration_only": True,
+                "default": [],
+                "fields": {
+                    "class_name": {"type": "text", "label": "Class", "classes": True},
+                    "size_in": {
                         "type": "number",
                         "label": "Height (in)",
                         "default": 0,
@@ -478,6 +556,25 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
             },
         }
         schema.update(cls._optimization_schema(target_formats=("auto", "onnx")))
+        # The Optimize/Convert select is this pipeline's target-format choice,
+        # so a separate target-format field is redundant. Older configs still
+        # load the key; the editor just no longer exposes it.
+        schema.pop("target_format", None)
+        # Only show quantization when conversion is enabled on a target that
+        # can actually be quantized. The quantize folder stays gated by this
+        # toggle but moves out of the separate Optimization section.
+        schema["quantize"].update(
+            {
+                "gated_by": "optimize",
+                "gate_values": {
+                    "optimize": list(_QUANTIZABLE_OPTIMIZE_CHOICES),
+                },
+                "help": "Quantize the optimized artifact (int8). Only shown "
+                "for conversion targets that support quantization; 'auto' "
+                "picks a quantizable hardware backend when available.",
+            }
+        )
+        schema["quantization_dataset"].pop("quantization", None)
         return schema
 
     @classmethod
@@ -1029,15 +1126,36 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
             return result if return_source else result[0]
         return (None, "none") if return_source else None
 
+    def _class_size_inches(self, box: Box) -> float:
+        """Real-world height for a detection, with the calibration fallback."""
+        class_name = self._class_names.get(box.cls_id, f"class_{box.cls_id}")
+        try:
+            size = float(self.object_sizes.get(class_name, 0) or 0)
+        except (TypeError, ValueError):
+            size = 0.0
+        return size if size > 0 else self.ball_d_inches
+
+    @staticmethod
+    def _box_height_px(box: Box) -> float:
+        return max(0.0, float(box.xyxy[3]) - float(box.xyxy[1]))
+
+    def _size_based_distance(self, box: Box) -> float | None:
+        # The calibration measures object *height* in pixels, so use the box
+        # height here too. Averaging width and height distorted every class
+        # whose boxes are not square (humans especially).
+        height_px = self._box_height_px(box)
+        if height_px <= 0:
+            return None
+        return (self._class_size_inches(box) * self.focal_length_pixels) / height_px
+
     def _size_based_point(
         self, box: Box, img_w: int, img_h: int, ground_z: float = 0.0
     ) -> np.ndarray | None:
         x1, y1, x2, y2 = box.xyxy
-        avg_px = ((x2 - x1) + (y2 - y1)) / 2.0
-        if avg_px <= 0:
+        distance_los = self._size_based_distance(box)
+        if distance_los is None:
             return None
         cx = (x1 + x2) / 2.0
-        distance_los = (self.ball_d_inches * self.focal_length_pixels) / avg_px
         base = self._pixel_to_world_coordinates(
             cx,
             (y1 + y2) / 2.0,
@@ -1253,10 +1371,8 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
                 for kpt in box.keypoints_3d
             ]
         elif keypoints_2d is not None:
-            x1, y1, x2, y2 = box.xyxy
-            avg_px = ((x2 - x1) + (y2 - y1)) / 2.0
-            if avg_px > 0:
-                distance_los = (self.ball_d_inches * self.focal_length_pixels) / avg_px
+            distance_los = self._size_based_distance(box)
+            if distance_los is not None:
                 f = self._focal_length_px_fov(img_w)
                 cx = img_w / 2.0
                 cy = img_h / 2.0

@@ -10,6 +10,7 @@ from pathlib import Path
 import cv2
 from flask import Response, jsonify, render_template, request, send_file
 
+from iSpy import units as unit_packs
 from iSpy.config.iSpyConfig import unit_to_output
 from iSpy.core.rollback import (
     _LEGACY_SESSION,
@@ -688,11 +689,37 @@ class RollbackModule(WebModule):
             if not isinstance(cfg, dict):
                 continue
             entry = dict(cfg)
-            for key in ("x", "y", "height"):
-                try:
-                    entry[key] = unit_to_output(float(entry.get(key) or 0), unit)
-                except (TypeError, ValueError):
-                    entry[key] = 0.0
+            try:
+                native_x, native_y, native_h = (
+                    unit_packs.native_point_from_published_input(
+                        (
+                            float(entry.get("x") or 0),
+                            float(entry.get("y") or 0),
+                            float(entry.get("height") or 0),
+                        ),
+                        unit,
+                    )
+                )
+                scale = unit_packs.inches_to_output(unit)
+                entry["x"], entry["y"], entry["height"] = (
+                    native_x * scale,
+                    native_y * scale,
+                    native_h * scale,
+                )
+            except (TypeError, ValueError):
+                for key in ("x", "y", "height"):
+                    try:
+                        entry[key] = unit_to_output(float(entry.get(key) or 0), unit)
+                    except (TypeError, ValueError):
+                        entry[key] = 0.0
+            try:
+                entry["yaw"], entry["pitch"] = unit_packs.native_camera_angles(
+                    unit,
+                    float(entry.get("yaw") or 0),
+                    float(entry.get("pitch") or 0),
+                )
+            except (TypeError, ValueError):
+                pass
             out[name] = entry
         return out
 

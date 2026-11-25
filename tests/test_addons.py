@@ -1446,8 +1446,12 @@ class NetworkTableHandlerTests(unittest.TestCase):
         pub = handler._subscribers["pub/VisionData/vision_data"]
         detections = json.loads(pub.set.call_args[0][0])
         self.assertEqual(len(detections), 2)
-        self.assertAlmostEqual(detections[0]["x"], 0.5)
-        self.assertAlmostEqual(detections[0]["y"], -1.25)
+        # Native points are rotated into the published (WPILib) frame.
+        self.assertAlmostEqual(detections[0]["x"], -1.25)
+        self.assertAlmostEqual(detections[0]["y"], -0.5)
+        self.assertAlmostEqual(detections[0]["z"], 2.0)
+        self.assertAlmostEqual(detections[1]["x"], 8.0)
+        self.assertAlmostEqual(detections[1]["y"], -9.0)
         self.assertAlmostEqual(detections[1]["z"], 7.0)
 
     def test_get_robot_pose(self):

@@ -80,10 +80,6 @@ _HTML = """<!DOCTYPE html>
         <label class="form-label" for="cam_source">Camera source (index or path)</label>
         <input id="cam_source" class="form-input" value="0">
       </div>
-      <div class="form-row">
-        <label class="form-label" for="cam_subsystem">Subsystem</label>
-        <input id="cam_subsystem" class="form-input" value="field">
-      </div>
     </div>
 
     <div class="settings-section">
@@ -160,9 +156,8 @@ async function go() {
       [$('cam_name').value]: {
         name: $('cam_name').value,
         source: isNaN($('cam_source').value) ? $('cam_source').value : Number($('cam_source').value),
-        subsystem: $('cam_subsystem').value,
         pipeline: {name: 'object_detection', settings: {}},
-        yaw: 0, pitch: 0, height: 1.0, x: 0, y: 0,
+        yaw: 0, pitch: 0, height: 0, x: 0, y: 0,
         calibration: {distance: 0, game_piece_size: 0, size: 0, fov: 0}
       }
     }

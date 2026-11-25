@@ -65,28 +65,31 @@ class CameraOverlayOrientationTests(unittest.TestCase):
 
     def test_level_camera_points_forward_not_down(self):
         overlay = self._overlay()
-        # camera_rotation_to_world(identity, 0, 0) is Rx(-90): local +Z (the
-        # frustum's forward axis) points along robot +Y.
-        self.assertAlmostEqual(overlay["roll"], -math.pi / 2)
-        self.assertAlmostEqual(overlay["pitch"], 0.0)
-        self.assertAlmostEqual(overlay["yaw"], 0.0)
         rotation = triangulation.euler_to_matrix(
             overlay["roll"], overlay["pitch"], overlay["yaw"]
         )
-        expected = triangulation.camera_rotation_to_world(np.eye(3), 0.0, 0.0)
-        np.testing.assert_allclose(rotation, expected, atol=1e-9)
+        # The overlay is in the published frame. For "frc" a level camera's
+        # optical axis is WPILib +X (forward), not native iSpy +Y.
+        forward = rotation @ np.array([0.0, 0.0, 1.0])
+        np.testing.assert_allclose(forward, [1.0, 0.0, 0.0], atol=1e-9)
 
     def test_overlay_rotation_matches_physical_mount(self):
-        for yaw, pitch in ((0, 0), (30, 0), (0, 20), (-45, 15), (90, 45)):
-            with self.subTest(yaw=yaw, pitch=pitch):
-                overlay = self._overlay(yaw=yaw, pitch=pitch)
-                rotation = triangulation.euler_to_matrix(
-                    overlay["roll"], overlay["pitch"], overlay["yaw"]
-                )
-                expected = triangulation.camera_rotation_to_world(
-                    np.eye(3), yaw, pitch
-                )
-                np.testing.assert_allclose(rotation, expected, atol=1e-9)
+        for unit in ("frc", "metric", "imperial"):
+            for yaw, pitch in ((0, 0), (30, 0), (0, 20), (-45, 15), (90, 45)):
+                with self.subTest(unit=unit, yaw=yaw, pitch=pitch):
+                    overlay = self._overlay(unit=unit, yaw=yaw, pitch=pitch)
+                    rotation = triangulation.euler_to_matrix(
+                        overlay["roll"], overlay["pitch"], overlay["yaw"]
+                    )
+                    native_yaw, native_pitch = units.native_camera_angles(
+                        unit, yaw, pitch
+                    )
+                    expected = triangulation.camera_rotation_to_world(
+                        np.eye(3), native_yaw, native_pitch
+                    )
+                    matrix = np.asarray(units.frame_matrix(unit), dtype=float)
+                    expected = matrix @ expected @ matrix.T
+                    np.testing.assert_allclose(rotation, expected, atol=1e-9)
 
     def test_overlay_position_uses_output_units(self):
         overlay = self._overlay(unit="frc", x=10, y=20, height=30)

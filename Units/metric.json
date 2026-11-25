@@ -9,6 +9,11 @@
   "inches_to_output": 0.0254,
   "aliases": ["m", "meter", "meters", "cm", "centimeter", "centimeters", "si"],
   "axis": { "x": 1.0, "y": 1.0, "z": 1.0, "roll": 1.0, "pitch": 1.0, "yaw": 1.0 },
+  "frame": {
+    "published_from_native": ["x", "y", "z"],
+    "camera_yaw_sign": 1.0,
+    "camera_pitch_sign": 1.0
+  },
   "labels": { "input": "m", "output": "m", "speed": "m/s" },
   "defaults": { "camera_pitch_deg": 0.0 },
   "viewer": {

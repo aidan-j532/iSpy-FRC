@@ -7,6 +7,7 @@ from iSpy.plugins.bases import VisionBase
 from iSpy.vision.Camera import Camera
 from iSpy.vision.pipelines.april_tag import AprilTagPipeline
 from iSpy.vision.pipelines.depth_anything import DepthAnythingPipeline
+from iSpy.vision.pipelines.object_detection import ObjectDetectionPipeline
 from iSpy.vision.pipelines.qr_code import QRCodePipeline
 from iSpy.web.Backend.PluginStatus import _build_vision_pipeline_payloads
 
@@ -95,6 +96,23 @@ class VisionPipelineSchemaTests(unittest.TestCase):
                 [],
                 f"{name} should declare no calibration sections",
             )
+
+    def test_object_detection_calibration_tabs_follow_depth_mode(self):
+        self.assertEqual(
+            ObjectDetectionPipeline.calibration_sections_for({"z_mode": "size_based"}),
+            ["charuco", "focal"],
+        )
+        self.assertEqual(
+            ObjectDetectionPipeline.calibration_sections_for(
+                {"z_mode": "ground_plane"}
+            ),
+            ["charuco", "ground_plane"],
+        )
+        # missing key behaves like the pipeline default
+        self.assertEqual(
+            ObjectDetectionPipeline.calibration_sections_for({}),
+            ["charuco", "ground_plane"],
+        )
 
     def test_vision_base_exposes_debug_contract(self):
         class DummyVision(VisionBase):

@@ -162,6 +162,16 @@ class VisionPipeline(Camera, VisionBase):
     calibration_sections: list[str] = ["charuco"]
 
     @classmethod
+    def calibration_sections_for(cls, settings: dict | None = None) -> list[str]:
+        """Calibration tabs that apply to the given pipeline settings.
+
+        Pipelines whose calibration depends on a mode setting can override this
+        to swap tabs without changing the static ``calibration_sections``
+        payload (which describes everything the pipeline can offer).
+        """
+        return list(cls.calibration_sections)
+
+    @classmethod
     def requires_calibration(cls) -> bool:
         return bool(cls.calibration_sections)
 

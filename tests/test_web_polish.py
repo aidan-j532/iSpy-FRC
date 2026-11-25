@@ -110,6 +110,18 @@ class TestLoadingAndConnectionStates(unittest.TestCase):
             for needle in needles:
                 self.assertIn(needle, html, f"{name} missing {needle!r}")
 
+    def test_disconnect_icon_does_not_need_a_static_request(self):
+        from iSpy.config.iSpyConfig import iSpyConfig
+        from iSpy.web.Backend.WebApp import create_app
+
+        web_app = create_app(cameras=[], config=iSpyConfig())
+        client = web_app.flask_app.test_client()
+        html = client.get("/cameras").get_data(as_text=True)
+        # The overlay is shown while the vision process is unreachable, so the
+        # icon has to arrive with the page instead of being fetched on demand.
+        self.assertIn('src="data:image/svg+xml;base64,', html)
+        self.assertNotIn('src="/static/loading.svg"', html)
+
 
 class TestVersionEndpoint(unittest.TestCase):
     def test_api_version_serves_package_version(self):

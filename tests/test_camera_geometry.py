@@ -26,7 +26,7 @@ IMG_W, IMG_H = 640, 480
 BOX_XYXY = [200.0, 300.0, 440.0, 470.0]
 
 
-def make_camera(height_in: float = 48.0, object_heights=None):
+def make_camera(height_in: float = 48.0, object_heights=None, object_sizes=None):
     cam_cfg = iSpyCameraConfig(
         {
             "name": "geom_test",
@@ -37,7 +37,6 @@ def make_camera(height_in: float = 48.0, object_heights=None):
             "height": height_in,
             "pitch": 20.0,  # positive pitch tilts down toward the field
             "yaw": 0.0,
-            "subsystem": "field",
             "calibration": {
                 "size": 100,
                 "distance": 60,
@@ -54,6 +53,11 @@ def make_camera(height_in: float = 48.0, object_heights=None):
                     **(
                         {"object_heights": object_heights}
                         if object_heights is not None
+                        else {}
+                    ),
+                    **(
+                        {"object_sizes": object_sizes}
+                        if object_sizes is not None
                         else {}
                     ),
                 },
@@ -193,6 +197,76 @@ class ElevatedObjectTests(unittest.TestCase):
         self.assertEqual(field["default"], [])
 
 
+class PerClassSizeTests(unittest.TestCase):
+    """Size-based depth uses each class's real size and the box height."""
+
+    def test_schema_gates_size_fields_by_depth_mode(self):
+        schema = ObjectDetectionPipeline.config_schema()
+        self.assertEqual(schema["z_mode"]["default"], "ground_plane")
+        self.assertEqual(
+            schema["object_heights"]["gate_values"], {"z_mode": "ground_plane"}
+        )
+        self.assertEqual(
+            schema["object_sizes"]["gate_values"], {"z_mode": "size_based"}
+        )
+        self.assertIn("size_in", schema["object_sizes"]["fields"])
+        # the UI fills class names from the model's metadata, not by typing
+        self.assertTrue(schema["object_heights"]["fields"]["class_name"]["classes"])
+        self.assertTrue(schema["object_sizes"]["fields"]["class_name"]["classes"])
+
+    def test_schema_keeps_class_sizes_in_calibration_only(self):
+        schema = ObjectDetectionPipeline.config_schema()
+        # Class sizes are edited in Calibrate > Focal, not in the pipeline
+        # editor or the graph inspector.
+        self.assertTrue(schema["object_sizes"]["calibration_only"])
+        self.assertNotIn("calibration_only", schema["object_heights"])
+
+    def test_schema_hides_target_format_and_gates_quantization(self):
+        schema = ObjectDetectionPipeline.config_schema()
+        self.assertNotIn("target_format", schema)
+        quantize = schema["quantize"]
+        self.assertEqual(quantize["gated_by"], "optimize")
+        self.assertIn("auto", quantize["gate_values"]["optimize"])
+        self.assertNotIn("onnx", quantize["gate_values"]["optimize"])
+        # The quantize folder moves into the pipeline section instead of the
+        # separate Optimization section.
+        self.assertNotIn("quantization", schema["quantization_dataset"])
+        self.assertEqual(schema["quantization_dataset"]["gated_by"], "quantize")
+
+    def test_object_sizes_parsed_from_ui_rows(self):
+        cam = make_camera(
+            height_in=48.0,
+            object_sizes=[
+                {"class_name": "person", "size_in": 67},
+                {"class_name": "", "size_in": 30},
+                {"class_name": "ball", "size_in": "abc"},
+            ],
+        )
+        self.assertEqual(cam.object_sizes, {"person": 67.0})
+
+    def test_distance_scales_with_class_size_and_box_height(self):
+        cam = make_camera(height_in=48.0)
+        cam._class_names = {0: "cone", 1: "person"}
+        cam.object_sizes = {"person": 67.0}
+        cone = Box(BOX_XYXY, 0.9, cls_id=0)
+        person = Box(BOX_XYXY, 0.9, cls_id=1)
+        cone_d = cam._size_based_distance(cone)
+        person_d = cam._size_based_distance(person)
+        # same pixels: only the per-class real size differs (10 -> 67 inches)
+        self.assertAlmostEqual(person_d / cone_d, 67.0 / 10.0, places=9)
+        # box height, not average width/height, drives the scale
+        short = Box([200.0, 400.0, 440.0, 470.0], 0.9, cls_id=1)
+        self.assertAlmostEqual(
+            cam._size_based_distance(short) / person_d, 170.0 / 70.0, places=9
+        )
+
+    def test_unconfigured_class_falls_back_to_calibrated_game_piece(self):
+        cam = make_camera(height_in=48.0)
+        self.assertEqual(
+            cam._class_size_inches(Box(BOX_XYXY, 0.9, cls_id=9)), 10.0
+        )
+
+
 class OtherPipelinesUseMountHeightTests(unittest.TestCase):
     """april_tag / qr_code / optical_flow must read 'height' too."""
 
@@ -203,7 +277,6 @@ class OtherPipelinesUseMountHeightTests(unittest.TestCase):
             "height": 36.0,
             "pitch": 20.0,  # positive pitch tilts down toward the field
             "yaw": 0.0,
-            "subsystem": "field",
             "calibration": {
                 "size": 100,
                 "distance": 60,
@@ -277,7 +350,6 @@ class TagRotationConventionTests(unittest.TestCase):
             "height": 24.0,
             "yaw": yaw,
             "pitch": pitch,
-            "subsystem": "field",
         }
         return AprilTagPipeline(iSpyCameraConfig(cfg), iSpyConfig())
 

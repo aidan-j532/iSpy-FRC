@@ -106,6 +106,54 @@ class UnitConversionTests(unittest.TestCase):
         finally:
             units._PACKS.pop("_axis_test", None)
 
+    def test_frc_frame_maps_native_into_wpilib(self):
+        frame = units.unit_frame("frc")
+        self.assertEqual(frame["published_from_native"], ["y", "-x", "z"])
+        self.assertEqual(frame["camera_yaw_sign"], -1.0)
+        self.assertEqual(frame["camera_pitch_sign"], 1.0)
+
+        # native: +X right, +Y forward, +Z up -> WPILib: forward, left, up
+        self.assertEqual(
+            units.published_point_from_native((2.0, 3.0, 4.0), "frc"),
+            (3.0, -2.0, 4.0),
+        )
+        self.assertEqual(
+            units.published_point_from_native_inches((39.37007874015748, 0, 0), "frc"),
+            (0.0, -1.0, 0.0),
+        )
+        self.assertEqual(
+            units.native_point_from_published_input((0.0, 39.37007874015748, 10.0), "frc"),
+            (-39.37007874015748, 0.0, 10.0),
+        )
+
+    def test_frc_camera_angles_and_heading(self):
+        self.assertEqual(
+            units.native_camera_angles("frc", 90.0, -10.0), (-90.0, -10.0)
+        )
+        self.assertEqual(
+            units.published_camera_angles("frc", -90.0, -10.0), (90.0, -10.0)
+        )
+        self.assertAlmostEqual(
+            units.published_heading_from_native(math.radians(90), "frc"),
+            -math.pi / 2,
+        )
+        for unit in ("metric", "imperial"):
+            self.assertEqual(units.native_camera_angles(unit, 30.0, 5.0), (30.0, 5.0))
+
+    def test_frc_detection_dict_is_published_in_wpilib(self):
+        entry = {
+            "x": 2.0,
+            "y": 3.0,
+            "z": 0.5,
+            "roll": 0.0,
+            "pitch": 0.0,
+            "yaw": 0.0,
+            "keypoints_3d": [[2.0, 3.0, 0.5]],
+        }
+        published = units.published_detection(entry, "frc")
+        self.assertEqual((published["x"], published["y"], published["z"]), (3.0, -2.0, 0.5))
+        self.assertEqual(published["keypoints_3d"], [[3.0, -2.0, 0.5]])
+
     def test_invalid_axis_map_falls_back(self):
         pack = units._normalize_pack(
             {
@@ -122,7 +170,7 @@ class UnitConversionTests(unittest.TestCase):
 class ViewerSettingsTests(unittest.TestCase):
     def test_frc_viewer_defaults(self):
         viewer = units.viewer_settings("frc")
-        self.assertEqual(viewer["robot_to_viewer"], ["x", "z", "-y"])
+        self.assertEqual(viewer["robot_to_viewer"], ["-y", "z", "-x"])
         self.assertEqual(viewer["output_label"], "m")
         self.assertEqual(viewer["camera"]["position"], [9.0, 9.0, 9.0])
         self.assertEqual(viewer["camera"]["far"], 200.0)
@@ -286,6 +334,7 @@ class UnitPackJsonTests(unittest.TestCase):
             "inches_to_output",
             "aliases",
             "axis",
+            "frame",
             "labels",
             "defaults",
             "viewer",

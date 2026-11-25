@@ -206,7 +206,9 @@ class NetworkHandlerSourceResolutionTests(unittest.TestCase):
     def test_special_case_detections_still_works(self):
         handler = self._handler()
         dets = [object()]
-        self.assertIs(handler._resolve_source("detections", {"detections": dets}), dets)
+        resolved = handler._resolve_source("detections", {"detections": dets})
+        self.assertEqual(len(resolved), 1)
+        self.assertIs(resolved[0], dets[0])
         self.assertEqual(handler._resolve_source("detections", {}), [])
 
     def test_addon_data_dotted_source_resolves(self):

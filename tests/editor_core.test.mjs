@@ -8,6 +8,7 @@ import {
   completion,
   connectedFlow,
   connectionError,
+  gateActive,
   deriveEdges,
   edgePath,
   firstEmptyCell,
@@ -18,6 +19,7 @@ import {
   nodePayload,
   removalPlan,
   renameCameraNodes,
+  requiredKeys,
   settingIsRequired,
   utilitySourceChange,
   validateGraph,
@@ -167,6 +169,69 @@ test("completion only counts explicit non-blank values; defaults are ghosts", ()
   assert.equal(confirmed.settings.distance_threshold, 0.5);
   assert.equal(confirmed.settings.device_id, "");
   assert.equal(confirmed.completion.complete, true);
+});
+
+test("gated_by supports value-aware gates from gate_values", () => {
+  const gatedSchema = {
+    z_mode: { type: "select", default: "ground_plane" },
+    object_heights: {
+      type: "list",
+      required: true,
+      gated_by: "z_mode",
+      gate_values: { z_mode: "ground_plane" },
+    },
+    object_sizes: {
+      type: "list",
+      gated_by: "z_mode",
+      gate_values: { z_mode: ["size_based", "auto"] },
+    },
+    advanced: { type: "toggle", gated_by: "z_mode" },
+  };
+  const heights = gatedSchema.object_heights;
+  const sizes = gatedSchema.object_sizes;
+  assert.equal(gateActive(gatedSchema, {}, heights), true); // schema default
+  assert.equal(gateActive(gatedSchema, { z_mode: "ground_plane" }, heights), true);
+  assert.equal(gateActive(gatedSchema, { z_mode: "size_based" }, heights), false);
+  assert.equal(gateActive(gatedSchema, { z_mode: "size_based" }, sizes), true);
+  assert.equal(gateActive(gatedSchema, { z_mode: "ground_plane" }, sizes), false);
+  // plain gated_by keeps its truthiness meaning
+  assert.equal(gateActive(gatedSchema, { z_mode: "ground_plane" }, gatedSchema.advanced), true);
+  assert.equal(gateActive(gatedSchema, { z_mode: "" }, gatedSchema.advanced), false);
+  assert.equal(
+    settingIsRequired(gatedSchema, { z_mode: "size_based" }, "object_heights"),
+    false,
+  );
+  assert.equal(
+    settingIsRequired(gatedSchema, { z_mode: "ground_plane" }, "object_heights"),
+    true,
+  );
+});
+
+test("hidden gate sources cannot reveal chained fields", () => {
+  const schema = {
+    optimize: { type: "select", default: "off" },
+    quantize: {
+      type: "toggle",
+      default: false,
+      gated_by: "optimize",
+      gate_values: { optimize: ["auto"] },
+    },
+    dataset: { type: "browse", nullable: true, gated_by: "quantize" },
+  };
+  const settings = { optimize: "onnx", quantize: true };
+  assert.equal(gateActive(schema, settings, schema.quantize), false);
+  assert.equal(gateActive(schema, settings, schema.dataset), false);
+  assert.equal(
+    gateActive(schema, { optimize: "auto", quantize: true }, schema.dataset),
+    true,
+  );
+  assert.equal(settingIsRequired(schema, settings, "dataset"), false);
+});
+
+test("calibration-only settings never count toward completion", () => {
+  const schema = { sizes: { type: "list", calibration_only: true } };
+  assert.equal(settingIsRequired(schema, {}, "sizes"), false);
+  assert.deepEqual(requiredKeys(schema, {}), []);
 });
 
 test("validateGraph reports lane-specific errors", () => {

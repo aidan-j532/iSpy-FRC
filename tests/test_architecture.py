@@ -74,6 +74,8 @@ class PipelineConfigTests(unittest.TestCase):
         )
         # optimize is a string: "off" (disabled by default, opt-in via web UI)
         self.assertEqual(cam["pipeline"]["settings"]["vision_model"]["optimize"], "off")
+        # Mount height defaults to zero, matching the camera editor's default.
+        self.assertEqual(cam["height"], 0)
 
     def test_legacy_flat_camera_config_migrates_to_nested_pipeline(self):
         # old configs kept settings flat on the camera entry - fold every
@@ -387,8 +389,11 @@ class PipelineLifecycleTests(unittest.TestCase):
         pipeline = ObjectDetectionPipeline.__new__(ObjectDetectionPipeline)
         options = pipeline.get_optimization_options()
         self.assertIn("optimize", options)
-        self.assertIn("target_format", options)
+        # Object detection uses Optimize/Convert as its format choice, so the
+        # separate target-format field is no longer exposed in its editor.
+        self.assertNotIn("target_format", options)
         self.assertIn("quantize", options)
+        self.assertIn("quantization_dataset", options)
         self.assertFalse(
             ConcretePipeline.__new__(ConcretePipeline).get_optimization_options()
         )
@@ -636,7 +641,6 @@ class BootTests(unittest.TestCase):
                     "x": 0,
                     "y": 0,
                     "grayscale": False,
-                    "subsystem": "bench",
                     "calibration": {
                         "distance": 1.0,
                         "game_piece_size": 1.0,

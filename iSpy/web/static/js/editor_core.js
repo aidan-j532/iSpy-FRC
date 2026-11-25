@@ -80,10 +80,37 @@ export function isExplicit(settings, key) {
   return hasOwn(settings, key);
 }
 
-export function gateActive(schema, settings, defn) {
-  if (!defn || !defn.gated_by) return true;
-  const gates = Array.isArray(defn.gated_by) ? defn.gated_by : [defn.gated_by];
-  return gates.every((name) => Boolean(effectiveValue(schema, settings, name)));
+export function gateActive(schema, settings, defn, seen = new Set()) {
+  if (!defn) return true;
+  const raw = defn.gated_by;
+  const gates = raw ? (Array.isArray(raw) ? raw : [raw]) : [];
+  const rawValues = defn.gate_values;
+  const values =
+    rawValues && typeof rawValues === "object" && !Array.isArray(rawValues)
+      ? rawValues
+      : {};
+  const names = [...gates, ...Object.keys(values).filter((key) => !gates.includes(key))];
+  if (!names.length) return true;
+  return names.every((name) => {
+    // A hidden gate source cannot activate the fields behind it. Without
+    // this, a stale quantize value could reveal the quantization folder
+    // after the conversion target changed to one that cannot be quantized.
+    const source = schema && schema[name];
+    if (source && !seen.has(name)) {
+      const sourceGated = source.gated_by || source.gate_values;
+      if (sourceGated && !gateActive(schema, settings, source, new Set([...seen, name]))) {
+        return false;
+      }
+    }
+    const actual = effectiveValue(schema, settings, name);
+    if (Object.prototype.hasOwnProperty.call(values, name)) {
+      const expected = values[name];
+      return Array.isArray(expected)
+        ? expected.some((value) => value === actual)
+        : expected === actual;
+    }
+    return Boolean(actual);
+  });
 }
 
 export function valueIsBlank(value, defn = {}) {
@@ -110,6 +137,7 @@ export function valueIsBlank(value, defn = {}) {
 export function settingIsRequired(schema, settings = {}, key) {
   const defn = schema && schema[key];
   if (!defn || typeof defn !== "object") return false;
+  if (defn.calibration_only) return false;
   if (!gateActive(schema, settings, defn)) return false;
   if (defn.required !== null && defn.required !== undefined) {
     return Boolean(defn.required);

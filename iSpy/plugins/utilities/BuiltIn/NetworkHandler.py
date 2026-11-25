@@ -129,6 +129,14 @@ class NetworkTableHandler(UtilityBase, TransformProvider):
     def isConnected(self) -> bool:
         return self.inst.isConnected()
 
+    def _unit(self) -> str:
+        if self.global_config is None:
+            return "frc"
+        try:
+            return self.global_config.get("unit", "frc")
+        except Exception:
+            return "frc"
+
     def get_health(self) -> dict:
         connected = self.isConnected()
         ip = self.config.get("network_tables_ip", "10.0.0.2")
@@ -178,8 +186,20 @@ class NetworkTableHandler(UtilityBase, TransformProvider):
             self.logger.error("Failed to get robot pose: %s", e)
             return Pose2d()
 
+    def _has_trackers(self) -> bool:
+        vision = self.context.get("vision_instance")
+        if vision is None:
+            return False
+        if getattr(vision, "trackers", None):
+            return True
+        camera_trackers = getattr(vision, "camera_trackers", None) or {}
+        return any(bool(items) for items in camera_trackers.values())
+
     def transform_detections(self, detections):
-        if not self.isConnected():
+        # Without a tracker, detections stay robot-relative so the robot can
+        # apply its own odometry. Trackers maintain fields in field space, so
+        # only then are detections published in the field frame.
+        if not self.isConnected() or not self._has_trackers():
             return detections
         pose = self.get_robot_pose()
         if not isinstance(pose, Pose2d):
@@ -291,7 +311,12 @@ class NetworkTableHandler(UtilityBase, TransformProvider):
 
     def _resolve_source(self, source: str, frame_data: dict):
         if source == "detections":
-            return frame_data.get("detections", [])
+            # Detections stay in the native frame inside iSpy; NetworkTables
+            # consumers get them in the active pack's published frame.
+            return [
+                unit_packs.published_detection(detection, self._unit())
+                for detection in (frame_data.get("detections", []) or [])
+            ]
 
         parts = source.split(".")
         obj = frame_data
@@ -355,19 +380,15 @@ class NetworkTableHandler(UtilityBase, TransformProvider):
         pose = frame_data.get("reference_pose")
         if not pose or not isinstance(pose, dict):
             return
-        unit = "frc"
-        if self.global_config is not None:
-            try:
-                unit = self.global_config.get("unit", "frc")
-            except Exception:
-                unit = "frc"
-        # WPILib reports field poses in meters.  The viewer works in the
-        # active pack's output units, so convert the pose and the placeholder
-        # robot dimensions instead of hardcoding meters.
-        x, y, z = unit_packs.output_point_from_meters(
-            (pose["x"], pose["y"], 0.15), unit
+        unit = self._unit()
+        # get_robot_pose() is native; the viewer consumes published coords.
+        # The pose arrives in meters, so scale after the frame conversion.
+        native_x, native_y, native_z = pose["x"], pose["y"], 0.15
+        pub_x, pub_y, pub_z = unit_packs.published_point_from_native(
+            (native_x, native_y, native_z), unit
         )
         scale = unit_packs.meters_to_output(unit)
+        x, y, z = pub_x * scale, pub_y * scale, pub_z * scale
         self._viewer.add_overlay(
             "robot",
             {
@@ -377,7 +398,7 @@ class NetworkTableHandler(UtilityBase, TransformProvider):
                 "z": z,
                 "roll": 0,
                 "pitch": 0,
-                "yaw": unit_packs.output_angle(pose["heading"], unit, "yaw"),
+                "yaw": unit_packs.published_heading_from_native(pose["heading"], unit),
                 "color": "#4c8bf5",
                 "label": "Robot",
                 "data": {

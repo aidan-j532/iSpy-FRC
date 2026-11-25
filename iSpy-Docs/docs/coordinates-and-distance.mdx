@@ -12,15 +12,16 @@ Almost every "the boxes look right but the position is off" problem is explained
 
 ## The coordinate frame
 
-iSpy reports positions in a robot-relative frame, not a field frame:
+iSpy's pipelines work in a native robot frame (`+X` right, `+Y` forward,
+`+Z` up, yaw positive right/clockwise, pitch positive down). What leaves iSpy
+depends on the active unit pack's `frame`:
 
-- `+X` points to the robot's right.
-- `+Y` points forward.
-- `+Z` points up.
-- `yaw` is zero when the camera faces `+Y`, and a positive yaw turns toward `+X`, which is to the right.
-- `pitch` is positive looking down.
+- With `unit: "frc"`, everything at the boundary is in WPILib convention: `+X` forward, `+Y` left, `+Z` up, yaw CCW-positive, pitch positive down. Camera mount values are typed in this frame, and detections published to NetworkTables/the API/3D viewer are in it too.
+- With `unit: "metric"` or `"imperial"`, the native frame is used unchanged.
 
-A detection's `x` and `y` are therefore "how far right" and "how far forward" of the robot, before any robot pose is applied. They are not field coordinates. The transform to the field happens on the robot side, using your odometry and the robot's heading.
+Camera mount `x`, `y`, `height`, `yaw`, and `pitch` are always entered in the
+active pack's published frame. Detections are converted back to that frame at
+the output boundary, so the robot code does not need to swap or negate axes.
 
 The frame is right-handed and up-positive throughout. The camera's own optical axis is down-positive internally, and every conversion flips it so the value you read in a detection is already in the up-positive robot frame.
 
@@ -32,7 +33,7 @@ Four camera fields decide the geometry. They are read once when the camera is bu
 | --- | --- |
 | `x`, `y` | Camera position on the robot, in the configured unit. |
 | `height` | Camera height above the ground, in the configured unit. This is the single mount-height field; the old `z` key is ignored with a warning. |
-| `yaw` | Camera rotation about the vertical axis. Zero faces forward; positive turns right. |
+| `yaw` | Camera rotation about the vertical axis. With `frc`, zero faces `+X` and positive turns left (CCW); with `metric`/`imperial`, zero faces `+Y` and positive turns right. |
 | `pitch` | Camera tilt. Zero is level; positive looks down. |
 
 These four values define the origin and orientation of the ray the pipeline casts for every detection. If a position drifts by a constant amount, one of these is wrong. If it drifts by a growing amount as the robot turns, `yaw` is the usual suspect.
@@ -63,13 +64,13 @@ It fails when the ray runs parallel to the plane. A level camera pointed at the 
 
 ### size_based
 
-The distance comes from the object's apparent size. The pipeline takes the average of the box's width and height in pixels and uses:
+The distance comes from the object's apparent **height**. The pipeline measures the detected box's pixel height and uses:
 
 ```
-distance = (known_object_size_inches × focal_length_pixels) / average_pixel_size
+distance = (class_size_inches × focal_length_pixels) / box_pixel_height
 ```
 
-The object size comes from the known-object calibration (`game_piece_size`). This is the older method. It is accurate only when the object's real size matches what was calibrated, the detection box tightly bounds the object, and the object is not partially hidden. A box that clips the edge of the object reads as smaller and therefore farther.
+The class size comes from `object_sizes`; classes without an entry fall back to the known-object calibration (`game_piece_size`). Using height matches how the calibration measures the reference object, which matters for tall, narrow classes like people and for round classes like balls. This method is accurate only when the class size matches reality, the detection box tightly bounds the object, and the object is not partially hidden. A box that clips the edge of the object reads as smaller and therefore farther.
 
 When `z_mode` is `size_based`, this method runs first and the ground plane is the fallback. When `z_mode` is `ground_plane` or missing, it is the other way around.
 
@@ -88,6 +89,12 @@ Two details:
 
 The reported `z` of such a detection is that plane height, converted to the output unit. So a detection on a 6 inch plane with `unit` set to `meter` reports a `z` of about 0.152.
 
+## Per-class sizes
+
+`object_sizes` is a list of `class_name` and `size_in` pairs used by `size_based` depth. Set each to the real-world height of that class in inches (a person is roughly 67 in, a sports ball roughly 9 in). This list is configured in the Calibrate wizard's **Focal** tab, not in the pipeline editor: the pipeline editor only shows `object_heights` in `ground_plane` mode. Class names are chosen from a dropdown populated from the model's metadata, so they always match the detector's output labels. Classes missing from the list use `calibration.game_piece_size`, so a multi-class model should fill in every class it reports.
+
+The Ground Plane calibration tab visualizes each entry in `object_heights` as a floor-standing object drawn to that height, with a label showing the class and value, alongside the faint plane at that elevation. Changing a value updates the 3D view immediately.
+
 ## Unit packs
 
 Measurement behavior comes from a JSON unit pack in the top-level `Units/`
@@ -102,7 +109,8 @@ A pack controls more than the inch/meter factor:
 | --- | --- |
 | `input_to_inches`, `inches_to_output` | How typed values become internal inches, and how internal inches become published values. |
 | `aliases` | Extra names that resolve to the pack, such as `wpilib` for FRC. |
-| `axis` | Sign conventions for published `x`/`y`/`z` and `roll`/`pitch`/`yaw`. |
+| `axis` | Extra sign multipliers applied after `frame`. |
+| `frame` | Signed axis permutation (`published_from_native`) and camera yaw/pitch signs. The `frc` pack uses WPILib; the other built-ins use the identity. |
 | `labels` | Short `input`/`output`/`speed` labels in the UI. |
 | `defaults.camera_pitch_deg` | Pitch assigned to a new camera. `0` is level and looks forward. |
 | `viewer` | 3D viewer axis mapping, bounds, scale sliders, grid, and camera position. |
@@ -121,13 +129,13 @@ A detection is a dictionary with these spatial fields:
 
 | Field | Meaning |
 | --- | --- |
-| `x`, `y`, `z` | Position in the robot frame, in the output unit. |
+| `x`, `y`, `z` | Position in the active pack's published frame, in the output unit. |
 | `roll`, `pitch`, `yaw` | Orientation in radians, when the pipeline can estimate it. Zero when it cannot. |
 | `name` | Class name. |
 | `confidence` | Model confidence. |
 | `depth_source` | Which distance method produced the position. |
 | `id` | Track identity, stable while the object is tracked. |
-| `keypoints_3d` | Keypoint positions in the robot frame, for pose models. |
+| `keypoints_3d` | Keypoint positions in the published frame, for pose models. |
 | `vis_type`, `vis_meta` | Hints for the 3D viewer's renderer. |
 
 Under `unit: "frc"`, `x`, `y`, and `z` are meters, because that is what WPILib expects. Under `unit: "imperial"` they are inches, and under `unit: "metric"` they are meters. This is the split that catches people: a mount `height` typed in the pack's input unit comes back in the pack's output unit. The conversion factors and labels both come from the active unit pack, so edit `Units/<key>.json` rather than hardcoding a second table.

@@ -15,6 +15,7 @@ from iSpy.web.Backend.save_store import read, write
 from iSpy.web.Backend.PluginStatus import _build_vision_pipeline_payloads
 from iSpy.config.iSpyConfig import (
     _CAMERA_CORE_KEYS,
+    _LEGACY_CAMERA_KEYS,
     default_vision_model,
     is_model_backed_pipeline,
     get_pipeline_name,
@@ -151,6 +152,71 @@ def _prune_stale_pipeline_settings(entry: dict) -> None:
     for alias, canonical in _SETTING_ALIASES.items():
         if alias in settings and canonical in settings:
             del settings[alias]
+
+def _pipeline_calibration_sections(entry: dict) -> list[str] | None:
+    """Calibration tabs for this camera's pipeline + current settings."""
+    try:
+        from iSpy.vision.pipelines import get_pipeline_classes
+
+        cls = get_pipeline_classes().get(get_pipeline_name(entry))
+        if cls is None:
+            return None
+        settings = get_pipeline_settings(entry) or {}
+        if hasattr(cls, "calibration_sections_for"):
+            return list(cls.calibration_sections_for(settings))
+        return list(getattr(cls, "calibration_sections", []))
+    except Exception:
+        return None
+
+
+def _calibration_view_data(entry: dict, config) -> dict:
+    """Mount + unit data the 3D ground-plane preview needs to draw geometry."""
+    from iSpy import units as unit_packs
+
+    unit = str(config.get("unit", "frc") or "frc")
+    mount = {
+        key: _to_float(entry.get(key))
+        for key in ("x", "y", "height", "yaw", "pitch")
+    }
+    try:
+        native_xyz = unit_packs.native_point_from_published_input(
+            (mount["x"], mount["y"], mount["height"]), unit
+        )
+        native_yaw, native_pitch = unit_packs.native_camera_angles(
+            unit, mount["yaw"], mount["pitch"]
+        )
+        native_mount = {
+            "x": native_xyz[0],
+            "y": native_xyz[1],
+            "height": native_xyz[2],
+            "yaw": native_yaw,
+            "pitch": native_pitch,
+        }
+    except Exception:
+        native_mount = dict(mount)
+    settings = dict(get_pipeline_settings(entry) or {})
+    settings.setdefault("z_mode", "ground_plane")
+    settings.setdefault("object_heights", [])
+    settings.setdefault("object_sizes", [])
+    return {
+        "settings": settings,
+        "z_mode": settings["z_mode"],
+        "mount": mount,
+        "native_mount": native_mount,
+        "unit": unit,
+        "input_unit": unit_packs.unit_input_label(unit),
+        "conversions": unit_packs.output_conversions(),
+        # enough of the unit pack for the browser to convert edited mount
+        # values into the native frame the 3D preview draws in
+        "frame": {
+            "axis": unit_packs.unit_axis(unit),
+            "matrix": unit_packs.frame_matrix(unit),
+            "input_scale": unit_packs.input_to_inches(unit),
+            "yaw_sign": unit_packs.unit_frame(unit)["camera_yaw_sign"],
+            "pitch_sign": unit_packs.unit_frame(unit)["camera_pitch_sign"],
+        },
+    }
+
 
 def _vision_model_target_format(settings: dict) -> str:
     fmt = str(settings.get("target_format") or "auto").strip().lower()
@@ -1114,10 +1180,13 @@ class CamerasModule(WebModule):
             return jsonify(error="Camera not found"), 404
         with self.calib_lock:
             session = self.calib_sessions.get(key) or {}
+        view = _calibration_view_data(entry, self.context["config"])
         return jsonify(
             camera=key,
             pipeline=get_pipeline_name(entry),
             calibration=entry.get("calibration") or {},
+            sections=_pipeline_calibration_sections(entry),
+            **view,
             charuco_captures=len(session.get("charuco_captures", [])),
             charuco_pattern=session.get(
                 "charuco_pattern", list(cam_calibration.DEFAULT_CHARUCO_PATTERN)
@@ -1935,6 +2004,8 @@ class CamerasModule(WebModule):
             new_entry["pipeline"] = pipeline_entry
 
         for key, value in data.items():
+            if key in _LEGACY_CAMERA_KEYS:
+                continue
             if value is None:
                 settings = pipeline_entry.get("settings", {})
                 if key in settings:

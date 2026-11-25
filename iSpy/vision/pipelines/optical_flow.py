@@ -102,11 +102,15 @@ class OpticalFlowPipeline(VisionPipeline):
         self.logger = logging.getLogger(__name__)
         self.config = camera_config
 
-        self.camera_pitch_angle = camera_config.get("pitch", 0.0)
         _pos_unit = config.get("unit", "frc")
-        from iSpy.config.iSpyConfig import unit_to_inches
-
-        self.camera_height = unit_to_inches(camera_config.get("height", 0.0), _pos_unit)
+        _native_x, _native_y, self.camera_height = (
+            unit_packs.native_point_from_published_input(
+                (0.0, 0.0, camera_config.get("height", 0.0)), _pos_unit
+            )
+        )
+        _native_yaw, self.camera_pitch_angle = unit_packs.native_camera_angles(
+            _pos_unit, 0.0, camera_config.get("pitch", 0.0)
+        )
         _legacy_z = camera_config.get("z")
         if _legacy_z not in (None, 0, 0.0):
             self.logger.warning(

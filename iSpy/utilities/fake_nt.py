@@ -77,7 +77,6 @@ def main():
     fps_sub = vision_table.getDoubleTopic("fps").subscribe(0.0)
     det_sub = vision_table.getDoubleTopic("num_detections").subscribe(0.0)
     lag_sub = vision_table.getDoubleTopic("camera_lag").subscribe(0.0)
-    hopper_sub = vision_table.getBooleanTopic("hopper_sees_object").subscribe(False)
 
     print("Waiting for iSpy to connect and start publishing VisionData...\n")
 
@@ -111,7 +110,7 @@ def main():
                     f"[t={t:6.1f}s] robot=({pose.X():+.2f}, {pose.Y():+.2f}, "
                     f"{math.degrees(pose.rotation().radians()):+6.1f}deg)  "
                     f"fps={fps_sub.get():.1f}  detections={int(det_sub.get())}  "
-                    f"lag={lag_sub.get() * 1000:.0f}ms  hopper={hopper_sub.get()}"
+                    f"lag={lag_sub.get() * 1000:.0f}ms"
                 )
                 for f in fuels:
                     if not isinstance(f, dict):

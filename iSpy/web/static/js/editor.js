@@ -11,6 +11,7 @@ import {
   completion,
   connectedFlow,
   deep,
+  gateActive,
   deriveEdges,
   edgePath,
   firstEmptyCell,
@@ -36,6 +37,8 @@ const state = {
   utilities: [],
   canvas: { width: 1440, height: 800 },
   viewport: { x: 24, y: 24, zoom: 1 },
+  models: [],
+  modelsLoaded: false,
   palette: {
     cameras: [],
     pipelines: [],
@@ -740,7 +743,11 @@ function utilitySourcesHtml(node) {
 }
 
 function settingsHtml(node) {
-  const entries = Object.entries(node.schema || {});
+  // Calibration-only fields (per-class sizes/heights) are edited in the
+  // camera's Calibrate wizard, not on a graph node.
+  const entries = Object.entries(node.schema || {}).filter(
+    ([, defn]) => !defn?.calibration_only,
+  );
   if (!entries.length) return '<p class="inspector-hint">This node has no configurable settings.</p>';
   const groups = new Map();
   for (const [key, defn] of entries) {
@@ -756,6 +763,78 @@ function settingsHtml(node) {
           .join("")}</details>`,
     )
     .join("");
+}
+
+async function loadModels() {
+  if (state.modelsLoaded) return;
+  state.modelsLoaded = true;
+  try {
+    const response = await fetch("/api/models", { cache: "no-store" });
+    const data = await response.json();
+    state.models = data.models || [];
+    if (el.inspector?.querySelector?.(".class-list")) renderInspector();
+  } catch (_error) {
+    state.models = [];
+  }
+}
+
+function modelNameFromRef(ref) {
+  if (!ref) return "";
+  if (typeof ref === "object") ref = ref.source_pt || ref.file_path || "";
+  return String(ref).split(/[\\/]/).pop();
+}
+
+function classNamesForNode(node) {
+  const vm = hasSetting(node, "vision_model")
+    ? node.settings.vision_model
+    : defaultFor(node, "vision_model");
+  const candidates = vm && typeof vm === "object"
+    ? [vm.source_pt, vm.file_path]
+    : [vm];
+  for (const candidate of candidates) {
+    const name = modelNameFromRef(candidate);
+    const model = state.models.find((item) => item.name === name);
+    if (!model) continue;
+    const names = model.names;
+    if (!names) return [];
+    const entries = Array.isArray(names)
+      ? names.map((value, index) => [index, value])
+      : Object.entries(names);
+    return entries
+      .sort((a, b) => Number(a[0]) - Number(b[0]))
+      .map(([, value]) => String(value || "").trim())
+      .filter(Boolean);
+  }
+  return [];
+}
+
+function classListHtml(node, key, defn, value, active) {
+  const classes = classNamesForNode(node);
+  const fields = defn?.fields || {};
+  const valueField =
+    Object.keys(fields).find((field) => field !== "class_name") || "size_in";
+  const step = fields[valueField]?.step ?? "any";
+  const rows = Array.isArray(value) ? value : [];
+  const rowHtml = rows
+    .map((row, index) => {
+      const selected = String(row.class_name || "");
+      const options = classes
+        .map(
+          (name) =>
+            `<option value="${esc(name)}" ${name === selected ? "selected" : ""}>${esc(name)}</option>`,
+        )
+        .join("");
+      const saved = selected && !classes.includes(selected)
+        ? `<option value="${esc(selected)}" selected>${esc(selected)} (saved)</option>`
+        : "";
+      return `<div class="class-row" data-class-row="${index}">
+        <select data-class-name="${index}" data-class-key="${esc(key)}" ${active ? "" : "disabled"}><option value="">Select class...</option>${options}${saved}</select>
+        <input type="number" step="${esc(step)}" value="${esc(row[valueField] ?? "")}" data-class-value="${index}" data-class-key="${esc(key)}" ${active ? "" : "disabled"} />
+        <button type="button" class="small danger" data-class-remove="${index}" data-class-key="${esc(key)}">Remove</button>
+      </div>`;
+    })
+    .join("");
+  return `<div class="class-list" data-class-key="${esc(key)}">${rowHtml}<button type="button" class="small" data-class-add="${esc(key)}" ${active ? "" : "disabled"}>Add class</button>${classes.length ? "" : '<small class="field-help">No classes detected - choose a model with metadata first.</small>'}</div>`;
 }
 
 function optionsFor(node, defn) {
@@ -783,11 +862,10 @@ function fieldHtml(node, key, defn) {
   const fallback = defaultFor(node, key);
   const ghost = !explicit && fallback !== undefined;
   const required = (node.completion?.required || []).includes(key);
-  const active = !defn?.gated_by || Boolean(
-    (Array.isArray(defn.gated_by) ? defn.gated_by : [defn.gated_by]).every(
-      (gate) => node.settings?.[gate] ?? node.defaults?.[gate],
-    ),
-  );
+  // Effective gate values come from explicit settings first, then the graph's
+  // defaults, then each schema field's own default (see effectiveValue).
+  const gateSettings = { ...(node.defaults || {}), ...(node.settings || {}) };
+  const active = gateActive(node.schema || {}, gateSettings, defn);
   const label = String(defn?.label || key);
   const hint = defn?.hint || defn?.help || "";
   const common = `data-setting-key="${esc(key)}" ${ghost ? 'data-ghost="1"' : ""} ${active ? "" : "disabled"} class="${ghost ? "ghost-value" : ""}"`;
@@ -815,6 +893,9 @@ function fieldHtml(node, key, defn) {
     const high = Array.isArray(value) ? value[1] : "";
     const disabled = active ? "" : "disabled";
     control = `<div class="range-row ${ghost ? "ghost-value" : ""}" data-setting-key="${esc(key)}"><input type="number" data-range-index="0" value="${esc(low)}" placeholder="${esc(Array.isArray(fallback) ? fallback[0] : "")}" ${disabled} ${ghost ? 'data-ghost="1"' : ""}/><span>to</span><input type="number" data-range-index="1" value="${esc(high)}" placeholder="${esc(Array.isArray(fallback) ? fallback[1] : "")}" ${disabled} ${ghost ? 'data-ghost="1"' : ""}/></div>`;
+  } else if (defn?.type === "list" && defn?.fields?.class_name?.classes) {
+    const value = explicit ? current : [];
+    control = classListHtml(node, key, defn, value, active);
   } else if (defn?.type === "list") {
     const value = explicit ? current : [];
     control = `<textarea rows="2" ${common} placeholder="${ghost ? `Default: ${esc(displayValue(fallback))}` : ""}">${esc(Array.isArray(value) ? value.map((item) => (typeof item === "object" ? JSON.stringify(item) : item)).join("\n") : displayValue(value))}</textarea>`;
@@ -834,7 +915,29 @@ function fieldHtml(node, key, defn) {
     control = `<input type="${type}" ${common} ${step} value="${esc(value)}" placeholder="${ghost ? `Default: ${esc(displayValue(fallback) || "blank")}` : ""}" />`;
   }
   const wrapper = defn?.type === "toggle" ? "div" : "label";
-  return `<${wrapper} class="field ${active ? "" : "gated-off"}"><span class="field-label">${esc(label)}${required ? '<span class="required">required</span>' : ""}${ghost ? '<span class="default-badge">default</span>' : ""}</span>${control}${hint ? `<small class="field-help">${esc(hint)}</small>` : ""}</${wrapper}>`;
+  // Gated fields are hidden entirely rather than merely dimmed: a field that
+  // does not apply to the selected mode must not show up in the inspector.
+  return `<${wrapper} class="field ${active ? "" : "gated-hidden"}"><span class="field-label">${esc(label)}${required ? '<span class="required">required</span>' : ""}${ghost ? '<span class="default-badge">default</span>' : ""}</span>${control}${hint ? `<small class="field-help">${esc(hint)}</small>` : ""}</${wrapper}>`;
+}
+
+function gateSourceKeys(node) {
+  const keys = new Set();
+  for (const defn of Object.values(node?.schema || {})) {
+    const raw = defn?.gated_by;
+    if (raw) {
+      (Array.isArray(raw) ? raw : [raw]).forEach((key) => keys.add(key));
+    }
+    if (defn?.gate_values && typeof defn.gate_values === "object") {
+      Object.keys(defn.gate_values).forEach((key) => keys.add(key));
+    }
+  }
+  return keys;
+}
+
+function refreshGates(node, key) {
+  // Changing the model changes the available class names, so rebuild the
+  // inspector's class dropdowns along with the usual gate visibility.
+  if (key === "vision_model" || gateSourceKeys(node).has(key)) renderInspector();
 }
 
 
@@ -1352,6 +1455,27 @@ function handleInspectorChange(event) {
     renameCamera(node, target.value);
     return;
   }
+  const classKey = target.dataset.classKey;
+  if (classKey) {
+    const defn = definition(node, classKey);
+    const valueField =
+      Object.keys(defn?.fields || {}).find((field) => field !== "class_name") ||
+      "size_in";
+    const rows = [];
+    target.closest(".class-list")?.querySelectorAll("[data-class-row]").forEach((row) => {
+      const name = row.querySelector("[data-class-name]")?.value || "";
+      const raw = row.querySelector("[data-class-value]")?.value;
+      if (!name) return;
+      rows.push({ class_name: name, [valueField]: raw === "" ? "" : Number(raw) });
+    });
+    const liveEdit =
+      state.settingEdit?.nodeId === node.id &&
+      state.settingEdit?.key === classKey;
+    state.settingEdit = null;
+    writeSetting(node, classKey, rows, liveEdit ? { push: false } : {});
+    refreshGates(node, classKey);
+    return;
+  }
   const range = target.closest("[data-range-index]");
   const key =
     target.dataset.settingKey ||
@@ -1371,12 +1495,14 @@ function handleInspectorChange(event) {
     const values = Array.isArray(current) ? [...current] : ["", ""];
     values[Number(range.dataset.rangeIndex)] = Number(range.value);
     writeSetting(node, key, values, writeOptions);
+    refreshGates(node, key);
     return;
   }
   if (target.type === "checkbox" && defn.type === "toggle") {
     writeSetting(node, key, target.checked, writeOptions);
     const label = target.closest(".toggle-row")?.querySelector("span:last-child");
     if (label) label.textContent = target.checked ? "On" : "Off";
+    refreshGates(node, key);
     return;
   }
   if (target.tagName === "SELECT") {
@@ -1384,15 +1510,39 @@ function handleInspectorChange(event) {
       const fallback = defaultFor(node, key);
       writeSetting(node, key, deep(fallback), writeOptions);
       target.value = String(fallback ?? "");
+      refreshGates(node, key);
       return;
     }
     writeSetting(node, key, target.value, writeOptions);
+    refreshGates(node, key);
     return;
   }
   writeSetting(node, key, target.value, writeOptions);
+  refreshGates(node, key);
 }
 
 function handleInspectorClick(event) {
+  const classAdd = event.target.closest("[data-class-add]");
+  const classRemove = event.target.closest("[data-class-remove]");
+  if (classAdd || classRemove) {
+    const node = selectedNode();
+    if (node) {
+      const key = (classAdd || classRemove).dataset.classKey;
+      const defn = definition(node, key);
+      const valueField =
+        Object.keys(defn?.fields || {}).find((field) => field !== "class_name") ||
+        "size_in";
+      const rows = Array.isArray(node.settings[key]) ? [...node.settings[key]] : [];
+      if (classAdd) {
+        rows.push({ class_name: classNamesForNode(node)[0] || "", [valueField]: 0 });
+      } else {
+        rows.splice(Number(classRemove.dataset.classRemove), 1);
+      }
+      writeSetting(node, key, rows);
+      renderInspector();
+    }
+    return;
+  }
   const source = event.target.closest("[data-utility-source]");
   if (source) {
     const node = selectedNode();
@@ -2417,6 +2567,7 @@ function cacheElements() {
 async function boot() {
   cacheElements();
   bindEvents();
+  await loadModels();
   renderPalette();
   updateDirtyText();
   try {

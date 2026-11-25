@@ -772,6 +772,9 @@
 }
 #editor-page .field-help { display: block; margin-top: 3px; color: var(--text-muted); font-size: 0.62rem; line-height: 1.35; }
 #editor-page .gated-off { opacity: 0.5; }
+#editor-page .gated-hidden { display: none; }
+#editor-page .class-list { display: flex; flex-direction: column; gap: 4px; }
+#editor-page .class-row { display: grid; grid-template-columns: 1fr 88px auto; gap: 4px; align-items: center; }
 
 #editor-page input[type="text"],
 #editor-page input[type="number"],

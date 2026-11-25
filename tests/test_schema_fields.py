@@ -3,6 +3,7 @@ import unittest
 
 from iSpy.config.schema_fields import (
     completion_for_schema,
+    gate_is_active,
     required_setting_keys,
     setting_is_required,
 )
@@ -128,6 +129,70 @@ class RequiredSettingRuleTests(unittest.TestCase):
         # defaults have to be confirmed by an explicit settings value.
         payload = completion_for_schema(schema, {})
         self.assertEqual(payload["required"], ["quantize", "dataset"])
+
+    def test_value_aware_gate_uses_select_value(self):
+        schema = {
+            "z_mode": {"type": "select", "default": "ground_plane"},
+            "object_heights": {
+                "type": "list",
+                "gated_by": "z_mode",
+                "gate_values": {"z_mode": "ground_plane"},
+            },
+            "object_sizes": {
+                "type": "list",
+                "gated_by": "z_mode",
+                "gate_values": {"z_mode": ["size_based", "auto"]},
+            },
+        }
+        heights = schema["object_heights"]
+        sizes = schema["object_sizes"]
+        self.assertTrue(gate_is_active(schema, {}, heights))
+        self.assertTrue(gate_is_active(schema, {"z_mode": "ground_plane"}, heights))
+        self.assertFalse(gate_is_active(schema, {"z_mode": "size_based"}, heights))
+        self.assertTrue(gate_is_active(schema, {"z_mode": "size_based"}, sizes))
+        self.assertFalse(gate_is_active(schema, {"z_mode": "ground_plane"}, sizes))
+        required = required_setting_keys(schema, {"z_mode": "size_based"})
+        self.assertNotIn("object_heights", required)
+        self.assertIn("object_sizes", required)
+
+    def test_hidden_gate_source_cannot_activate_later_fields(self):
+        schema = {
+            "optimize": {
+                "type": "select",
+                "default": "off",
+                "options": ["auto", "onnx", "off"],
+            },
+            "quantize": {
+                "type": "toggle",
+                "default": False,
+                "gated_by": "optimize",
+                "gate_values": {"optimize": ["auto"]},
+            },
+            "dataset": {
+                "type": "browse",
+                "nullable": True,
+                "gated_by": "quantize",
+            },
+        }
+        # A stale stored quantize value must not reveal the folder once the
+        # conversion target is one that cannot be quantized.
+        settings = {"optimize": "onnx", "quantize": True}
+        self.assertFalse(gate_is_active(schema, settings, schema["quantize"]))
+        self.assertFalse(gate_is_active(schema, settings, schema["dataset"]))
+        self.assertTrue(
+            gate_is_active(
+                schema,
+                {"optimize": "auto", "quantize": True},
+                schema["dataset"],
+            )
+        )
+
+    def test_calibration_only_field_is_never_required(self):
+        schema = {
+            "sizes": {"type": "list", "calibration_only": True},
+        }
+        self.assertFalse(setting_is_required(schema, "sizes", {}))
+        self.assertEqual(required_setting_keys(schema, {}), [])
 
     def test_required_progress_counts_only_required_fields(self):
         schema = {

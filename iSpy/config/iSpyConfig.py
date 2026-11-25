@@ -47,6 +47,10 @@ _CAMERA_CORE_KEYS = {
     "trackers",
 }
 
+# Old configs carried a routing label that no longer has a consumer. Drop it
+# during normalization rather than letting it leak into pipeline settings.
+_LEGACY_CAMERA_KEYS = ("subsystem",)
+
 _CAMERA_TYPE_KEYS = (
     "camera_type",
     "tello_ip",
@@ -250,12 +254,16 @@ def get_pipeline_settings(cam_entry: dict) -> dict:
     return {
         k: v
         for k, v in cam_entry.items()
-        if k not in _CAMERA_CORE_KEYS and k != "pipeline"
+        if k not in _CAMERA_CORE_KEYS
+        and k not in _LEGACY_CAMERA_KEYS
+        and k != "pipeline"
     }
 
 def normalize_camera_entry(cam_entry: dict) -> dict:
     if not isinstance(cam_entry, dict):
         return cam_entry
+    for legacy_key in _LEGACY_CAMERA_KEYS:
+        cam_entry.pop(legacy_key, None)
     p = cam_entry.get("pipeline")
     if isinstance(p, dict):
         settings = p.get("settings")
@@ -342,7 +350,7 @@ class iSpyConfig:
                     },
                     "yaw": 0,
                     "pitch": _default_camera_pitch(),
-                    "height": 1.0,
+                    "height": 0,
                     "x": 0,
                     "y": 0,
                     "pipeline": {

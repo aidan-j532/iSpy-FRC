@@ -7,7 +7,7 @@ import cv2
 import numpy as np
 
 from iSpy import units as unit_packs
-from iSpy.config.iSpyConfig import iSpyCameraConfig, iSpyConfig, unit_to_inches
+from iSpy.config.iSpyConfig import iSpyCameraConfig, iSpyConfig
 from iSpy.vision import calibration as cam_calibration
 from iSpy.vision import triangulation
 from iSpy.vision.Object import Object
@@ -327,15 +327,24 @@ class HSVDetectionPipeline(VisionPipeline):
         self._pending_persist: dict = {}
 
         try:
-            self.camera_yaw = camera_config.get("yaw", 0.0)
-            self.camera_pitch_angle = camera_config.get("pitch", 0.0)
-
             _pos_unit = config.get("unit", "frc")
-            self.camera_height = unit_to_inches(
-                camera_config.get("height", 0.0), _pos_unit
+            (
+                self.camera_x,
+                self.camera_y,
+                self.camera_height,
+            ) = unit_packs.native_point_from_published_input(
+                (
+                    camera_config.get("x", 0.0),
+                    camera_config.get("y", 0.0),
+                    camera_config.get("height", 0.0),
+                ),
+                _pos_unit,
             )
-            self.camera_x = unit_to_inches(camera_config.get("x", 0.0), _pos_unit)
-            self.camera_y = unit_to_inches(camera_config.get("y", 0.0), _pos_unit)
+            self.camera_yaw, self.camera_pitch_angle = unit_packs.native_camera_angles(
+                _pos_unit,
+                camera_config.get("yaw", 0.0),
+                camera_config.get("pitch", 0.0),
+            )
 
             calib = camera_config.get("calibration", {}) or {}
             self.fov = calib.get("fov", 0.0)

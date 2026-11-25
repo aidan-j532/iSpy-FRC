@@ -1,3 +1,4 @@
+import base64
 import logging
 import time
 from pathlib import Path
@@ -29,8 +30,32 @@ from iSpy.web.modules.editor import EditorModule
 from iSpy.web.modules.support import SupportModule
 
 _WEB_ROOT = Path(__file__).resolve().parent.parent
+_LOADING_ICON_PATH = _WEB_ROOT / "static" / "loading.svg"
+_LOADING_ICON_SRC: str | None = None
 
 _ALWAYS_UPDATE = {"health", "rollback"}
+
+
+def _loading_icon_src() -> str:
+    """Return the loading eye as an inline data URI instead of a static URL.
+
+    The connection-lost overlay is created at the moment the vision process is
+    unreachable, so a request for /static/loading.svg can fail (the supervisor
+    does not serve static files).  Inlining the bytes keeps the icon available
+    even after the server that produced the page is gone.
+    """
+    global _LOADING_ICON_SRC
+    if _LOADING_ICON_SRC is None:
+        try:
+            raw = _LOADING_ICON_PATH.read_bytes()
+        except OSError:
+            _LOADING_ICON_SRC = "/static/loading.svg"
+        else:
+            _LOADING_ICON_SRC = (
+                "data:image/svg+xml;base64," + base64.b64encode(raw).decode("ascii")
+            )
+    return _LOADING_ICON_SRC
+
 
 def _get_version() -> str:
     return __version__
@@ -209,7 +234,11 @@ class iSpyWebApp:
             admin = bool(config.get("admin")) if config is not None else False
         except Exception:
             admin = False
-        return {"admin": admin, "is_admin": admin}
+        return {
+            "admin": admin,
+            "is_admin": admin,
+            "loading_icon_src": _loading_icon_src(),
+        }
 
 def create_app(cameras, config) -> iSpyWebApp:
     return iSpyWebApp(cameras, config)

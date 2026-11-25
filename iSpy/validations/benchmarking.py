@@ -826,7 +826,6 @@ def _benchmark_stream(
         "x": 0,
         "y": 0,
         "grayscale": False,
-        "subsystem": "bench",
         "calibration": {
             "distance": 1.0,
             "game_piece_size": 1.0,

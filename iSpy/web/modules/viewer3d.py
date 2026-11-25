@@ -109,12 +109,13 @@ class Viewer3DModule(WebModule):
                     "vis_type": getattr(obj, "vis_type", "generic"),
                     "vis_meta": getattr(obj, "vis_meta", {}) or {},
                 }
-            obj_entry["num_keypoints"] = num_kpts
             kpts = obj_entry.get("keypoints_3d")
             if kpts is None:
                 kpts = getattr(obj, "keypoints_3d", None)
                 if kpts is not None:
                     obj_entry["keypoints_3d"] = kpts
+            obj_entry = unit_packs.published_detection(obj_entry, self._unit())
+            obj_entry["num_keypoints"] = num_kpts
             self._latest_objects.append(obj_entry)
 
     def _camera_display_name(self, cam) -> str:
@@ -159,10 +160,18 @@ class Viewer3DModule(WebModule):
                 ),
                 unit,
             )
-            roll, pitch, yaw = self._camera_orientation(
+            native_yaw, native_pitch = unit_packs.native_camera_angles(
+                unit,
                 cfg.get("yaw", 0) or 0,
                 cfg.get("pitch", 0) or 0,
+            )
+            roll, pitch, yaw = self._camera_orientation(
+                native_yaw,
+                native_pitch,
                 viewer,
+            )
+            roll, pitch, yaw = unit_packs.published_euler_from_native(
+                roll, pitch, yaw, unit
             )
             self.add_overlay(
                 f"camera:{name}",

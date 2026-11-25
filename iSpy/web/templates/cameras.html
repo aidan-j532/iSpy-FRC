@@ -498,6 +498,7 @@ const camerasConn = connTracker(2);
 let pipelineSchemas = {};
 const CAMERA_ADMIN = {{ editor_admin | tojson }};
 let cameraSchemas = {}; // camera_type -> config_schema() from /api/camera_schemas
+let knownModels = [];   // /api/models cache - carries each model's detected class names
 const camModal = {
   mode: 'add',       // 'add' | 'edit'
   data: null,        // camera config entry (edit) or null (add)
@@ -506,13 +507,14 @@ const camModal = {
   flow: { index: 0 }, // index into the modal's stepped section flow
   profileTab: 'new', // 'new' | 'load' - model profile tabs on model-backed pipelines
   profiles: [],      // /api/model_profiles/<pipeline> items
+  classNames: [],    // detected classes of the camera's vision model
 };
 
 /* Common (non-schema) field definitions */
 
 const COMMON_SECTIONS = [
   { title: 'Mount & Location', fields: ['x', 'y', 'height', 'yaw', 'pitch'] },
-  { title: 'Capture', fields: ['subsystem', 'grayscale', 'exposure_time', 'gain', 'capture_fps', 'fps_cap'] },
+  { title: 'Capture', fields: ['grayscale', 'capture_fps', 'fps_cap'] },
 ];
 
 let _globalUnit = 'frc';
@@ -546,15 +548,12 @@ const COMMON_FIELDS = {
   tello_ip: { label: 'Tello IP', type: 'text', default: '192.168.10.1', help: 'IP address of the Tello drone access point.' },
   tello_command_port: { label: 'Command Port', type: 'number', default: 8889, help: 'UDP port for Tello AT commands.' },
   tello_video_port: { label: 'Video Port', type: 'number', default: 11111, help: 'Local UDP port for Tello H.264 video stream.' },
-  x: { label: 'X offset', type: 'number', step: 0.01, unit: _posUnit(), default: 0 },
-  y: { label: 'Y offset', type: 'number', step: 0.01, unit: _posUnit(), default: 0 },
+  x: { label: 'X offset', type: 'number', step: 0.01, unit: _posUnit(), default: 0, help: 'Camera position in the active unit pack frame. With frc (WPILib): +X is forward. With metric/imperial: +X is right.' },
+  y: { label: 'Y offset', type: 'number', step: 0.01, unit: _posUnit(), default: 0, help: 'Camera position in the active unit pack frame. With frc (WPILib): +Y is left. With metric/imperial: +Y is forward.' },
   height: { label: 'Mount height', type: 'number', step: 0.01, unit: _posUnit(), default: 0, help: 'Height of the camera above the ground plane. Feeds the triangulation ray origin - this is the field pipelines actually use.' },
-  yaw: { label: 'Yaw', type: 'number', step: 0.1, unit: 'deg', default: 0, help: 'Horizontal rotation. Positive angles turn the camera right.' },
-  pitch: { label: 'Pitch', type: 'number', step: 0.1, unit: 'deg', default: 0, help: 'Vertical tilt. Positive tilts the camera down toward the field.' },
-  subsystem: { label: 'Subsystem', type: 'select', options: ['field', 'robot', 'other'], default: 'field' },
+  yaw: { label: 'Yaw', type: 'number', step: 0.1, unit: 'deg', default: 0, help: 'Horizontal rotation in the active unit pack\'s frame. With frc (WPILib): 0 faces forward (+X) and positive turns left (CCW). With metric/imperial: 0 faces forward (+Y) and positive turns right.' },
+  pitch: { label: 'Pitch', type: 'number', step: 0.1, unit: 'deg', default: 0, help: 'Vertical tilt. Positive tilts the camera down in every built-in pack.' },
   grayscale: { label: 'Grayscale', type: 'boolean', default: false, help: 'Convert frames to grayscale before processing (slightly faster).' },
-  exposure_time: { label: 'Exposure', type: 'number', step: 1, unit: '\u00b5s', nullable: true, help: 'Fixed exposure in microseconds. Leave empty for the camera default.' },
-  gain: { label: 'Gain', type: 'number', step: 1, nullable: true, help: 'Fixed sensor gain. Leave empty for the camera default.' },
   capture_fps: { label: 'Capture FPS', type: 'number', step: 1, nullable: true, help: 'Rate requested from the camera. Leave empty to use the FPS cap, or the camera default. Set 60+ for high-speed modes.' },
   fps_cap: { label: 'Processed FPS cap', type: 'number', step: 1, nullable: true, help: 'Maximum processed frames per second, applied after capture. Leave empty for uncapped.' },
 };
@@ -598,13 +597,85 @@ function effectiveValue(key) {
 function modelValue(source) {
   if (!source) return '';
   if (typeof source === 'object') source = source.source_pt || source.file_path || '';
-  return String(source || '').split('/').pop();
+  return String(source || '').split(/[\\/]/).pop();
+}
+
+async function loadKnownModels() {
+  try {
+    const data = await fetch('/api/models').then(r => r.json());
+    knownModels = data.models || [];
+  } catch (e) {
+    knownModels = [];
+  }
+  return knownModels;
+}
+
+function classNamesFromModel(model) {
+  const names = model && model.names;
+  if (!names) return [];
+  const entries = Array.isArray(names)
+    ? names.map((name, i) => [i, name])
+    : Object.entries(names);
+  return entries
+    .sort((a, b) => Number(a[0]) - Number(b[0]))
+    .map(([, name]) => String(name || '').trim())
+    .filter(Boolean);
+}
+
+function classNamesForModel(ref) {
+  const candidates = (ref && typeof ref === 'object')
+    ? [ref.source_pt, ref.file_path]
+    : [ref];
+  for (const candidate of candidates) {
+    const name = modelValue(candidate);
+    const model = knownModels.find(m => m.name === name);
+    if (model) return classNamesFromModel(model);
+  }
+  return [];
+}
+
+function fillClassSelect(select, value) {
+  const classes = Array.isArray(select._classes) ? select._classes : [];
+  const selected = value == null ? '' : String(value);
+  select.innerHTML = '';
+  const placeholder = document.createElement('option');
+  placeholder.value = '';
+  placeholder.textContent = classes.length ? 'Select class...' : 'No classes detected';
+  select.appendChild(placeholder);
+  classes.forEach(name => {
+    const option = document.createElement('option');
+    option.value = name;
+    option.textContent = name;
+    select.appendChild(option);
+  });
+  let savedOption = false;
+  if (selected && !classes.includes(selected)) {
+    // Keep values from older configs visible even if the current model has
+    // no matching class (or no metadata at all).
+    const option = document.createElement('option');
+    option.value = selected;
+    option.textContent = selected + ' (saved)';
+    select.appendChild(option);
+    savedOption = true;
+  }
+  select.value = (classes.includes(selected) || savedOption) ? selected : '';
+}
+
+function refreshModalClassNames() {
+  const input = $id(fieldId('vision_model'));
+  camModal.classNames = classNamesForModel(
+    input && input.value ? input.value : effectiveValue('vision_model'));
+  document.querySelectorAll('#camera-modal-body select.list-cell[data-field="class_name"]')
+    .forEach(sel => { sel._classes = camModal.classNames.slice(); fillClassSelect(sel, sel.value); });
 }
 
 function splitSchema(schema) {
   const out = { model: [], pipeline: [], optimization: [] };
   Object.entries(schema || {}).forEach(([key, raw]) => {
     const def = Object.assign({}, raw || {});
+    // Calibration-only fields (e.g. per-class sizes) live in the Calibrate
+    // wizard, not in the pipeline settings flow.
+    if (def.calibration_only) return;
     if (def.type === 'model') { out.model.push([key, def]); return; }
     const isMasterToggle = def.type === 'toggle' && (def.optimize_toggle || def.quantization);
     if (isMasterToggle) { out.pipeline.push([key, def]); return; }
@@ -626,10 +697,54 @@ function syncOptimization() {
   body.querySelectorAll('[data-gated="optimization"]').forEach(node => {
     node.classList.toggle('camera-hidden', !on);
   });
-  // field-level gates: only show while their master toggle is checked
-  body.querySelectorAll('[data-gated-by]').forEach(node => {
-    const toggle = $id(fieldId(node.dataset.gatedBy));
-    node.classList.toggle('camera-hidden', !toggle || !toggle.checked);
+  syncFieldGates();
+}
+
+function gateFieldActive(key, seen = new Set()) {
+  const field = camModal.fields.get(key);
+  const def = field && field.def;
+  if (!def) return true;
+  if (seen.has(key)) return true;
+  const chain = new Set(seen).add(key);
+  const gates = [];
+  if (def.gated_by) {
+    (Array.isArray(def.gated_by) ? def.gated_by : [def.gated_by])
+      .forEach(name => { if (!gates.includes(name)) gates.push(name); });
+  }
+  const values = (def.gate_values && typeof def.gate_values === 'object')
+    ? def.gate_values : {};
+  Object.keys(values).forEach(name => { if (!gates.includes(name)) gates.push(name); });
+  if (!gates.length) return true;
+  return gates.every(name => {
+    // A hidden source field cannot keep later fields visible. A stale
+    // checked "Quantize model" must not reveal its folder after "Convert"
+    // switches to a target that cannot be quantized.
+    const source = camModal.fields.get(name);
+    if (source && (source.def.gated_by || source.def.gate_values) &&
+        !gateFieldActive(name, chain)) return false;
+    const actual = readField(name);
+    if (Object.prototype.hasOwnProperty.call(values, name)) {
+      const expected = values[name];
+      return Array.isArray(expected) ? expected.includes(actual) : expected === actual;
+    }
+    return !!actual;
+  });
+}
+
+// Field-level visibility: gated_by keeps the old truthy-toggle meaning, while
+// gate_values makes a field conditional on a select value (e.g. z_mode).
+function syncFieldGates() {
+  const body = $id('camera-modal-body');
+  if (!body) return;
+  body.querySelectorAll('[data-field-key]').forEach(row => {
+    const key = row.dataset.fieldKey;
+    const field = camModal.fields.get(key);
+    const def = field && field.def;
+    if (!def || !(def.gated_by || def.gate_values)) return;
+    const active = gateFieldActive(key);
+    row.classList.toggle('camera-hidden', !active);
+    const control = field.el;
+    if (control && 'disabled' in control) control.disabled = !active;
   });
 }
 
@@ -669,14 +784,22 @@ function appendSchemaListRow(tbody, key, rowData, fields) {
   Object.keys(fields).forEach(fk => {
     const fdef = fields[fk] || {};
     const td = document.createElement('td');
-    const input = document.createElement('input');
+    const v = rowData ? rowData[fk] : (fdef.default != null ? fdef.default : '');
+    let input;
+    if (fdef.classes && camModal.classNames.length) {
+      // Class names come from the selected model's metadata - no hand typing.
+      input = document.createElement('select');
+      input._classes = camModal.classNames.slice();
+      fillClassSelect(input, v);
+    } else {
+      input = document.createElement('input');
+      input.type = fdef.type === 'number' ? 'number' : 'text';
+      if (fdef.step != null) input.step = fdef.step;
+      input.value = v == null ? '' : String(v);
+    }
     input.className = 'form-input list-cell';
     input.dataset.field = fk;
-    input.dataset.fieldType = fdef.type || 'text';
-    input.type = fdef.type === 'number' ? 'number' : 'text';
-    if (fdef.step != null) input.step = fdef.step;
-    const v = rowData ? rowData[fk] : (fdef.default != null ? fdef.default : '');
-    input.value = v == null ? '' : String(v);
+    input.dataset.fieldType = fdef.classes ? 'select' : (fdef.type || 'text');
     td.appendChild(input);
     tr.appendChild(td);
   });
@@ -947,8 +1070,14 @@ function buildField(key, def, source) {
 
   if (def.gated_by) row.dataset.gatedBy = def.gated_by;
   row.dataset.fieldKey = key;
-  control.addEventListener('input', () => row.classList.remove('field-invalid'));
-  control.addEventListener('change', () => row.classList.remove('field-invalid'));
+  control.addEventListener('input', () => {
+    row.classList.remove('field-invalid');
+    syncFieldGates();
+  });
+  control.addEventListener('change', () => {
+    row.classList.remove('field-invalid');
+    syncFieldGates();
+  });
 
   camModal.fields.set(key, { el: control, def, source });
   return row;
@@ -1159,7 +1288,6 @@ async function onDeviceChanged() {
     setFieldValue('height', profile.height ?? 0);
     setFieldValue('yaw', profile.yaw ?? 0);
     setFieldValue('pitch', profile.pitch ?? 0);
-    setFieldValue('subsystem', profile.subsystem || 'field');
     setFieldValue('grayscale', !!profile.grayscale);
   } catch (e) { /* no profile saved for this device yet */ }
 }
@@ -1180,6 +1308,7 @@ async function openCameraModal(mode, arg) {
   }
   await loadPipelines();
   await loadCameraSchemas();
+  await loadKnownModels();
 
   $id('camera-modal-title').textContent = mode === 'add' ? 'Add Camera' : 'Edit Camera';
   $id('camera-modal-note').style.display = mode === 'add' ? 'none' : '';
@@ -1472,6 +1601,7 @@ function renderPipelineSections() {
     setFieldValue(key, value == null ? schemaDef.default : value);
   });
   syncOptimization();
+  syncFieldGates();
 }
 
 function setFieldModelValue(key) {
@@ -1480,6 +1610,7 @@ function setFieldModelValue(key) {
   const name = modelValue(effectiveValue(key));
   input.value = name;
   input.dataset.original = name;
+  refreshModalClassNames();
 }
 
 /* model-backed pipelines offer New/Load Profile. both tabs share one form state,
@@ -1551,11 +1682,13 @@ function loadProfileByName(name) {
       if (!field) return;
       field.el.value = modelValue(v);
       field.el.dataset.original = field.el.value;
+      refreshModalClassNames();
     } else {
       setFieldValue(k, v);
     }
   });
   showToast(`Loaded profile "${name}"`, 'success');
+  syncFieldGates();
   setProfileTab('new');
   $id('camera-modal-body').scrollIntoView({ block: 'start' });
 }
@@ -1641,10 +1774,7 @@ function fillCommonValues() {
   setFieldValue('height', src.height ?? 0);
   setFieldValue('yaw', src.yaw ?? 0);
   setFieldValue('pitch', src.pitch ?? 0);
-  setFieldValue('subsystem', src.subsystem || 'field');
   setFieldValue('grayscale', src.grayscale ?? false);
-  setFieldValue('exposure_time', src.exposure_time);
-  setFieldValue('gain', src.gain);
   setFieldValue('capture_fps', src.capture_fps);
   setFieldValue('fps_cap', src.fps_cap);
   if (camModal.mode === 'edit') {
@@ -1701,12 +1831,12 @@ async function submitCameraModal() {
   payload.name = name;
   payload.pipeline = { name: camModal.pipeline, settings: {} };
 
-  ['x', 'y', 'height', 'yaw', 'pitch', 'subsystem'].forEach(k => {
+  ['x', 'y', 'height', 'yaw', 'pitch'].forEach(k => {
     const v = readField(k);
     if (v != null) payload[k] = v;
   });
   payload.grayscale = !!readField('grayscale');
-  ['exposure_time', 'gain', 'capture_fps', 'fps_cap'].forEach(k => {
+  ['capture_fps', 'fps_cap'].forEach(k => {
     const v = readField(k);
     payload[k] = (v === '' || v == null) ? null : Number(v);
   });
@@ -1738,6 +1868,9 @@ function collectSchemaFields(payload) {
   const settings = payload.pipeline.settings;
   camModal.fields.forEach((field, key) => {
     if (field.source !== 'schema') return;
+    // A field hidden by its gate does not apply to the selected mode - don't
+    // write a stale value into settings just because the form rendered it.
+    if (!gateFieldActive(key)) return;
     const schemaDef = schema[key] || {};
     const modelPayload = modelPayloadField(field.el, schemaDef, camModal.mode === 'edit');
     if (modelPayload) { settings[key] = modelPayload; return; }
@@ -1775,6 +1908,8 @@ function prefillFirstModel() {
     if (models.length) {
       input.value = models[0].name;
       input.dataset.original = models[0].name;
+      knownModels = models;
+      refreshModalClassNames();
     }
   }).catch(() => {});
 }
@@ -1932,6 +2067,7 @@ async function uploadModelFromPicker() {
     const target = $id(modelPickerTarget);
     if (target) {
       target.value = name;
+      refreshModalClassNames();
     }
     showToast('Model uploaded', 'success');
     closeModelPicker();
@@ -1971,6 +2107,7 @@ async function openModelPicker(inputId) {
         const input = $id(modelPickerTarget);
         if (input) {
           input.value = m.name;
+          refreshModalClassNames();
         }
         closeModelPicker();
       };
@@ -2300,9 +2437,18 @@ const TUNING_FIELDS = {
   white_balance: { label: 'White balance', type: 'slider', min: -100, max: 100, step: 1, default: 0, help: 'Fix a warm/yellow cast by sliding positive (adds blue, removes red). Negative warms the image.' },
   tint: { label: 'Tint', type: 'slider', min: -100, max: 100, step: 1, default: 0, help: 'Green/magenta balance. Positive adds magenta, negative adds green.' },
   gamma: { label: 'Gamma', type: 'slider', min: 0.3, max: 3.0, step: 0.05, default: 1.0, help: 'Gamma curve. 1.0 is neutral, lower brightens shadows, higher deepens them.' },
-  exposure_time: { label: 'Exposure', type: 'slider', min: 1, max: 100000, step: 1, default: 100, unit: '\u00b5s', help: 'Fixed exposure in microseconds.' },
-  gain: { label: 'Gain', type: 'slider', min: 0, max: 1024, step: 1, default: 200, help: 'Sensor gain. Higher brightens but adds noise.' },
 };
+
+// Driver-level exposure controls are deliberately not editable here. The
+// backend still honours them when hand-set in the config, so never round-trip
+// unknown tuning keys into a save.
+function tuningValuesFrom(data) {
+  const out = {};
+  Object.keys(TUNING_FIELDS).forEach(k => {
+    if (data && data[k] !== undefined) out[k] = data[k];
+  });
+  return out;
+}
 
 let tuningState = { camera: null, values: {}, dirty: false };
 let tuningTimer = null;
@@ -2395,7 +2541,7 @@ async function saveTuning() {
     const r = await fetch(`/api/cameras/tuning/${encodeURIComponent(tuningState.camera)}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(tuningState.values),
+      body: JSON.stringify(tuningValuesFrom(tuningState.values)),
     });
     const j = await r.json();
     if (!r.ok) throw new Error(j.error || 'Save failed');
@@ -2419,7 +2565,7 @@ async function loadTuning(camera) {
     if (!r.ok || !j.values) throw new Error(j.error || 'Failed to load tuning');
     // prefer the running camera's live values when present so the sliders
     // show what is actually applied right now
-    tuningState.values = Object.assign(tuningDefaults(), j.live || j.values);
+    tuningState.values = Object.assign(tuningDefaults(), tuningValuesFrom(j.live || j.values));
     renderTuning();
     if (status) { status.className = 'tune-status'; status.textContent = ''; }
   } catch (e) {
@@ -2695,7 +2841,9 @@ function setRefreshRate() {
 const calibrationState = {
   camera: null,      // camera key (name) used for the API and the raw feed
   pipeline: null,    // camera's pipeline name - decides which wizard sections to run
-  sections: [],      // ['charuco' | 'focal' | 'pnp' | ...] enabled calibration tabs
+  data: null,        // settings/mount/unit data from the calibration GET
+  classNames: [],    // detected classes of this camera's vision model
+  sections: [],      // ['charuco' | 'focal' | 'pnp' | 'ground_plane' | ...] enabled tabs
   activeSection: null, // currently visible tab in the wizard
   frozen: false,
   frame: null,       // ImageData of the frozen frame (focal mode)
@@ -2727,6 +2875,7 @@ function calibrationSectionLabel(s) {
     charuco: 'ChArUco Intrinsics',
     focal: 'Focal / FOV',
     pnp: 'Pose Keypoints',
+    ground_plane: 'Ground Plane / Mount',
   }[s] || String(s);
 }
 
@@ -3013,13 +3162,26 @@ async function openCalibrationWizardFor(name) {
     if (pipeline && typeof pipeline === 'object') pipeline = pipeline.name;
     calibrationState.camera = name;
     calibrationState.pipeline = pipeline || 'object_detection';
-    // pipelineSchemas only loads when the Add/Edit modal opens - make sure we
-    // have the calibration_sections declared by the pipeline before building tabs.
-    if (!Object.keys(pipelineSchemas).length) await loadPipelines();
-    let sections = calibrationSectionsFor(calibrationState.pipeline);
-  // object_detection runs either a detector or a pose model. pose models want the
-  // keypoint xyz (pnp) tab instead of focal/fov, so ask the backend which applies
-    if (sections.includes('focal') || sections.includes('pnp')) {
+    // The backend knows the active depth mode, so it decides which tabs apply.
+    // Fall back to the static pipeline declaration for older backends.
+    let info = null;
+    try {
+      info = await fetch(`/api/cameras/calibration/${encodeURIComponent(name)}`).then(r => r.json());
+    } catch (e) {}
+    calibrationState.data = info || {};
+    await loadKnownModels();
+    calibrationState.classNames = classNamesForModel(
+      (info || {}).settings && info.settings.vision_model);
+    let sections = (info && Array.isArray(info.sections))
+      ? info.sections.slice()
+      : null;
+    if (!sections) {
+      if (!Object.keys(pipelineSchemas).length) await loadPipelines();
+      sections = calibrationSectionsFor(calibrationState.pipeline);
+    }
+    // object_detection runs either a detector or a pose model. pose models need
+    // the keypoint xyz (pnp) tab (and no focal/FOV tab), so ask the backend.
+    if (calibrationState.pipeline === 'object_detection') {
       try {
         const p = await fetch(`/api/cameras/calibration/${encodeURIComponent(name)}/pnp`).then(r => r.json());
         if (!p.model_error && p.num_keypoints) {
@@ -3085,6 +3247,9 @@ function openCalibrationWizard() {
 }
 
 function switchCalibrationSection(s) {
+  if (calibrationState.activeSection === 'ground_plane' && s !== 'ground_plane') {
+    window.calibration3d?.dispose();
+  }
   calibrationState.activeSection = s;
   document.querySelectorAll('#calibration-tabs .settings-tab').forEach(b => {
     b.classList.toggle('active', b.textContent === calibrationSectionLabel(s));
@@ -3104,6 +3269,8 @@ function renderCalibrationSection(s, panel) {
     renderFocalCalibration(panel);
   } else if (s === 'pnp') {
     renderPnpSectionIfApplicable(panel);
+  } else if (s === 'ground_plane') {
+    renderGroundPlaneCalibration(panel);
   } else {
     panel.innerHTML = '<div class="calib-section"><div class="calib-section-title">Not Applicable</div><div class="calib-status">This calibration section is not available.</div></div>';
   }
@@ -3113,9 +3280,12 @@ function closeCalibrationWizard() {
   const camera = calibrationState.camera;
   $id('calibration-modal').style.display = 'none';
   $id('calibration-body').innerHTML = '';
+  window.calibration3d?.dispose();
   $id('calibration-pipeline-badge').classList.remove('visible');
   calibrationState.camera = null;
   calibrationState.pipeline = null;
+  calibrationState.data = null;
+  calibrationState.classNames = [];
   calibrationState.sections = [];
   calibrationState.activeSection = null;
   calibrationState.canvas = null;
@@ -3130,6 +3300,34 @@ function closeCalibrationWizard() {
 
 function renderFocalCalibration(body) {
   body.innerHTML = focalKnownBody();
+  if (showFocalClassSizes()) {
+    focalClassSizeRows((calibrationState.data || {}).settings).forEach(row =>
+      appendFocalClassSizeRow(row.class_name, row.size_in));
+  }
+}
+
+// Object detection sizes are configured here, not in the pipeline editor.
+function showFocalClassSizes() {
+  const data = calibrationState.data || {};
+  return calibrationState.pipeline === 'object_detection' &&
+    (data.z_mode || 'ground_plane') === 'size_based';
+}
+
+function focalClassSizesHtml() {
+  return `
+    <div class="calib-section">
+      <div class="calib-section-title">Class sizes for distance <span class="form-unit">in</span></div>
+      <div class="calib-auto-msg">Real-world height of each detected class, used with the box height for size-based distance. Classes without a row use the calibrated object size above.</div>
+      <table class="schema-list" style="width:100%;">
+        <thead><tr><th>Class</th><th>Height (in)</th><th></th></tr></thead>
+        <tbody id="focal-size-rows"></tbody>
+      </table>
+      <div class="schema-list-actions">
+        <button type="button" class="btn-sm" onclick="appendFocalClassSizeRow('', '');">Add class</button>
+        <button type="button" class="btn-ok" onclick="saveFocalClassSizes()">Save class sizes</button>
+      </div>
+      <div class="calib-status" id="focal-size-status"></div>
+    </div>`;
 }
 
 function focalKnownBody() {
@@ -3173,8 +3371,276 @@ function focalKnownBody() {
         <button type="button" class="btn-ok" onclick="computeFocalCalibration()">Compute &amp; save</button>
       </div>
     </div>
+    ${showFocalClassSizes() ? focalClassSizesHtml() : ''}
     <div id="focal-result"></div>
   `;
+}
+
+/* Ground-plane tab: mount geometry + per-class plane heights in a 3D preview.
+   Heights are always inches (schema field height_in); mount values use the
+   active unit pack and are converted to native geometry for the preview. */
+
+function classSizeRows(raw, valueKey) {
+  if (Array.isArray(raw)) return raw;
+  if (raw && typeof raw === 'object') {
+    return Object.entries(raw).map(([class_name, value]) => ({ class_name, [valueKey]: value }));
+  }
+  if (typeof raw === 'string' && raw) {
+    try { return classSizeRows(JSON.parse(raw), valueKey); } catch (_) { return []; }
+  }
+  return [];
+}
+
+function groundPlaneHeightRows(settings) {
+  return classSizeRows((settings || {}).object_heights, 'height_in');
+}
+
+function focalClassSizeRows(settings) {
+  return classSizeRows((settings || {}).object_sizes, 'size_in');
+}
+
+function buildCalibrationClassInput(className, cssClass) {
+  let input;
+  if (calibrationState.classNames.length) {
+    input = document.createElement('select');
+    input._classes = calibrationState.classNames.slice();
+    fillClassSelect(input, className);
+  } else {
+    // Only fall back to typing if the model has no metadata names at all.
+    input = document.createElement('input');
+    input.type = 'text';
+    input.placeholder = 'class name';
+    input.value = className || '';
+  }
+  input.className = 'form-input ' + cssClass;
+  return input;
+}
+
+// The focal tab owns per-class sizes in size_based mode; the pipeline editor
+// must not render the object_sizes field.
+function appendFocalClassSizeRow(className, size) {
+  const tbody = $id('focal-size-rows');
+  if (!tbody) return;
+  const tr = document.createElement('tr');
+
+  const nameCell = document.createElement('td');
+  nameCell.appendChild(buildCalibrationClassInput(className, 'focal-size-class'));
+
+  const sizeCell = document.createElement('td');
+  const sizeInput = document.createElement('input');
+  sizeInput.type = 'number';
+  sizeInput.step = '0.5';
+  sizeInput.className = 'form-input focal-size-value';
+  sizeInput.placeholder = 'in';
+  sizeInput.value = size == null ? '' : size;
+  sizeCell.appendChild(sizeInput);
+
+  const actionCell = document.createElement('td');
+  const remove = document.createElement('button');
+  remove.type = 'button';
+  remove.className = 'btn-sm btn-bad';
+  remove.textContent = 'Remove';
+  remove.onclick = () => tr.remove();
+  actionCell.appendChild(remove);
+
+  tr.append(nameCell, sizeCell, actionCell);
+  tbody.appendChild(tr);
+}
+
+function focalClassSizes() {
+  return Array.from(document.querySelectorAll('#focal-size-rows tr'))
+    .map(tr => ({
+      class_name: (tr.querySelector('.focal-size-class')?.value || '').trim(),
+      size_in: Number(tr.querySelector('.focal-size-value')?.value) || 0,
+    }))
+    .filter(row => row.class_name && row.size_in > 0);
+}
+
+async function saveFocalClassSizes() {
+  const status = $id('focal-size-status');
+  if (status) { status.className = 'calib-status'; status.textContent = 'Saving...'; }
+  const sizes = focalClassSizes();
+  try {
+    const r = await fetch(`/api/cameras/config/${encodeURIComponent(calibrationState.camera)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pipeline: { settings: { object_sizes: sizes } } }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || 'Save failed');
+    calibrationState.data = Object.assign({}, calibrationState.data, {
+      settings: Object.assign({}, (calibrationState.data || {}).settings, { object_sizes: sizes }),
+    });
+    if (status) { status.className = 'calib-status ok'; status.textContent = 'Saved - restart vision to apply.'; }
+    refreshCameras();
+  } catch (e) {
+    if (status) { status.className = 'calib-status err'; status.textContent = e.message || 'Save failed'; }
+  }
+}
+
+function appendGroundPlaneHeightRow(className, height) {
+  const tbody = $id('gp-height-rows');
+  if (!tbody) return;
+  const tr = document.createElement('tr');
+
+  const nameCell = document.createElement('td');
+  const nameInput = buildCalibrationClassInput(className, 'gp-height-class');
+  nameInput.addEventListener('input', updateGroundPlanePreview);
+  nameInput.addEventListener('change', updateGroundPlanePreview);
+  nameCell.appendChild(nameInput);
+
+  const heightCell = document.createElement('td');
+  const heightInput = document.createElement('input');
+  heightInput.type = 'number';
+  heightInput.step = '0.5';
+  heightInput.className = 'form-input gp-height-value';
+  heightInput.placeholder = 'in';
+  heightInput.value = height == null ? '' : height;
+  heightInput.addEventListener('input', updateGroundPlanePreview);
+  heightCell.appendChild(heightInput);
+
+  const actionCell = document.createElement('td');
+  const remove = document.createElement('button');
+  remove.type = 'button';
+  remove.className = 'btn-sm btn-bad';
+  remove.textContent = 'Remove';
+  remove.onclick = () => { tr.remove(); updateGroundPlanePreview(); };
+  actionCell.appendChild(remove);
+
+  tr.append(nameCell, heightCell, actionCell);
+  tbody.appendChild(tr);
+}
+
+function renderGroundPlaneCalibration(body) {
+  const data = calibrationState.data || {};
+  const unitLabel = data.input_unit || _posUnit();
+  const mount = Object.assign({ x: 0, y: 0, height: 0, yaw: 0, pitch: 0 }, data.mount || {});
+  body.innerHTML = `
+    <div class="calib-section">
+      <div class="calib-section-title">Scene preview</div>
+      <div id="gp-3d" class="calib-3d" style="height:300px;border:1px solid var(--border);border-radius:8px;overflow:hidden;background:#0d1016;"></div>
+      <div class="calib-auto-msg">Drag to orbit, scroll to zoom. The camera frustum and each class plane are drawn in native geometry (+X right, +Y forward, +Z up).</div>
+    </div>
+    <div class="calib-section">
+      <div class="calib-section-title">Camera mount <span class="form-unit">${escapeHtml(unitLabel)}</span></div>
+      ${['x', 'y', 'height', 'yaw', 'pitch'].map(k => `
+        <div class="form-row">
+          <span class="form-label">${k === 'height' ? 'Mount height' : humanizeFieldName(k)}${k === 'yaw' || k === 'pitch' ? ' <span class="form-unit">deg</span>' : ''}</span>
+          <input type="number" step="0.01" class="form-input" id="gp-${k}">
+        </div>`).join('')}
+    </div>
+    <div class="calib-section">
+      <div class="calib-section-title">Object heights above ground <span class="form-unit">in</span></div>
+      <table class="schema-list" style="width:100%;">
+        <thead><tr><th>Class</th><th>Height (in)</th><th></th></tr></thead>
+        <tbody id="gp-height-rows"></tbody>
+      </table>
+      <div class="schema-list-actions">
+        <button type="button" class="btn-sm" onclick="appendGroundPlaneHeightRow('', '');">Add class</button>
+      </div>
+    </div>
+    <div class="calib-section">
+      <div class="form-row" style="margin-bottom:0;">
+        <span class="form-label"></span>
+        <button type="button" class="btn-ok" onclick="saveGroundPlaneSettings()">Save mount &amp; heights</button>
+      </div>
+      <div class="calib-status" id="gp-save-status"></div>
+    </div>`;
+
+  ['x', 'y', 'height', 'yaw', 'pitch'].forEach(k => {
+    const el = $id('gp-' + k);
+    if (el) {
+      el.value = mount[k] ?? 0;
+      el.addEventListener('input', updateGroundPlanePreview);
+    }
+  });
+  groundPlaneHeightRows(data.settings).forEach(row =>
+    appendGroundPlaneHeightRow(row.class_name, row.height_in));
+  updateGroundPlanePreview();
+}
+
+function groundPlaneSettings() {
+  const mount = {};
+  ['x', 'y', 'height', 'yaw', 'pitch'].forEach(k => {
+    mount[k] = Number(($id('gp-' + k) || {}).value) || 0;
+  });
+  const heights = Array.from(document.querySelectorAll('#gp-height-rows tr'))
+    .map(tr => ({
+      class_name: (tr.querySelector('.gp-height-class')?.value || '').trim(),
+      height_in: Number(tr.querySelector('.gp-height-value')?.value) || 0,
+    }))
+    .filter(row => row.class_name && row.height_in > 0);
+  return { mount, heights };
+}
+
+function nativeMountFromInputs(mount, frame) {
+  if (!frame) return null;
+  try {
+    const scale = Number(frame.input_scale) || 1;
+    const axis = frame.axis || {};
+    const m = frame.matrix;
+    const x = Number(mount.x) * scale * (axis.x ?? 1);
+    const y = Number(mount.y) * scale * (axis.y ?? 1);
+    const z = Number(mount.height) * scale * (axis.z ?? 1);
+    return {
+      x: m[0][0] * x + m[1][0] * y + m[2][0] * z,
+      y: m[0][1] * x + m[1][1] * y + m[2][1] * z,
+      height: m[0][2] * x + m[1][2] * y + m[2][2] * z,
+      yaw: Number(mount.yaw) * Number(frame.yaw_sign),
+      pitch: Number(mount.pitch) * Number(frame.pitch_sign),
+    };
+  } catch (_) {
+    return null;
+  }
+}
+
+function updateGroundPlanePreview() {
+  const container = $id('gp-3d');
+  const api = window.calibration3d;
+  if (!container || !api) return;
+  const data = calibrationState.data || {};
+  const { mount, heights } = groundPlaneSettings();
+  const native = nativeMountFromInputs(mount, data.frame) || data.native_mount || {};
+  const state = { native_mount: native, object_heights: heights };
+  if (api._module) {
+    api.update(state);
+    return;
+  }
+  if (calibrationState.ground3dPending) return;
+  calibrationState.ground3dPending = true;
+  api.mount(container, state)
+    .catch(e => {
+      console.warn('3D preview unavailable', e);
+      container.innerHTML = '<div class="empty-state">3D preview unavailable on this device.</div>';
+    })
+    .finally(() => { calibrationState.ground3dPending = false; });
+}
+
+async function saveGroundPlaneSettings() {
+  const status = $id('gp-save-status');
+  if (status) { status.className = 'calib-status'; status.textContent = 'Saving...'; }
+  const { mount, heights } = groundPlaneSettings();
+  try {
+    const r = await fetch(`/api/cameras/config/${encodeURIComponent(calibrationState.camera)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...mount,
+        pipeline: { settings: { object_heights: heights } },
+      }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || 'Save failed');
+    calibrationState.data = Object.assign({}, calibrationState.data, {
+      mount,
+      native_mount: nativeMountFromInputs(mount, (calibrationState.data || {}).frame) || mount,
+      settings: Object.assign({}, (calibrationState.data || {}).settings, { object_heights: heights }),
+    });
+    if (status) { status.className = 'calib-status ok'; status.textContent = 'Saved - restart vision to apply.'; }
+    refreshCameras();
+  } catch (e) {
+    if (status) { status.className = 'calib-status err'; status.textContent = e.message || 'Save failed'; }
+  }
 }
 
 function calibrationFeedReady() {
@@ -3479,7 +3945,7 @@ async function finishCharucoCalibration() {
   overlay.setAttribute('role', 'alert');
   overlay.innerHTML = `
     <div class="conn-overlay-content">
-      <img class="conn-overlay-icon" src="/static/loading.svg" alt="" />
+      <img class="conn-overlay-icon" src="{{ loading_icon_src }}" alt="" />
       <div class="conn-overlay-title">Calibrating</div>
       <div class="conn-overlay-subtitle">
         this may take a while<span class="loading-dots"><span>.</span><span>.</span><span>.</span></span>
@@ -3548,7 +4014,7 @@ async function resetCalibration() {
       clearCalibrationSession('charuco');
       if (calibrationState.activeSection === 'charuco') startAutoCapture('charuco');
     }
-    if (calibrationState.activeSection === 'focal') {
+    if (['focal', 'ground_plane'].includes(calibrationState.activeSection)) {
       unfreezeCalibrationFrame();
     }
   } catch (e) {
@@ -3576,5 +4042,27 @@ if (!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)')
     document.querySelectorAll('.status-dot.status-bad').forEach(d => d.classList.toggle('status-hidden', badOn));
   }, 350);
 }
+</script>
+
+<script type="importmap">
+  {
+    "imports": {
+      "three": "/static/vendor/three.module.js",
+      "three/addons/": "/static/vendor/"
+    }
+  }
+</script>
+<script type="module">
+  // Load Three.js only when the ground-plane tab is actually opened.
+  window.calibration3d = {
+    _module: null,
+    mount: async (container, state) => {
+      const mod = await import('/static/js/calibration3d.js');
+      window.calibration3d._module = mod;
+      return mod.mountCalibration3D(container, state);
+    },
+    update: (state) => window.calibration3d._module?.updateCalibration3D(state),
+    dispose: () => window.calibration3d._module?.disposeCalibration3D(),
+  };
 </script>
 {% endblock %}

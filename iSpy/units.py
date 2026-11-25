@@ -41,6 +41,18 @@ _AXIS_DEFAULTS = {
     "yaw": 1.0,
 }
 
+# Coordinate frame of the values a user types and the values iSpy publishes.
+# ``published_from_native`` is a signed axis permutation: row i names the
+# native axis (and sign) that feeds published axis i.  The default is the
+# historical iSpy frame (+X right, +Y forward, +Z up).  Camera mount yaw and
+# pitch are converted with the two signs, so a pack can describe a frame such
+# as WPILib (+X forward, +Y left, +Z up, yaw CCW-positive).
+_FRAME_DEFAULTS = {
+    "published_from_native": ["x", "y", "z"],
+    "camera_yaw_sign": 1.0,
+    "camera_pitch_sign": 1.0,
+}
+
 _LABEL_DEFAULTS = {
     "input": "",
     "output": "",
@@ -99,6 +111,7 @@ _BASE_DEFAULTS = {
     "inches_to_output": 1.0,
     "aliases": [],
     "axis": dict(_AXIS_DEFAULTS),
+    "frame": copy.deepcopy(_FRAME_DEFAULTS),
     "labels": dict(_LABEL_DEFAULTS),
     "defaults": dict(_DEFAULTS_DEFAULTS),
     "viewer": copy.deepcopy(_VIEWER_DEFAULTS),
@@ -110,7 +123,10 @@ _BUILTIN = {
         "schema_version": 2,
         "key": "frc",
         "name": "FRC (inches in, meters out)",
-        "description": "FRC convention: measure in inches, output meters (WPILib).",
+        "description": (
+            "WPILib convention: measure in inches, output meters. "
+            "+X forward, +Y left, +Z up; yaw is CCW-positive, pitch positive down."
+        ),
         "input_unit": "inch",
         "output_unit": "meter",
         "input_to_inches": 1.0,
@@ -119,7 +135,15 @@ _BUILTIN = {
         "labels": {"input": "in", "output": "m", "speed": "m/s"},
         "defaults": {"camera_pitch_deg": 0.0},
         "axis": dict(_AXIS_DEFAULTS),
-        "viewer": copy.deepcopy(_VIEWER_DEFAULTS),
+        "frame": {
+            "published_from_native": ["y", "-x", "z"],
+            "camera_yaw_sign": -1.0,
+            "camera_pitch_sign": 1.0,
+        },
+        "viewer": {
+            **copy.deepcopy(_VIEWER_DEFAULTS),
+            "robot_to_viewer": ["-y", "z", "-x"],
+        },
     },
     "metric": {
         "schema_version": 2,
@@ -382,6 +406,23 @@ def _normalize_pack(raw: dict, key: str | None = None) -> dict:
         for name in _AXIS_DEFAULTS
     }
 
+    frame = _deep_merge(_FRAME_DEFAULTS, data.get("frame") or {})
+    if axis_map_matrix(frame.get("published_from_native")) is None:
+        logger.warning(
+            "Unit pack %s has an invalid frame.published_from_native value %r; "
+            "falling back to x,y,z",
+            pack_key,
+            frame.get("published_from_native"),
+        )
+        frame["published_from_native"] = list(_FRAME_DEFAULTS["published_from_native"])
+    frame["camera_yaw_sign"] = (
+        -1.0 if _as_float(frame.get("camera_yaw_sign"), 1.0) < 0 else 1.0
+    )
+    frame["camera_pitch_sign"] = (
+        -1.0 if _as_float(frame.get("camera_pitch_sign"), 1.0) < 0 else 1.0
+    )
+    data["frame"] = frame
+
     labels = _deep_merge(_LABEL_DEFAULTS, data.get("labels") or {})
     if not labels.get("input"):
         labels["input"] = _short_label(data["input_unit"])
@@ -488,6 +529,187 @@ def unit_axis(unit: str) -> dict:
     return {name: float(axis.get(name, 1.0)) for name in _AXIS_DEFAULTS}
 
 
+def unit_frame(unit: str) -> dict:
+    """Return the pack's published/native coordinate frame description."""
+    frame = _pack_or_default(unit)["frame"]
+    return {
+        "published_from_native": list(frame["published_from_native"]),
+        "camera_yaw_sign": float(frame["camera_yaw_sign"]),
+        "camera_pitch_sign": float(frame["camera_pitch_sign"]),
+    }
+
+
+def frame_matrix(unit: str) -> list[list[float]]:
+    """3x3 matrix mapping a native vector to the published frame."""
+    matrix = axis_map_matrix(unit_frame(unit)["published_from_native"])
+    if matrix is not None:
+        return matrix
+    return [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+
+
+def published_point_from_native(point, unit: str, *, apply_axis: bool = True):
+    """Rotate/permute a native point into the pack's published frame.
+
+    No unit scaling is applied; the input and output are in the same unit.
+    """
+    matrix = frame_matrix(unit)
+    x, y, z = float(point[0]), float(point[1]), float(point[2])
+    published = (
+        matrix[0][0] * x + matrix[0][1] * y + matrix[0][2] * z,
+        matrix[1][0] * x + matrix[1][1] * y + matrix[1][2] * z,
+        matrix[2][0] * x + matrix[2][1] * y + matrix[2][2] * z,
+    )
+    if apply_axis:
+        axis = unit_axis(unit)
+        published = (
+            published[0] * axis["x"],
+            published[1] * axis["y"],
+            published[2] * axis["z"],
+        )
+    return published
+
+
+def published_point_from_native_inches(point, unit: str, *, apply_axis: bool = True):
+    published = published_point_from_native(point, unit, apply_axis=apply_axis)
+    scale = inches_to_output(unit)
+    return tuple(value * scale for value in published)
+
+
+def published_point_from_native_meters(point, unit: str, *, apply_axis: bool = True):
+    return published_point_from_native_inches(
+        (
+            float(point[0]) * METERS_TO_INCHES,
+            float(point[1]) * METERS_TO_INCHES,
+            float(point[2]) * METERS_TO_INCHES,
+        ),
+        unit,
+        apply_axis=apply_axis,
+    )
+
+
+def native_point_from_published_input(point, unit: str):
+    """Convert a point typed in the pack's input frame into native inches."""
+    scale = input_to_inches(unit)
+    axis = unit_axis(unit)
+    x = float(point[0]) * scale * axis["x"]
+    y = float(point[1]) * scale * axis["y"]
+    z = float(point[2]) * scale * axis["z"]
+    matrix = frame_matrix(unit)
+    # The inverse of a signed permutation is its transpose.
+    return (
+        matrix[0][0] * x + matrix[1][0] * y + matrix[2][0] * z,
+        matrix[0][1] * x + matrix[1][1] * y + matrix[2][1] * z,
+        matrix[0][2] * x + matrix[1][2] * y + matrix[2][2] * z,
+    )
+
+
+def native_camera_angles(unit: str, yaw_deg: float, pitch_deg: float):
+    """Convert published camera mount angles to the native iSpy convention."""
+    frame = unit_frame(unit)
+    return (
+        float(yaw_deg) * frame["camera_yaw_sign"],
+        float(pitch_deg) * frame["camera_pitch_sign"],
+    )
+
+
+def published_camera_angles(unit: str, yaw_deg: float, pitch_deg: float):
+    frame = unit_frame(unit)
+    return (
+        float(yaw_deg) * frame["camera_yaw_sign"],
+        float(pitch_deg) * frame["camera_pitch_sign"],
+    )
+
+
+def published_heading_from_native(heading_rad: float, unit: str) -> float:
+    """Convert a native yaw (clockwise-positive) to the published yaw."""
+    return float(heading_rad) * unit_frame(unit)["camera_yaw_sign"]
+
+
+def _euler_to_matrix(roll: float, pitch: float, yaw: float):
+    import numpy as np
+
+    cr, sr = math.cos(roll), math.sin(roll)
+    cp, sp = math.cos(pitch), math.sin(pitch)
+    cy, sy = math.cos(yaw), math.sin(yaw)
+    rx = np.array([[1, 0, 0], [0, cr, -sr], [0, sr, cr]], dtype=float)
+    ry = np.array([[cp, 0, sp], [0, 1, 0], [-sp, 0, cp]], dtype=float)
+    rz = np.array([[cy, -sy, 0], [sy, cy, 0], [0, 0, 1]], dtype=float)
+    return rz @ ry @ rx
+
+
+def _matrix_to_euler(rotation) -> tuple[float, float, float]:
+    sy = math.hypot(rotation[0, 0], rotation[1, 0])
+    if sy > 1e-6:
+        return (
+            math.atan2(rotation[2, 1], rotation[2, 2]),
+            math.atan2(-rotation[2, 0], sy),
+            math.atan2(rotation[1, 0], rotation[0, 0]),
+        )
+    return (
+        math.atan2(-rotation[1, 2], rotation[1, 1]),
+        math.atan2(-rotation[2, 0], sy),
+        0.0,
+    )
+
+
+def published_euler_from_native(
+    roll: float, pitch: float, yaw: float, unit: str
+):
+    """Convert a native ZYX orientation into the pack's published frame."""
+    import numpy as np
+
+    rotation = _euler_to_matrix(roll, pitch, yaw)
+    matrix = np.asarray(frame_matrix(unit), dtype=float)
+    rotation = matrix @ rotation @ matrix.T
+
+    axis = unit_axis(unit)
+    if any(abs(axis[name] - 1.0) > 1e-12 for name in "xyz"):
+        signs = np.diag([axis["x"], axis["y"], axis["z"]])
+        rotated = signs @ rotation @ signs
+        if np.linalg.det(rotated) > 0:
+            rotation = rotated
+        else:
+            r, p, y = _matrix_to_euler(rotation)
+            return (r * axis["roll"], p * axis["pitch"], y * axis["yaw"])
+    return _matrix_to_euler(rotation)
+
+
+def published_detection(detection, unit: str):
+    """Return a detection dict with positions/orientations in the published frame."""
+    if hasattr(detection, "to_dict"):
+        data = detection.to_dict()
+    elif isinstance(detection, dict):
+        data = dict(detection)
+    else:
+        return detection
+
+    if "x" in data and "y" in data:
+        x, y, z = published_point_from_native(
+            (data.get("x", 0.0), data.get("y", 0.0), data.get("z", 0.0)),
+            unit,
+        )
+        data["x"], data["y"], data["z"] = x, y, z
+
+    if any(name in data for name in ("roll", "pitch", "yaw")):
+        roll, pitch, yaw = published_euler_from_native(
+            float(data.get("roll", 0.0) or 0.0),
+            float(data.get("pitch", 0.0) or 0.0),
+            float(data.get("yaw", 0.0) or 0.0),
+            unit,
+        )
+        data["roll"], data["pitch"], data["yaw"] = roll, pitch, yaw
+
+    keypoints = data.get("keypoints_3d")
+    if isinstance(keypoints, (list, tuple)):
+        data["keypoints_3d"] = [
+            list(published_point_from_native(point, unit))
+            if point is not None
+            else None
+            for point in keypoints
+        ]
+    return data
+
+
 def unit_input_label(unit: str) -> str:
     return str(_pack_or_default(unit)["labels"]["input"])
 
@@ -540,12 +762,8 @@ def input_conversions() -> dict[str, float]:
 
 def output_point_from_inches(point, unit: str, *, apply_axis: bool = True):
     """Convert an internal inch point into the pack's published convention."""
-    scale = inches_to_output(unit)
-    axis = unit_axis(unit) if apply_axis else _AXIS_DEFAULTS
-    return (
-        float(point[0]) * scale * axis["x"],
-        float(point[1]) * scale * axis["y"],
-        float(point[2]) * scale * axis["z"],
+    return published_point_from_native_inches(
+        point, unit, apply_axis=apply_axis
     )
 
 
@@ -582,46 +800,8 @@ def output_angle(value_rad: float, unit: str, axis: str) -> float:
 
 
 def output_euler(roll: float, pitch: float, yaw: float, unit: str):
-    """Apply the pack's axis convention to an orientation.
-
-    A coordinate convention with an odd number of axis flips is a reflection,
-    not a rotation.  In that case orientations cannot be represented by Euler
-    angles, so their components are sign-scaled instead of silently producing
-    a wrong quaternion.
-    """
-    axis = unit_axis(unit)
-    if all(abs(axis[name] - 1.0) < 1e-12 for name in "xyz"):
-        return (roll, pitch, yaw)
-    import numpy as np
-
-    cr, sr = math.cos(roll), math.sin(roll)
-    cp, sp = math.cos(pitch), math.sin(pitch)
-    cy, sy = math.cos(yaw), math.sin(yaw)
-    rx = np.array([[1, 0, 0], [0, cr, -sr], [0, sr, cr]], dtype=float)
-    ry = np.array([[cp, 0, sp], [0, 1, 0], [-sp, 0, cp]], dtype=float)
-    rz = np.array([[cy, -sy, 0], [sy, cy, 0], [0, 0, 1]], dtype=float)
-    rotation = rz @ ry @ rx
-    signs = np.diag([axis["x"], axis["y"], axis["z"]])
-    rotation = signs @ rotation @ signs
-    if np.linalg.det(rotation) < 0:
-        return (
-            roll * axis["roll"],
-            pitch * axis["pitch"],
-            yaw * axis["yaw"],
-        )
-
-    sy_ = math.sqrt(rotation[0, 0] ** 2 + rotation[1, 0] ** 2)
-    if sy_ > 1e-6:
-        return (
-            math.atan2(rotation[2, 1], rotation[2, 2]),
-            math.atan2(-rotation[2, 0], sy_),
-            math.atan2(rotation[1, 0], rotation[0, 0]),
-        )
-    return (
-        math.atan2(-rotation[1, 2], rotation[1, 1]),
-        math.atan2(-rotation[2, 0], sy_),
-        0.0,
-    )
+    """Convert a native orientation into the pack's published convention."""
+    return published_euler_from_native(roll, pitch, yaw, unit)
 
 
 def _viewer_bounds_viewer(viewer: dict) -> dict:
@@ -666,6 +846,7 @@ def viewer_settings(unit: str) -> dict:
         "output_label": pack["labels"]["output"],
         "speed_label": pack["labels"]["speed"],
         "axis": pack["axis"],
+        "frame": copy.deepcopy(pack["frame"]),
         "defaults": pack["defaults"],
         "robot_to_viewer": viewer["robot_to_viewer"],
         "bounds": viewer["bounds"],
@@ -719,6 +900,29 @@ def validate_unit_pack(data) -> list[str]:
                         continue
                     if not math.isfinite(value):
                         errors.append(f"axis.{name} must be finite")
+
+    frame = data.get("frame")
+    if frame is not None:
+        if not isinstance(frame, dict):
+            errors.append("frame must be an object")
+        else:
+            axis_map = frame.get("published_from_native")
+            if axis_map is not None and axis_map_matrix(axis_map) is None:
+                errors.append(
+                    "frame.published_from_native must be a signed x/y/z "
+                    "permutation with determinant +1 (for example "
+                    "[\"y\", \"-x\", \"z\"])"
+                )
+            for field in ("camera_yaw_sign", "camera_pitch_sign"):
+                if field not in frame:
+                    continue
+                try:
+                    value = float(frame[field])
+                except (TypeError, ValueError):
+                    errors.append(f"frame.{field} must be a number")
+                    continue
+                if not math.isfinite(value) or value == 0:
+                    errors.append(f"frame.{field} must be a non-zero number")
 
     viewer = data.get("viewer")
     if viewer is not None:

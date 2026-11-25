@@ -136,7 +136,7 @@ Camera profiles are separate and keyed differently. A camera profile stores a ca
 
 ## Model optimization and backend selection
 
-The model settings have two related fields. `optimize` controls whether conversion runs (`off`, `auto`, or `onnx`); `target_format` chooses the format to build when conversion is enabled (`auto` lets iSpy choose from the formats supported by that pipeline and machine). The runtime can fall back to the original model or a CPU-capable path if an accelerator is unavailable, but it may run more slowly.
+The model settings have two related fields. `optimize` controls whether conversion runs (`off`, `auto`, or `onnx`); `target_format` chooses the format to build when conversion is enabled (`auto` lets iSpy choose from the formats supported by that pipeline and machine). In the object-detection editor the separate `target_format` dropdown is gone - `optimize` is the format choice, and the quantization folder sits with the other pipeline settings, shown only when `quantize` is on and the target can be quantized. The runtime can fall back to the original model or a CPU-capable path if an accelerator is unavailable, but it may run more slowly.
 
 For example, a Rockchip board may use RKNN, an NVIDIA system may use TensorRT if its runtime is installed, and a machine without a supported accelerator can use ONNX on the CPU. See [Vision Pipelines and Backends](./vision-pipelines) for the supported targets and what each pipeline needs.
 

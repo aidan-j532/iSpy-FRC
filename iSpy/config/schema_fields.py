@@ -17,19 +17,61 @@ def _effective_value(schema: dict, settings: dict, key: str) -> Any:
     return _defn(schema, key).get("default")
 
 def gate_is_active(schema: dict, settings: dict, defn: dict) -> bool:
-    gate = defn.get("gated_by") if isinstance(defn, dict) else None
-    if not gate:
+    """Whether a schema field's gates are satisfied.
+
+    ``gated_by`` keeps its original truthiness meaning (a string or a list of
+    setting names). ``gate_values`` adds value-aware gating: it maps a gate
+    setting to the value (or list of values) that makes the field visible.
+    This lets a select like ``z_mode`` decide which fields apply without
+    introducing a second, parallel visibility system.
+
+    Gates are chained: if a gate's own field is hidden by an earlier gate,
+    its stored value must not keep later fields visible. For example, a
+    stale ``quantize: true`` cannot reveal the quantization folder once
+    ``optimize`` has been switched to a non-quantizable target.
+    """
+    return _gate_is_active(schema, settings or {}, defn, set())
+
+
+def _gate_is_active(schema: dict, settings: dict, defn: dict, seen: set[str]) -> bool:
+    if not isinstance(defn, dict):
         return True
-    gates = gate if isinstance(gate, (list, tuple, set)) else (gate,)
-    for name in gates:
-        if not isinstance(name, str):
-            continue
-        if not bool(_effective_value(schema, settings or {}, name)):
+    gate = defn.get("gated_by")
+    raw_values = defn.get("gate_values")
+    values = raw_values if isinstance(raw_values, dict) else {}
+    if isinstance(gate, (list, tuple, set)):
+        gates = tuple(gate)
+    elif gate:
+        gates = (gate,)
+    else:
+        gates = ()
+    names = [name for name in gates if isinstance(name, str)]
+    names.extend(name for name in values if name not in names)
+    if not names:
+        return True
+    for name in names:
+        if name not in seen:
+            source = _defn(schema, name)
+            if (source.get("gated_by") or source.get("gate_values")) and not _gate_is_active(
+                schema, settings, source, seen | {name}
+            ):
+                return False
+        actual = _effective_value(schema, settings, name)
+        if name in values:
+            expected = values[name]
+            allowed = expected if isinstance(expected, (list, tuple, set)) else (expected,)
+            if not any(actual == value for value in allowed):
+                return False
+        elif not bool(actual):
             return False
     return True
 
 def setting_is_required(schema: dict, key: str, settings: dict | None = None) -> bool:
     defn = _defn(schema, key)
+    # Calibration-only fields are edited in the per-camera calibration wizard,
+    # never in the pipeline editor, so they must not block pipeline completion.
+    if defn.get("calibration_only"):
+        return False
     if not gate_is_active(schema, settings or {}, defn):
         return False
     explicit = defn.get("required")

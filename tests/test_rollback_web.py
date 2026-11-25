@@ -172,10 +172,12 @@ class CameraMetaUnitTests(unittest.TestCase):
             }
         )
         left = mod._camera_meta(None)["Left"]
-        self.assertAlmostEqual(left["x"], 2.54)
-        self.assertAlmostEqual(left["y"], -1.27)
+        # Rollback projection uses native iSpy coordinates, so published
+        # WPILib geometry is converted back (x_native = -y, y_native = x).
+        self.assertAlmostEqual(left["x"], 1.27)
+        self.assertAlmostEqual(left["y"], 2.54)
         self.assertAlmostEqual(left["height"], 0.762)
-        self.assertEqual(left["yaw"], 0, "non-length fields are left alone")
+        self.assertEqual(left["yaw"], -0.0)
 
     def test_units_that_already_match_are_unchanged(self):
         for unit in ("meter", "meters", "inch", "inches", "foot", "feet", "centimeter"):
@@ -194,8 +196,10 @@ class CameraMetaUnitTests(unittest.TestCase):
             }
         )
         meta = mod._camera_meta(None)
-        self.assertEqual(meta["Left"], {"x": 0.0, "y": 0.0, "height": 0.0})
-        self.assertAlmostEqual(meta["Right"]["x"], 0.254)
+        for name in ("Left", "Right"):
+            self.assertAlmostEqual(meta[name]["x"], 0.0)
+            self.assertAlmostEqual(meta[name]["height"], 0.0)
+        self.assertAlmostEqual(meta["Right"]["y"], 0.254)
         self.assertNotIn("Bad", meta)
 
     def test_a_session_without_cameras_yields_no_meta(self):

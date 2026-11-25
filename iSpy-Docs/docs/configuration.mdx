@@ -106,11 +106,10 @@ A generated config contains all of them. This is the shape, shortened only where
       "name": "default_cam",
       "camera_type": "opencv",
       "source": 0,
-      "subsystem": "field",
       "grayscale": false,
       "yaw": 0,
       "pitch": 0,
-      "height": 1.0,
+      "height": 0,
       "x": 0,
       "y": 0,
       "calibration": {
@@ -266,12 +265,12 @@ That makes them reserved for now. Changing them does not move a model to another
 
 ## Camera entries
 
-Every camera is a key under `camera_configs`. The key is the camera name used by the UI, logs, recordings, and `get_data_for_subsystem`. The entry also has a `name` field with the same value. Keep them equal. The web editor writes both; hand-edited entries that disagree will be confusing in logs and recordings.
+Every camera is a key under `camera_configs`. The key is the camera name used by the UI, logs, and recordings. The entry also has a `name` field with the same value. Keep them equal. The web editor writes both; hand-edited entries that disagree will be confusing in logs and recordings.
 
 A camera entry has three kinds of fields:
 
 - identity and source (`name`, `source`, `camera_type`, `device_id`)
-- capture and mounting (`subsystem`, `grayscale`, tuning keys, `x`, `y`, `height`, `yaw`, `pitch`)
+- capture and mounting (`grayscale`, tuning keys, `x`, `y`, `height`, `yaw`, `pitch`)
 - processing (`calibration`, `pipeline`)
 
 ### Camera keys
@@ -282,12 +281,11 @@ A camera entry has three kinds of fields:
 | `source` | `0` | integer or string | Capture source. See the source table below. The base camera class default is `/dev/video0`. |
 | `camera_type` | `"opencv"` | `"opencv"` or `"tello"` | Backend class used to open the source. |
 | `device_id` | none | string | Stable hardware identifier from discovery. Used for profiles and boot cleanup. |
-| `subsystem` | `"field"` | string | Label used to route data to a consumer. |
 | `grayscale` | `false` | boolean | Convert frames to grayscale before the pipeline sees them. |
 | `capture_fps` | `0` | number | Rate requested from the capture device. `0` falls back to `fps_cap`, then to the driver default. Many UVC cameras default to 30 FPS; set this above 30 only when the current resolution supports it. |
 | `fps_cap` | `0` | number | Per-camera maximum processed frames per second, applied after capture. `0` means uncapped. |
-| `exposure_time` | none | number, 1 to 100000 | Fixed exposure value in microseconds, as labeled by the UI. Left out with `gain` to keep auto-exposure. |
-| `gain` | none | number, 0 to 1024 | Fixed sensor gain. See the exposure note below. |
+| `exposure_time` | none | number, 1 to 100000 | Fixed exposure value in microseconds. Backend-only: not editable in the camera editor or live tuning panel. |
+| `gain` | none | number, 0 to 1024 | Fixed sensor gain. Backend-only; see the exposure note below. |
 | `brightness` | `0` | number, -100 to 100 | Additive brightness offset. |
 | `contrast` | `0` | number, -100 to 100 | Contrast multiplier. |
 | `saturation` | `0` | number, -100 to 100 | Saturation boost or drain. |
@@ -295,8 +293,8 @@ A camera entry has three kinds of fields:
 | `white_balance` | `0` | number, -100 to 100 | Blue/red balance. Positive adds blue, negative warms the image. |
 | `tint` | `0` | number, -100 to 100 | Green/magenta balance. Positive adds magenta, negative adds green. |
 | `x`, `y` | `0` | number | Camera offset from the robot origin, in config units. |
-| `height` | `0` | number | Camera height above the ground, in config units. The generated default camera uses `1.0`. |
-| `yaw` | `0` | degrees | Horizontal rotation. Positive turns right. |
+| `height` | `0` | number | Camera height above the ground, in config units. The generated default camera and the setup wizard both use `0`. |
+| `yaw` | `0` | degrees | Horizontal rotation in the active unit pack's frame. With `frc` (WPILib) positive turns left (CCW); with `metric`/`imperial` positive turns right. |
 | `pitch` | `0` | degrees | Vertical tilt. Positive tilts down. |
 | `calibration` | zeros | object | Focal, geometry, and ChArUco calibration values. |
 | `pipeline` | object | object | Pipeline name and its settings. |
@@ -334,13 +332,15 @@ A `device_id` is what discovery reports for a physical camera. Profiles are keye
 
 If a Tello entry has no `udp://` source, the backend points it at the default stream URL automatically.
 
-### Exposure, gain, and image tuning
+### Image tuning
 
-The tuning keys are applied in two places. `brightness`, `contrast`, `saturation`, `white_balance`, `tint`, and `gamma` are post-processing steps on the frame. They work on any source, including a recorded video. `exposure_time` and `gain` are sent to the camera driver and only make sense for a real UVC or v4l2 device.
+The live tuning sliders cover `brightness`, `contrast`, `saturation`, `white_balance`, `tint`, and `gamma`. These are post-processing steps on the frame and work on any source, including a recorded video.
+
+`exposure_time` and `gain` are no longer editable from the camera editor or the live tuning panel. The backend still honors them when they are set by hand in `Config/config.json`; they are sent to the camera driver and only make sense for a real UVC or v4l2 device. Keep in mind that the editor leaves these keys untouched, so a hand-set value survives an edit.
 
 There is a pairing rule for exposure and gain. If neither key is present on the camera entry, the backend leaves the camera on its automatic exposure. If either key is present, it switches to fixed mode and sets both values. Missing companion values fall back to `100` for exposure and `200` for gain. Setting only `gain` therefore also fixes exposure at 100.
 
-The units are driver-specific. The UI labels exposure in microseconds, but v4l2 and UVC implementations do not all interpret the number the same way. Change one step at a time and watch the image.
+The units are driver-specific. `exposure_time` is documented in microseconds, but v4l2 and UVC implementations do not all interpret the number the same way. Change one step at a time and watch the image.
 
 `capture_fps` asks the capture device for a frame interval. It is the only camera key that changes the negotiated mode, and drivers may reject or clamp the request. `0` falls back to `fps_cap`, then to the driver default, which is 30 FPS for many UVC cameras. `fps_cap` is enforced after capture: it drops frames so the pipeline sees fewer of them and does not change the camera mode.
 
@@ -348,13 +348,13 @@ To check what a Linux camera actually supports, run `v4l2-ctl --list-formats-ext
 
 `grayscale` converts to a single channel before processing. It saves a little work and is fine for detection models trained on grayscale, but a color model may lose useful information. Test it rather than assuming it helps.
 
-### Mount geometry and subsystems
+### Mount geometry
 
 `x`, `y`, and `height` place the camera relative to the robot origin. They are entered in the top-level config unit. With `frc`, that means inches. `height` is the one that triangulation uses for the ray origin, which is why it matters more than `z` ever did.
 
-`yaw` is the camera's horizontal rotation relative to the robot, positive to the right. `pitch` is vertical tilt, positive downward. A forward-facing camera at zero pitch looks at the horizon; a camera aimed at the floor needs a positive pitch.
+`yaw` is the camera's horizontal rotation relative to the robot. In the `frc` pack it is WPILib-style: zero faces `+X` (forward) and positive turns left (CCW). In `metric`/`imperial`, zero faces `+Y` and positive turns right. `pitch` is vertical tilt, positive downward in every built-in pack. A forward-facing camera at zero pitch looks at the horizon; a camera aimed at the floor needs a positive pitch.
 
-`subsystem` is a free-form label compared with exact string equality by each pipeline's `get_data_for_subsystem(target)`. The camera editor dropdown offers `field`, `robot`, and `other`, but the value is just a string, so a hand edit can set anything. The bundled NetworkTables utility has a special case for `hopper`: a camera labeled `hopper` publishes a `hopper_sees_object` boolean, and the object pipeline returns that boolean instead of a full object list. Because the dropdown does not include `hopper`, set it in the file if you want that behavior. Custom robot code can ask for any label, but nothing else in the bundled code consumes one.
+The Calibrate wizard's Ground Plane tab edits these mount values and the per-class heights together, with a 3D preview of the resulting frustum and planes.
 
 ### Camera profiles and boot cleanup
 
@@ -449,13 +449,13 @@ The model-backed pipelines share a set of settings. They can appear inside `visi
 | --- | --- | --- |
 | `min_conf` | `0.5` | Minimum detection confidence. Raise it to reject weak boxes; lower it to catch targets the model is unsure about. |
 | `optimize` | `"off"` | `off`, `auto`, or `onnx`. `auto` builds the best artifact for the machine in the background. |
-| `target_format` | `"auto"` | Requested artifact format. Available choices depend on the pipeline. |
-| `quantize` | `false` | Request int8 quantization for the optimized artifact. |
-| `quantization_dataset` | empty | Folder of calibration images under `QuantizeDataset/`. Empty means synthetic calibration images. |
+| `target_format` | `"auto"` | Requested artifact format. Available choices depend on the pipeline. Object detection no longer shows this field in its editor: `optimize` is its format choice. Older configs still load the key. |
+| `quantize` | `false` | Request int8 quantization for the optimized artifact. The object-detection editor only shows this when conversion is enabled on a target that can be quantized. |
+| `quantization_dataset` | empty | Folder of calibration images under `QuantizeDataset/`. Empty means synthetic calibration images. In object detection this folder sits with the other pipeline settings and appears when `quantize` is on. |
 
 `optimize` runs in the background. The `.pt` model keeps serving until the converted artifact is ready, so a conversion does not block boot. If the runtime package for the requested backend is missing, the build or the load fails and the pipeline logs the reason. A file extension alone does not make an accelerator work.
 
-The target format list is per pipeline. Object detection and depth estimation expose `auto` and `onnx`. YOLO-World exposes `auto`, `onnx`, `rknn`, `tflite`, `openvino`, `engine`, `coreml`, `hailo`, and `qnn`. Whether a format actually runs depends on the installed packages and the hardware present.
+The target format list is per pipeline. Object detection and depth estimation expose `auto` and `onnx`; for object detection, `optimize` itself is the format choice, so the separate target-format dropdown was removed from its settings page. YOLO-World exposes `auto`, `onnx`, `rknn`, `tflite`, `openvino`, `engine`, `coreml`, `hailo`, and `qnn`. Whether a format actually runs depends on the installed packages and the hardware present.
 
 Legacy aliases still load: `auto_opt` maps to `optimize`, and `quantized` maps to `quantize`.
 
@@ -465,9 +465,10 @@ Legacy aliases still load: `auto_opt` maps to `optimize`, and `quantized` maps t
 | --- | --- | --- |
 | `vision_model` | default model | Model selection and model-level settings. |
 | `min_conf` | `0.5` | Confidence threshold. |
-| `z_mode` | `"size_based"` | Distance method: `size_based` or `ground_plane`. |
-| `object_heights` | `[]` | Per-class heights above the ground plane, in inches. |
-| `optimize`, `target_format`, `quantize`, `quantization_dataset` | see above | Conversion settings. |
+| `z_mode` | `"ground_plane"` | Distance method: `size_based` or `ground_plane`. |
+| `object_heights` | `[]` | Per-class heights above the ground plane, in inches. Shown in the pipeline editor only in `ground_plane` mode, and also editable in Calibrate > Ground Plane / Mount. |
+| `object_sizes` | `[]` | Per-class real-world heights in inches for `size_based` distance. Edited in Calibrate > Focal, not in the pipeline editor. |
+| `optimize`, `quantize`, `quantization_dataset` | see above | Conversion settings. Object detection also accepts `target_format` in config, but it is not shown in its editor. |
 
 `vision_model` normally contains `file_path` and `source_pt`. The file path points at the artifact the pipeline loads; `source_pt` points at the original PyTorch model used for conversions. When you pick a new model in the UI, both are updated. If you move or rename a model, update both.
 
@@ -475,12 +476,12 @@ The model's metadata sidecar (`<model_stem>_metadata.yaml`) supplies the task, c
 
 `z_mode` selects how depth is estimated:
 
-- `size_based` uses the known-object calibration and the detected bounding box height. It needs usable `calibration.distance`, `calibration.size`, and `calibration.game_piece_size`.
+- `size_based` uses the known-object calibration, the detected bounding box height, and the per-class size from `object_sizes` (falling back to `calibration.game_piece_size`). It needs usable `calibration.distance`, `calibration.size`, and `calibration.game_piece_size`.
 - `ground_plane` casts a ray through the detection and intersects it with the ground plane, or with a plane at the class height from `object_heights`. It uses mount height, yaw, pitch, and intrinsics.
 
 If the primary method cannot produce a distance, the other is used as a fallback. The fallback depends on the same calibration data, so a camera with no calibration at all still produces poor positions.
 
-There is a mismatch worth knowing about here. The settings schema advertises `size_based` as the default, and the web editor writes that value when it saves a camera. The pipeline's own fallback for a missing key is `ground_plane`. Since the shipped default camera has no `z_mode` key at all, a freshly generated config runs `ground_plane` until the camera is saved through the UI or the key is added by hand. If you are editing the file and care which method runs, write `z_mode` explicitly.
+The schema default and the pipeline fallback for a missing key now agree on `ground_plane`, so a fresh config and a saved config use the same method. The pipeline editor only shows `object_heights` for `ground_plane`; `object_sizes` is not a pipeline-editor field at all - it is configured in Calibrate > Focal, which is the size-based tab. In both the camera editor and the Calibrate wizard, the class column is a dropdown filled from the selected model's metadata (`names`) - no class names need to be typed by hand. The Calibrate wizard's Ground Plane tab also draws each class as a real-height object in the 3D view, with its class name and height labeled above it.
 
 `object_heights` is a list of objects with `class_name` and `height_in`:
 
@@ -492,6 +493,17 @@ There is a mismatch worth knowing about here. The settings schema advertises `si
 ```
 
 Classes not listed are assumed to sit on the ground. This is a flat per-class assumption, not a full 3D size model. It is most useful for game pieces that are consistently above the floor, such as a note held over a barrier.
+
+In `size_based` mode, `object_sizes` supplies each class's real-world height. Add and edit these rows in the Calibrate wizard's **Focal** tab; the saved list looks like this in the config file:
+
+```json
+"object_sizes": [
+  { "class_name": "person", "size_in": 67 },
+  { "class_name": "sports ball", "size_in": 9 }
+]
+```
+
+Distance scales with the detection's pixel height and the class's `size_in`. Classes without an entry use `calibration.game_piece_size`, which is why a model with many classes benefits from filling this list.
 
 ### `hsv_detection`
 

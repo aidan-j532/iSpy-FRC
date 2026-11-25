@@ -585,7 +585,7 @@ block head %}
 
   function updateCubeMarker(mesh, o) {
     mesh.position.copy(toViewer(o.x, o.y, o.z));
-    // Object roll/pitch/yaw are robot-frame (R = Rz(yaw)*Ry(pitch)*Rx(roll), the
+    // Object roll/pitch/yaw are in the published frame (R = Rz(yaw)*Ry(pitch)*Rx(roll), the
     // order _matrix_to_euler decodes), so move them into the viewer frame as a
     // quaternion. A frame-swapped euler folds tilted objects into the wrong plane.
     mesh.quaternion.set(

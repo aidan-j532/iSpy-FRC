@@ -38,6 +38,11 @@ and `POST /api/units/write` validate and install a pack at runtime.
     "pitch": 1.0,
     "yaw": 1.0
   },
+  "frame": {
+    "published_from_native": ["y", "-x", "z"],
+    "camera_yaw_sign": -1.0,
+    "camera_pitch_sign": 1.0
+  },
   "labels": {
     "input": "in",
     "output": "m",
@@ -47,7 +52,7 @@ and `POST /api/units/write` validate and install a pack at runtime.
     "camera_pitch_deg": 0.0
   },
   "viewer": {
-    "robot_to_viewer": ["x", "z", "-y"],
+    "robot_to_viewer": ["-y", "z", "-x"],
     "camera_roll_offset_deg": 0.0,
     "camera_pitch_offset_deg": 0.0,
     "camera_yaw_offset_deg": 0.0,
@@ -90,19 +95,50 @@ and `POST /api/units/write` validate and install a pack at runtime.
 | `input_to_inches` | Multiply a user-entered value by this to get inches. |
 | `inches_to_output` | Multiply internal inches by this to get the published value. |
 | `aliases` | Extra names that resolve to this pack, such as `wpilib`. |
+| `frame` | Signed axis permutation and camera-angle signs describing the frame a user types and iSpy publishes. See below. |
 
 A pack is resolved by, in order: `key`, an entry in `aliases`, matching
 `input_unit`, then matching `output_unit`.
 
 ### `axis`
 
-Sign multiplier applied to each published component. `1.0` leaves the axis
-alone; `-1.0` flips it. Positions use `x`/`y`/`z`; triangulated and PnP
-orientations use `roll`/`pitch`/`yaw`.
+Sign multiplier applied to each published component *after* the frame
+conversion. `1.0` leaves the axis alone; `-1.0` flips it. Positions use
+`x`/`y`/`z`; triangulated and PnP orientations use `roll`/`pitch`/`yaw`.
+The built-in packs leave these at `1.0`; `frame` is the field to change when
+the whole convention is different.
 
-Do not flip the physical frame itself: the pipelines, calibration, and
-triangulation always work in `+X right`, `+Y forward`, `+Z up`, positive yaw
-right, positive pitch down. `axis` only changes how values are published.
+### `frame`
+
+The pipelines, calibration, and triangulation always work in iSpy's native
+frame: `+X right`, `+Y forward`, `+Z up`, yaw positive right (clockwise),
+pitch positive down. `frame` describes the convention used at the boundaries:
+
+| Key | Meaning |
+| --- | --- |
+| `published_from_native` | Three signed robot axes that feed published X, Y, and Z. Must be a signed permutation with determinant `+1`, e.g. `["y", "-x", "z"]` means `published_x = native_y`, `published_y = -native_x`, `published_z = native_z`. The identity is `["x", "y", "z"]`. |
+| `camera_yaw_sign` | Sign used to convert a camera's published yaw into native degrees (`native = sign * published`). `-1` means published yaw is CCW-positive, as in WPILib. |
+| `camera_pitch_sign` | Same for camera pitch. `+1` means positive is down in both frames. |
+
+Camera mount `x`, `y`, `height`, `yaw`, and `pitch` in `Config/config.json` are
+entered in this published frame. The pipelines convert them to native values
+when a camera is built, and detections are converted back before they are
+published to NetworkTables, the API, and the 3D viewer.
+
+The `frc` pack uses the WPILib frame:
+
+```
+published_x = native_y    // forward
+published_y = -native_x   // left
+published_z = native_z    // up
+native_yaw = -published_yaw
+native_pitch = published_pitch
+```
+
+Its viewer mapping is `["-y", "z", "-x"]`, which feeds published WPILib
+coordinates into Three.js (+X right, +Y up, +Z toward the viewer). The
+`metric` and `imperial` packs keep the identity frame and the historical
+`["x", "z", "-y"]` viewer mapping.
 
 ### `labels`
 

@@ -54,7 +54,7 @@ On a model-backed pipeline, `optimize` can be `off`, `auto`, or `onnx`. With `au
 }
 ```
 
-You can force a specific backend with `target_format` and `optimize: "onnx"`. This only helps when the hardware is actually present. Forcing `rknn` on a machine with no Rockchip NPU or an `engine` on a machine with no NVIDIA GPU makes the profile fall back to CPU instead of speeding anything up, and the editor warns about it when you save such a profile.
+In config files you can force a specific backend with `target_format` and `optimize: "onnx"` (the object-detection editor uses only `optimize` for this). This only helps when the hardware is actually present. Forcing `rknn` on a machine with no Rockchip NPU or an `engine` on a machine with no NVIDIA GPU makes the profile fall back to CPU instead of speeding anything up, and the editor warns about it when you save such a profile.
 
 ### 3. Quantize, carefully
 

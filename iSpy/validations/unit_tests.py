@@ -888,7 +888,6 @@ class TestObjectDetectionFillMissingConfigRegression(unittest.TestCase):
             "x": 0,
             "y": 0,
             "grayscale": False,
-            "subsystem": "test",
             "calibration": {
                 "distance": 1.0,
                 "game_piece_size": 1.0,
@@ -1169,7 +1168,6 @@ class TestCalibrationGating(unittest.TestCase):
             "x": 0,
             "y": 0,
             "grayscale": False,
-            "subsystem": "test",
             "calibration": self._calibration(),
             "pipeline": {
                 "name": "object_detection",
@@ -1231,7 +1229,6 @@ class TestCalibrationGating(unittest.TestCase):
             "x": 0,
             "y": 0,
             "grayscale": False,
-            "subsystem": "test",
             "calibration": self._calibration(fov=90),
             "pipeline": {
                 "name": "object_detection",
@@ -1973,7 +1970,6 @@ class TestHSVDetectionPipeline(unittest.TestCase):
             "x": 0,
             "y": 0,
             "grayscale": False,
-            "subsystem": "test",
             "calibration": {
                 "distance": 0.0,
                 "game_piece_size": 0.0,
