@@ -427,6 +427,24 @@ block head %}
           >https://github.com/aidan-j532/iSpy-FRC</a
         >
       </div>
+
+      <div class="form-row">
+        <span class="form-label">Documentation</span>
+
+        <span>
+          {% if offline_docs_available %}
+          <a href="/offline-docs" class="text-dim">Open local docs (offline)</a>
+          {% else %}
+          <a
+            href="https://aidan-j532.github.io/iSpy-FRC/"
+            target="_blank"
+            rel="noopener"
+            class="text-dim"
+            >https://aidan-j532.github.io/iSpy-FRC/</a
+          >
+          {% endif %}
+        </span>
+      </div>
     </div>
   </div>
 

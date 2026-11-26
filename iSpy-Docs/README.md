@@ -26,3 +26,17 @@ Use relative doc links such as `./calibration` between pages. Docusaurus applies
 ## Deployment
 
 The configured production site is hosted on GitHub Pages under `/iSpy-FRC/`.Deployment is normally handled by the repository's GitHub workflow; do not run `npm run deploy`
+
+## Offline copy for the iSpy web app
+
+A built copy of this site is committed at `iSpy/web/static/offline_docs/` and served by iSpy at `/offline-docs`. Because it is tracked in git, a normal `git pull` updates the offline docs along with the runtime code — no Node.js needed on the robot.
+
+The offline copy is only available on performance levels 3 (Smooth) and 4 (Full Features). On lower levels the About page links to the published site instead.
+
+After changing anything in this folder, rebuild the offline copy from the repository root and commit the regenerated files:
+
+```powershell
+python tools/build_offline_docs.py
+```
+
+This uses `ISPY_DOCS_BASE_URL=/offline-docs/` so links keep working from the web app, while the GitHub Pages deployment remains at `/iSpy-FRC/`.

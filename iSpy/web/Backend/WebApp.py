@@ -2,7 +2,7 @@ import base64
 import logging
 import time
 from pathlib import Path
-from flask import Flask, jsonify, render_template, request
+from flask import Flask, abort, jsonify, render_template, request, send_from_directory
 
 from iSpy import __version__
 from iSpy.core import performance
@@ -32,6 +32,11 @@ from iSpy.web.modules.support import SupportModule
 _WEB_ROOT = Path(__file__).resolve().parent.parent
 _LOADING_ICON_PATH = _WEB_ROOT / "static" / "loading.svg"
 _LOADING_ICON_SRC: str | None = None
+
+# Prebuilt Docusaurus output committed under static/, so a git pull updates it
+# with the rest of the code. Only the two highest performance levels serve it.
+_OFFLINE_DOCS_ROOT = _WEB_ROOT / "static" / "offline_docs"
+_OFFLINE_DOCS_LEVELS = (3, 4)
 
 _ALWAYS_UPDATE = {"health", "rollback"}
 
@@ -116,6 +121,14 @@ class iSpyWebApp:
         )
         self.flask_app.add_url_rule(
             "/api/version", "api_version", lambda: jsonify(version=_get_version())
+        )
+        self.flask_app.add_url_rule(
+            "/offline-docs", "offline_docs_index", self._offline_docs_index
+        )
+        self.flask_app.add_url_rule(
+            "/offline-docs/<path:filename>",
+            "offline_docs_file",
+            self._offline_docs_file,
         )
         self.flask_app.add_url_rule(
             "/api/supervisor/state",
@@ -228,6 +241,34 @@ class iSpyWebApp:
             except Exception:
                 self.logger.exception("Error stopping web module")
 
+    @staticmethod
+    def _offline_docs_available() -> bool:
+        from iSpy.core import performance
+
+        try:
+            return (
+                performance.get_level() in _OFFLINE_DOCS_LEVELS
+                and (_OFFLINE_DOCS_ROOT / "index.html").is_file()
+            )
+        except Exception:
+            return False
+
+    def _offline_docs_index(self):
+        if not self._offline_docs_available():
+            abort(404)
+        return send_from_directory(str(_OFFLINE_DOCS_ROOT), "index.html")
+
+    def _offline_docs_file(self, filename):
+        if not self._offline_docs_available():
+            abort(404)
+        # Docusaurus uses extensionless URLs (e.g. /docs/intro -> intro.html).
+        candidate = _OFFLINE_DOCS_ROOT / filename
+        if not candidate.suffix and (_OFFLINE_DOCS_ROOT / f"{filename}.html").is_file():
+            filename = f"{filename}.html"
+        elif candidate.is_dir() and (candidate / "index.html").is_file():
+            filename = f"{filename.rstrip('/')}/index.html"
+        return send_from_directory(str(_OFFLINE_DOCS_ROOT), filename)
+
     def _template_context(self):
         config = self.context.get("config", self.config)
         try:
@@ -238,6 +279,7 @@ class iSpyWebApp:
             "admin": admin,
             "is_admin": admin,
             "loading_icon_src": _loading_icon_src(),
+            "offline_docs_available": self._offline_docs_available(),
         }
 
 def create_app(cameras, config) -> iSpyWebApp:

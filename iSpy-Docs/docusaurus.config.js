@@ -19,9 +19,10 @@ const config = {
     v4: true, // Improve compatibility with the upcoming Docusaurus v4
   },
 
-  // Set the production url of your site here
+  // Set the production url of your site here. The offline build served by the
+  // iSpy web app overrides baseUrl to /offline-docs/ (see tools/build_offline_docs.py).
   url: 'https://aidan-j532.github.io',
-  baseUrl: '/iSpy-FRC/',
+  baseUrl: process.env.ISPY_DOCS_BASE_URL || '/iSpy-FRC/',
   organizationName: 'aidan-j532',
   projectName: 'iSpy-FRC',
   trailingSlash: false,
