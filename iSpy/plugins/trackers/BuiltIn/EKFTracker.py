@@ -72,6 +72,18 @@ class EKFTracker(TrackerBase):
         )
         self.stale_threshold = float(self.config.get("stale_threshold", 1.0))
 
+    def _new_filter(self, position) -> KalmanTrack:
+        """Build the per-track motion filter.
+
+        Subclasses can override this to change the filter model without
+        copying the matching and lifecycle logic.
+        """
+        return KalmanTrack(
+            position,
+            process_noise=self.process_noise,
+            measurement_noise=self.measurement_noise,
+        )
+
     def update(
         self,
         new_detections: list[Object],
@@ -100,11 +112,7 @@ class EKFTracker(TrackerBase):
                 self.tracked_objects.append(det)
                 now = time.monotonic()
                 self._filters[det.id] = (
-                    KalmanTrack(
-                        det.get_position(),
-                        process_noise=self.process_noise,
-                        measurement_noise=self.measurement_noise,
-                    ),
+                    self._new_filter(det.get_position()),
                     now,
                 )
 
@@ -134,11 +142,7 @@ class EKFTracker(TrackerBase):
                 now = time.monotonic()
                 filt, last_t = self._filters.get(existing.id, (None, None))
                 if filt is None:
-                    filt = KalmanTrack(
-                        existing.get_position(),
-                        process_noise=self.process_noise,
-                        measurement_noise=self.measurement_noise,
-                    )
+                    filt = self._new_filter(existing.get_position())
                 dt = (now - last_t) if last_t is not None else 0.0
                 smoothed = filt.predict_measure(dt, new_pos)
                 self._filters[existing.id] = (filt, now)

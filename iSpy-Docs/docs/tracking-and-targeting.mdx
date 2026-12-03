@@ -47,6 +47,69 @@ The EKF adds one behavior the object tracker does not have: velocity extrapolati
 
 **Which one to use.** The object tracker is simpler and has no tuning beyond a merge distance. The EKF is better when a target moves smoothly and you want to predict through dropouts, and worse when detections jump around, because a jumping detection is exactly what its noise model is trying to reject. Start with the object tracker. Move to the EKF when you need prediction or a target that moves fast.
 
+## FutureSeer
+
+`FRC/future_seer` is the predictive tracker. It uses the same EKF matching,
+smoothing, and dropout handling as `ekf_tracker`, then adds three things:
+
+- It projects each live track forward along its estimated velocity for
+  `prediction_horizon_s` seconds. The line starts at the centre of the latest
+  detection box, so it sits on the object rather than on the ground point used
+  for distance estimation.
+- It publishes that projection to the 3D viewer as a cyan path and an amber
+  ghost marker at the horizon. The overlays use the same published frame and
+  unit pack as the detections, so they line up with the objects.
+- It draws the same cyan path and amber horizon marker on the live camera feed,
+  projected back into image coordinates. A track is drawn only on the cameras
+  that saw it, so multi-camera setups do not duplicate paths in views where the
+  object is out of frame.
+
+The projection is a constant-velocity straight line. It does not know about
+obstacles, field walls, or a target that is about to turn, so treat it as a
+short-horizon hint rather than a path planner. A horizon around 0.5-1.5 seconds
+is usually enough to see where a game piece is heading without drawing a line
+across half the field.
+
+FutureSeer inherits `process_noise`, `measurement_noise`,
+`distance_threshold`, and `stale_threshold` from the EKF. Its own settings are:
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `prediction_horizon_s` | `1.0` | Seconds ahead to project. Set `0` to track without drawing predictions. |
+| `prediction_steps` | `12` | Line segments in the projected path. |
+| `show_prediction_path` | `true` | Draw the projected motion line in the 3D viewer. |
+| `show_prediction_marker` | `true` | Draw the ghost marker at the horizon in the 3D viewer. |
+| `show_camera_overlay` | `true` | Draw the path and horizon marker on the live camera feed. Independent of the two viewer toggles. |
+| `prediction_color` | `"#38bdf8"` | Hex color for the path in the viewer and camera feed. |
+| `prediction_width` | `3` | Path width in pixels. |
+| `prediction_marker_radius_m` | `0.06` | Ghost marker radius in meters, converted to the active unit pack. |
+| `min_speed_m_s` | `0.05` | Tracks slower than this do not draw a prediction, which keeps stationary objects from cluttering the field. |
+
+Enable it in place of the EKF:
+
+```json
+"trackers": {
+  "FRC/future_seer": {
+    "process_noise": 0.5,
+    "measurement_noise": 0.1,
+    "prediction_horizon_s": 1.0,
+    "prediction_steps": 12
+  }
+}
+```
+
+FutureSeer still writes the smoothed position back to each tracked object, so
+utilities such as `target_selector` and the NetworkTables publisher see the
+same data they would with the EKF. The prediction itself is exposed in
+`vis_meta.future_seer` (`velocity`, `speed_m_s`, `predicted`, `horizon_s`,
+`path`, `path_published`, `camera_overlay`) for custom consumers. `path` holds
+native-coordinate points in the active output unit, which is what the camera
+projection uses; `path_published` applies the unit pack's frame convention.
+
+Camera overlays are drawn only when annotated frames are requested, so a
+performance profile that turns annotations off also turns off the path on the
+feed. The 3D viewer overlays are unaffected by that profile setting.
+
 ## The path planner
 
 `path_planner` does not track objects at all. It clusters them. It runs DBSCAN over the current detections:

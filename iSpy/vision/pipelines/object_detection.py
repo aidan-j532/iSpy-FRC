@@ -36,6 +36,28 @@ _VM_PIPELINE_SETTING_KEYS = (
 )
 _VM_PIPELINE_SETTING_LEGACY = {"quantize": "quantized", "optimize": "auto_opt"}
 
+# BGR colors matching FutureSeer's 3D overlays.
+_FUTURE_SEER_PATH_BGR = (248, 189, 56)  # #38bdf8
+_FUTURE_SEER_MARKER_BGR = (11, 158, 245)  # #f59e0b
+
+
+def _hex_to_bgr(value, default):
+    """Convert a tracker's CSS hex color to OpenCV BGR, with a fallback."""
+    if not isinstance(value, str) or not value.startswith("#"):
+        return default
+    digits = value[1:]
+    if len(digits) == 3:
+        digits = "".join(char * 2 for char in digits)
+    if len(digits) != 6:
+        return default
+    try:
+        red = int(digits[0:2], 16)
+        green = int(digits[2:4], 16)
+        blue = int(digits[4:6], 16)
+    except ValueError:
+        return default
+    return (blue, green, red)
+
 # Object detection exposes only auto/onnx conversion in the UI. 'auto' can
 # select a quantizable hardware backend, while an explicit ONNX export stays
 # float. Legacy configs may still hold a specific quantizable format, so those
@@ -1359,6 +1381,27 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
                 return None
             pt = np.array([pt[0], pt[1], obj_plane_z * scale])
 
+        # The tracked position is the bottom-centre ground point (the object's
+        # "feet").  Keep the box-centre point too, so visual overlays such as
+        # FutureSeer can anchor their path on the middle of the detection
+        # without changing the tracked position or its distance estimate.
+        center_point = pt
+        if box.translation is None:
+            center_x = (box.xyxy[0] + box.xyxy[2]) / 2.0
+            center_y = (box.xyxy[1] + box.xyxy[3]) / 2.0
+            center_ray = self._pixel_ray(center_x, center_y, img_w, img_h)
+            center_ground = triangulation.ground_plane_intersection(
+                center_ray, ground_z=obj_plane_z
+            )
+            if center_ground is not None:
+                center_point = center_ground * scale
+        center_offset = np.asarray(center_point, dtype=float) - np.asarray(
+            pt, dtype=float
+        )
+        vis_meta = {
+            "center_offset": [float(value) for value in center_offset[:3]],
+        }
+
         roll, pitch, yaw = 0.0, 0.0, 0.0
         if box.rotation is not None:
             roll, pitch, yaw = self._euler_to_world_frame(*box.rotation)
@@ -1398,6 +1441,7 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
             ray_origin=ray.origin,
             ray_direction=ray.direction,
             depth_source=depth_source,
+            vis_meta=vis_meta,
         )
 
     def run(self):
@@ -1458,6 +1502,118 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
             return result.plot(frame.copy())
         except Exception:
             return frame
+
+    def project_point(self, point, img_w: int, img_h: int):
+        """Project a native-frame point (in output units) into this camera's image."""
+        scale = unit_packs.inches_to_output(self.unit)
+        if scale <= 0:
+            return None
+        native = (
+            float(point[0]) / scale,
+            float(point[1]) / scale,
+            float(point[2]) / scale,
+        )
+        return triangulation.world_to_pixel(
+            native,
+            img_w,
+            img_h,
+            self._focal_length_px_fov(img_w),
+            self.camera_x,
+            self.camera_y,
+            self.camera_height,
+            self.camera_yaw,
+            self.camera_pitch_angle,
+        )
+
+    @staticmethod
+    def _clamp_pixel(point, img_w: int, img_h: int) -> tuple[int, int]:
+        limit_x = max(img_w * 4, 1000)
+        limit_y = max(img_h * 4, 1000)
+        x = max(-limit_x, min(limit_x, int(round(float(point[0])))))
+        y = max(-limit_y, min(limit_y, int(round(float(point[1])))))
+        return (x, y)
+
+    def draw_track_predictions(self, frame, detections):
+        """Draw FutureSeer prediction paths on an annotated camera frame."""
+        if frame is None:
+            return frame
+        img_h, img_w = frame.shape[:2]
+        out = None
+        for obj in detections or []:
+            meta = getattr(obj, "vis_meta", None)
+            if not isinstance(meta, dict):
+                continue
+            future = meta.get("future_seer")
+            if not isinstance(future, dict):
+                continue
+            if not future.get("camera_overlay", True):
+                continue
+            path = future.get("path") or []
+            if not isinstance(path, (list, tuple)) or len(path) < 2:
+                continue
+
+            projected = []
+            for point in path:
+                try:
+                    projected.append(self.project_point(point, img_w, img_h))
+                except Exception:
+                    projected.append(None)
+            if not any(
+                pixel is not None
+                and -img_w <= pixel[0] <= 2 * img_w
+                and -img_h <= pixel[1] <= 2 * img_h
+                for pixel in projected
+            ):
+                continue
+
+            if out is None:
+                out = frame.copy()
+            try:
+                thickness = int(round(float(future.get("width", 3) or 3)))
+            except (TypeError, ValueError):
+                thickness = 3
+            thickness = max(2, min(12, thickness))
+            path_color = _hex_to_bgr(future.get("color"), _FUTURE_SEER_PATH_BGR)
+
+            segment = []
+            for pixel in projected + [None]:
+                if pixel is None:
+                    if len(segment) >= 2:
+                        points = np.array(
+                            [
+                                self._clamp_pixel(p, img_w, img_h)
+                                for p in segment
+                            ],
+                            dtype=np.int32,
+                        )
+                        cv2.polylines(
+                            out,
+                            [points],
+                            False,
+                            path_color,
+                            thickness,
+                            cv2.LINE_AA,
+                        )
+                    segment = []
+                else:
+                    segment.append(pixel)
+
+            last = next(
+                (pixel for pixel in reversed(projected) if pixel is not None),
+                None,
+            )
+            if last is not None and 0 <= last[0] < img_w and 0 <= last[1] < img_h:
+                center = self._clamp_pixel(last, img_w, img_h)
+                radius = max(4, thickness + 2)
+                cv2.circle(
+                    out,
+                    center,
+                    radius,
+                    _FUTURE_SEER_MARKER_BGR,
+                    -1,
+                    cv2.LINE_AA,
+                )
+        return out if out is not None else frame
 
     def destroy(self):
         super().destroy()

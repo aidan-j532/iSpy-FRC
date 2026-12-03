@@ -161,6 +161,17 @@ class StateSnapshotTests(unittest.TestCase):
         self.assertEqual(state["phase"], "running")
         self.assertIn("last_error", state)
 
+    def test_child_running_with_windows_launcher_pid_upgrades_booting(self):
+        with _TmpCwd():
+            control_channel.update_supervisor_state(state="booting", pid=222)
+            control_channel.update_service_state(
+                status="running", phase="running", pid=111
+            )
+            with mock.patch("iSpy.supervisor.state._pid_alive", return_value=True):
+                state = snapshot()
+        self.assertEqual(state["state"], "running")
+        self.assertEqual(state["phase"], "running")
+
     def test_stale_child_state_from_another_pid_is_ignored(self):
         with _TmpCwd():
             control_channel.update_supervisor_state(state="booting", pid=222)

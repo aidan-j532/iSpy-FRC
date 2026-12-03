@@ -66,6 +66,22 @@ def _as_int(value, default: int) -> int:
         return default
 
 
+def _pid_alive(pid: int) -> bool:
+    """Best-effort liveness check without pulling in a dependency.
+
+    Windows reports a live process as ``SystemError`` (and a dead one as
+    ``OSError``) for signal 0; POSIX raises ``ProcessLookupError`` for dead
+    processes.  A permission error means the process exists.
+    """
+    try:
+        os.kill(pid, 0)
+    except (PermissionError, SystemError):
+        return True
+    except (OSError, ValueError):
+        return False
+    return True
+
+
 def snapshot(include_log: bool = True, supervisor: bool = True) -> dict:
     """Merge supervisor + child state into the public JSON shape."""
     sup = read_supervisor_state()
@@ -82,6 +98,11 @@ def snapshot(include_log: bool = True, supervisor: bool = True) -> dict:
         or child_pid is None
         or str(child_pid) == str(supervisor_pid)
     )
+    if not child_is_current and child_pid is not None:
+        # On Windows a console-script launcher can report a different PID for
+        # the interpreter than the handle the supervisor spawned.  The child
+        # state is still authoritative when that PID is actually alive.
+        child_is_current = _pid_alive(_as_int(child_pid, -1))
     if not child_is_current:
         child = {}
 

@@ -257,6 +257,62 @@ class OpenVinoOutputAlignmentTests(unittest.TestCase):
         self.assertAlmostEqual(max(box.conf for box in result.boxes), 0.9)
 
 
+class SoftwareNmsClassAwarenessTests(unittest.TestCase):
+    def _model(self):
+        model = GenericYolo.__new__(GenericYolo)
+        model.logger = logging.getLogger(__name__)
+        model.min_conf = 0.25
+        model.input_size = (640, 640)
+        model.pnp_config = None
+        model.output = {
+            "format": "raw",
+            "apply_software_nms": True,
+            "nms_iou": 0.45,
+        }
+        return model
+
+    def test_overlapping_boxes_of_different_classes_are_both_kept(self):
+        model = self._model()
+        boxes = np.array(
+            [
+                [100, 100, 200, 200],  # class 0, score 0.90
+                [105, 105, 205, 205],  # class 1, score 0.95
+                [102, 102, 202, 202],  # class 0 duplicate, score 0.70
+            ],
+            dtype=np.float32,
+        )
+        confs = np.array([0.90, 0.95, 0.70], dtype=np.float32)
+        class_ids = np.array([0, 1, 0], dtype=np.int32)
+
+        result = model._apply_software_nms(
+            boxes, confs, class_ids, (640, 640, 3)
+        )
+
+        self.assertEqual(
+            [(box.cls_id, round(box.conf, 2)) for box in result.boxes],
+            [(1, 0.95), (0, 0.90)],
+        )
+
+    def test_overlapping_boxes_of_same_class_are_suppressed(self):
+        model = self._model()
+        boxes = np.array(
+            [
+                [100, 100, 200, 200],
+                [102, 102, 202, 202],
+            ],
+            dtype=np.float32,
+        )
+        confs = np.array([0.90, 0.80], dtype=np.float32)
+        class_ids = np.array([0, 0], dtype=np.int32)
+
+        result = model._apply_software_nms(
+            boxes, confs, class_ids, (640, 640, 3)
+        )
+
+        self.assertEqual(len(result.boxes), 1)
+        self.assertAlmostEqual(result.boxes[0].conf, 0.90)
+
+
 class ReplayIntegrationRegressions(unittest.TestCase):
     def test_replay_camera_uses_the_camera_base_get_frame_contract(self):
         params = inspect.signature(ReplayCamera.get_frame).parameters

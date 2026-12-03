@@ -2008,14 +2008,33 @@ class GenericYolo:
             )
 
         nms_iou = float(self.output["nms_iou"])
-        nms_input = [
-            [float(b[0]), float(b[1]), float(b[2] - b[0]), float(b[3] - b[1])]
-            for b in boxes_xyxy
-        ]
-        indices = cv2.dnn.NMSBoxes(nms_input, confs.tolist(), self.min_conf, nms_iou)
-        indices = indices.flatten() if len(indices) > 0 else []
+        # cv2.dnn.NMSBoxes is class-agnostic. Run it per class so a ball
+        # cannot suppress an overlapping detection of another class (and
+        # vice versa). Combine the surviving indices in descending score
+        # order to match the previous global-NMS ordering.
+        class_ids = np.asarray(class_ids)
+        kept: list[int] = []
+        for class_id in np.unique(class_ids):
+            class_mask = class_ids == class_id
+            class_indices = np.flatnonzero(class_mask)
+            class_boxes = boxes_xyxy[class_mask]
+            class_confs = confs[class_mask]
+            nms_input = [
+                [float(b[0]), float(b[1]), float(b[2] - b[0]), float(b[3] - b[1])]
+                for b in class_boxes
+            ]
+            class_kept = cv2.dnn.NMSBoxes(
+                nms_input,
+                class_confs.tolist(),
+                self.min_conf,
+                nms_iou,
+            )
+            if len(class_kept) > 0:
+                class_offsets = np.asarray(class_kept, dtype=np.intp).flatten()
+                kept.extend(class_indices[class_offsets].tolist())
+        kept.sort(key=lambda index: (-float(confs[index]), int(index)))
         return self._pack_detections(
-            boxes_xyxy, confs, class_ids, orig_shape, kpts_raw, indices
+            boxes_xyxy, confs, class_ids, orig_shape, kpts_raw, kept
         )
 
     def _pack_detections(

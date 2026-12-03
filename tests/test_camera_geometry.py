@@ -9,6 +9,7 @@ Bug 2 - per-class 'object heights above ground' support in object_detection:
         z=0, so objects off the ground get correct distance AND correct z.
 """
 
+import logging
 import math
 import unittest
 
@@ -16,6 +17,7 @@ import numpy as np
 
 from iSpy.config.iSpyConfig import iSpyCameraConfig, iSpyConfig, unit_to_inches
 from iSpy.vision import triangulation
+from iSpy.vision.Object import Object
 from iSpy.vision.genericYolo import Box
 from iSpy.vision.pipelines.object_detection import ObjectDetectionPipeline
 
@@ -406,6 +408,184 @@ class TagRotationConventionTests(unittest.TestCase):
         np.testing.assert_allclose(
             pt, [0.0, 30.0 * scale, 24.0 * scale], rtol=1e-9
         )
+
+
+class PredictionProjectionTests(unittest.TestCase):
+    """World points must project back onto the pixel that produced them."""
+
+    def test_world_to_pixel_is_the_inverse_of_pixel_to_ray(self):
+        camera = (0.0, 0.0, 48.0)
+        angles = (0.0, 20.0)
+        for px, py in ((200.0, 400.0), (320.0, 240.0), (500.0, 300.0)):
+            with self.subTest(pixel=(px, py)):
+                ray = triangulation.pixel_to_ray(
+                    px, py, IMG_W, IMG_H, 600.0, *camera, *angles
+                )
+                point = ray.origin + ray.direction * 100.0
+                projected = triangulation.world_to_pixel(
+                    point, IMG_W, IMG_H, 600.0, *camera, *angles
+                )
+                self.assertIsNotNone(projected)
+                self.assertAlmostEqual(projected[0], px, places=6)
+                self.assertAlmostEqual(projected[1], py, places=6)
+
+    def test_points_behind_the_camera_are_rejected(self):
+        ray = triangulation.pixel_to_ray(
+            320.0, 400.0, IMG_W, IMG_H, 600.0, 0.0, 0.0, 48.0, 0.0, 20.0
+        )
+        behind = ray.origin - ray.direction * 100.0
+        self.assertIsNone(
+            triangulation.world_to_pixel(
+                behind, IMG_W, IMG_H, 600.0, 0.0, 0.0, 48.0, 0.0, 20.0
+            )
+        )
+
+    def test_pipeline_project_point_converts_output_units(self):
+        cam = make_camera(height_in=48.0)
+        obj = cam._box_to_object(Box(BOX_XYXY, 0.9, cls_id=0), IMG_W, IMG_H)
+        self.assertIsNotNone(obj)
+        projected = cam.project_point(obj.get_position(), IMG_W, IMG_H)
+        self.assertIsNotNone(projected)
+        self.assertAlmostEqual(projected[0], (BOX_XYXY[0] + BOX_XYXY[2]) / 2.0)
+        self.assertAlmostEqual(projected[1], BOX_XYXY[3])
+
+    def _future_object(self, cam, boxes):
+        points = [
+            cam._box_to_object(Box(box, 0.9, cls_id=0), IMG_W, IMG_H).get_position()
+            for box in boxes
+        ]
+        return Object(
+            *points[0],
+            vis_meta={
+                "future_seer": {
+                    "path": [list(point) for point in points],
+                    "path_published": [list(point) for point in points],
+                    "camera_overlay": True,
+                    "width": 3,
+                }
+            },
+        )
+
+    def test_detection_center_metadata_projects_to_the_box_center(self):
+        cam = make_camera(height_in=48.0)
+        obj = cam._box_to_object(Box(BOX_XYXY, 0.9, cls_id=0), IMG_W, IMG_H)
+        self.assertIsNotNone(obj)
+        center = np.asarray(obj.get_position()) + np.asarray(
+            obj.vis_meta["center_offset"]
+        )
+        projected = cam.project_point(center, IMG_W, IMG_H)
+        self.assertIsNotNone(projected)
+        self.assertAlmostEqual(projected[0], (BOX_XYXY[0] + BOX_XYXY[2]) / 2.0)
+        self.assertAlmostEqual(projected[1], (BOX_XYXY[1] + BOX_XYXY[3]) / 2.0)
+
+    def test_draw_track_predictions_draws_path_and_horizon_marker(self):
+        cam = make_camera(height_in=48.0)
+        obj = self._future_object(
+            cam,
+            (
+                [220.0, 300.0, 460.0, 470.0],
+                [260.0, 300.0, 500.0, 470.0],
+            ),
+        )
+        frame = np.zeros((IMG_H, IMG_W, 3), dtype=np.uint8)
+        drawn = cam.draw_track_predictions(frame, [obj])
+        self.assertIsNot(drawn, frame)
+        endpoint = cam.project_point(
+            obj.vis_meta["future_seer"]["path"][-1], IMG_W, IMG_H
+        )
+        x, y = int(round(endpoint[0])), int(round(endpoint[1]))
+        np.testing.assert_array_equal(drawn[y, x], (11, 158, 245))
+
+    def test_draw_track_predictions_uses_the_configured_color(self):
+        cam = make_camera(height_in=48.0)
+        obj = self._future_object(
+            cam,
+            (
+                [220.0, 300.0, 460.0, 470.0],
+                [260.0, 300.0, 500.0, 470.0],
+            ),
+        )
+        obj.vis_meta["future_seer"]["color"] = "#ff0000"
+        frame = np.zeros((IMG_H, IMG_W, 3), dtype=np.uint8)
+        drawn = cam.draw_track_predictions(frame, [obj])
+
+        path = obj.vis_meta["future_seer"]["path"]
+        first = cam.project_point(path[0], IMG_W, IMG_H)
+        second = cam.project_point(path[-1], IMG_W, IMG_H)
+        mid_x = int(round((first[0] + second[0]) / 2.0))
+        mid_y = int(round((first[1] + second[1]) / 2.0))
+        np.testing.assert_array_equal(drawn[mid_y, mid_x], (0, 0, 255))
+
+    def test_draw_track_predictions_honours_camera_overlay_flag(self):
+        cam = make_camera(height_in=48.0)
+        obj = self._future_object(
+            cam,
+            (
+                [220.0, 300.0, 460.0, 470.0],
+                [260.0, 300.0, 500.0, 470.0],
+            ),
+        )
+        frame = np.zeros((IMG_H, IMG_W, 3), dtype=np.uint8)
+        obj.vis_meta["future_seer"]["camera_overlay"] = False
+        self.assertIs(cam.draw_track_predictions(frame, [obj]), frame)
+        self.assertIs(cam.draw_track_predictions(frame, []), frame)
+        self.assertIsNone(cam.draw_track_predictions(None, [obj]))
+
+
+class CameraPredictionWiringTests(unittest.TestCase):
+    """Per-camera feeds get only the predictions from cameras that saw them."""
+
+    @staticmethod
+    def _camera(name):
+        class Camera:
+            def __init__(self):
+                self.config = {"name": name}
+                self.calls = []
+
+            def draw_track_predictions(self, frame, detections):
+                self.calls.append(list(detections))
+                return frame
+
+        return Camera()
+
+    @staticmethod
+    def _object(name):
+        return Object(0.0, 0.0, 0.0, source_camera=name)
+
+    def test_annotate_camera_frames_filters_by_source(self):
+        from iSpy.iSpy import iSpy
+
+        left, right = self._camera("Left"), self._camera("Right")
+        vision = iSpy.__new__(iSpy)
+        vision.logger = logging.getLogger("test.camera_predictions")
+        frame_left = np.zeros((8, 8, 3), dtype=np.uint8)
+        frame_right = np.zeros((8, 8, 3), dtype=np.uint8)
+        detections = [self._object("Left"), self._object("Right")]
+
+        frames = vision._annotate_camera_frames(
+            type("Handler", (), {"cameras": [left, right]})(),
+            {"Left": frame_left, "Right": frame_right},
+            detections,
+        )
+
+        self.assertIs(frames["Left"], frame_left)
+        self.assertIs(frames["Right"], frame_right)
+        self.assertEqual(left.calls, [[detections[0]]])
+        self.assertEqual(right.calls, [[detections[1]]])
+
+    def test_annotate_camera_frames_tolerates_missing_data(self):
+        from iSpy.iSpy import iSpy
+
+        vision = iSpy.__new__(iSpy)
+        vision.logger = logging.getLogger("test.camera_predictions")
+        camera = self._camera("Left")
+        frames = vision._annotate_camera_frames(
+            type("Handler", (), {"cameras": [camera]})(),
+            {},
+            [self._object("Left")],
+        )
+        self.assertEqual(frames, {})
+        self.assertEqual(camera.calls, [])
 
 
 if __name__ == "__main__":

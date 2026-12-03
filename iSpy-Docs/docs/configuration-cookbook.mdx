@@ -200,6 +200,23 @@ Trackers run in the order they appear in the config, so a chain can smooth first
 
 Raise `process_noise` when the robot changes direction quickly and you want the tracks to follow. Raise `measurement_noise` when detections are jumpy and you would rather have smooth, slightly laggy tracks. Both are in meters, independent of the top-level `unit`.
 
+## Show where a target is going
+
+Replace the EKF with `FRC/future_seer` when you want to see where a target is heading. It uses the same matching and smoothing, then publishes a forward path and a horizon marker for every live track in the 3D viewer and on the live camera feed. The feed overlay is controlled by `show_camera_overlay` and is independent of the 3D viewer's `show_prediction_path` and `show_prediction_marker` toggles.
+
+```json
+"trackers": {
+  "FRC/future_seer": {
+    "process_noise": 0.5,
+    "measurement_noise": 0.1,
+    "prediction_horizon_s": 1.0,
+    "prediction_steps": 12
+  }
+}
+```
+
+Keep the horizon short. A one-second projection is easy to read; a five-second projection is mostly a straight line across the field and is rarely where the object actually ends up. Set `prediction_horizon_s` to `0` if you want the tracker's smoothing without any overlays.
+
 ## Read a config that will not load
 
 A file that fails to parse stops boot. The error names the position, and the fix is almost always one of these:

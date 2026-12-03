@@ -18,6 +18,10 @@ class VisionPipeline(Camera, VisionBase):
     def prepare(self):
         pass
 
+    def draw_track_predictions(self, frame, detections):
+        """Draw tracker predictions on an annotated camera frame."""
+        return frame
+
     def is_ready(self) -> tuple[bool, str]:
         level, msg = self.calibration_status()
         if level == "yellow":

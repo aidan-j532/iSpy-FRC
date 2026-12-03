@@ -1035,9 +1035,55 @@ class iSpy:
             if annotate and hasattr(camera, "plot"):
                 plotted_frame = camera.plot(frame)
                 if plotted_frame is not None:
+                    draw = getattr(camera, "draw_track_predictions", None)
+                    if callable(draw):
+                        try:
+                            drawn = draw(plotted_frame, detections)
+                            if drawn is not None:
+                                plotted_frame = drawn
+                        except Exception:
+                            self.logger.exception(
+                                "Camera prediction overlay failed"
+                            )
                     frame_data["frame"] = plotted_frame
                     frame_data["debug_frame"] = plotted_frame
         return frame_data
+
+    def _annotate_camera_frames(self, handler, frames, detections) -> dict:
+        """Draw per-camera tracker predictions on the split camera feeds.
+
+        ``MultipleCameraHandler`` supplies the already-annotated frame for each
+        camera.  Predictions are published in world space, so only draw them on
+        cameras that actually saw the object.
+        """
+        if not frames:
+            return frames
+        annotated = dict(frames)
+        objects = list(detections or [])
+        for index, camera in enumerate(getattr(handler, "cameras", None) or []):
+            name = self._camera_name(camera, index)
+            frame = annotated.get(name)
+            if frame is None:
+                continue
+            draw = getattr(camera, "draw_track_predictions", None)
+            if not callable(draw):
+                continue
+            relevant = [
+                obj
+                for obj in objects
+                if name in (getattr(obj, "source_cameras", None) or [])
+            ]
+            if not relevant:
+                continue
+            try:
+                drawn = draw(frame, relevant)
+                if drawn is not None:
+                    annotated[name] = drawn
+            except Exception:
+                self.logger.exception(
+                    "Camera prediction overlay failed for %s", name
+                )
+        return annotated
 
     def _run_loop_body_multi(self, handler) -> dict:
         t0 = time.perf_counter()
@@ -1088,6 +1134,12 @@ class iSpy:
         for cam in handler.cameras:
             pipeline_names.add(getattr(cam, "plugin_name", "unknown"))
 
+        camera_frames = handler.get_camera_frames()
+        if self._annotations_wanted():
+            camera_frames = self._annotate_camera_frames(
+                handler, camera_frames, detections
+            )
+
         frame_data = {
             "detections": detections,
             "detection_count": len(detections),
@@ -1097,7 +1149,7 @@ class iSpy:
             "vision_s": inference_s,
             "camera_lag_s": camera_lag_s,
             "cameras": self.cameras,
-            "camera_frames": handler.get_camera_frames(),
+            "camera_frames": camera_frames,
             "raw_frames": raw_frames,
             "code_times": code_times,
             "debug_data": {},

@@ -649,10 +649,23 @@ Trackers receive the current detections and return a tracked list. They run in t
 | | `measurement_noise` | `0.1` | Trust in each detection. Higher is smoother and laggier. |
 | | `distance_threshold` | `0.5` | Merge distance in meters. |
 | | `stale_threshold` | `1.0` | Seconds before a track is dropped. |
+| `FRC/future_seer` | `process_noise` | `0.5` | Same motion-model trust as the EKF. |
+| | `measurement_noise` | `0.1` | Same detection trust as the EKF. |
+| | `distance_threshold` | `0.5` | Merge distance in meters. |
+| | `stale_threshold` | `1.0` | Seconds before a track is dropped. |
+| | `prediction_horizon_s` | `1.0` | Seconds of forward motion drawn in the 3D viewer. `0` tracks without drawing predictions. |
+| | `prediction_steps` | `12` | Line segments in the projected path. |
+| | `show_prediction_path` | `true` | Draw the projected path in the 3D viewer. |
+| | `show_prediction_marker` | `true` | Draw the horizon ghost marker in the 3D viewer. |
+| | `show_camera_overlay` | `true` | Draw the path and horizon marker on the live camera feed. |
+| | `prediction_color` | `"#38bdf8"` | Hex color for the projected path in the 3D viewer and camera feed. |
+| | `prediction_width` | `3` | Path width in pixels. |
+| | `prediction_marker_radius_m` | `0.06` | Ghost marker radius in meters, converted to the active unit pack. |
+| | `min_speed_m_s` | `0.05` | Minimum speed before a prediction is drawn. |
 | `path_planner` | `epsilon` | `0.3` | DBSCAN cluster radius in meters. |
 | | `min_samples` | `3` | Minimum detections to form a cluster. Smaller clusters are treated as noise. |
 
-`FRC/object_tracker` uses a simple distance merge and an EMA for smoothing. `ekf_tracker` adds a Kalman filter per track, which is better for a target that moves smoothly and worse when detections jump. `path_planner` clusters detections into groups rather than tracking individual objects.
+`FRC/object_tracker` uses a simple distance merge and an EMA for smoothing. `ekf_tracker` adds a Kalman filter per track, which is better for a target that moves smoothly and worse when detections jump. `FRC/future_seer` keeps the EKF and draws a forward projection of each track in the 3D viewer and on the live camera feed. `path_planner` clusters detections into groups rather than tracking individual objects.
 
 The merge distances are in meters regardless of the top-level `unit`. A value of `0.5` is half a meter.
 

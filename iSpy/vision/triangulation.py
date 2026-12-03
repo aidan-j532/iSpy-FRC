@@ -51,6 +51,46 @@ def pixel_to_ray(
     return Ray(origin=origin, direction=direction)
 
 
+def world_to_pixel(
+    point,
+    img_w: int,
+    img_h: int,
+    focal_length_px: float,
+    camera_x: float,
+    camera_y: float,
+    camera_z: float,
+    yaw_deg: float,
+    pitch_deg: float,
+) -> tuple[float, float] | None:
+    """Project a native world point into the camera image.
+
+    Inverse of :func:`pixel_to_ray`, ignoring lens distortion. Returns
+    ``None`` when the point is behind the camera.
+    """
+    rx = float(point[0]) - camera_x
+    ry = float(point[1]) - camera_y
+    rz = float(point[2]) - camera_z
+
+    yaw = math.radians(yaw_deg)
+    cy, sy = math.cos(yaw), math.sin(yaw)
+    dx2 = rx * cy - ry * sy
+    dz2 = rx * sy + ry * cy
+
+    pitch = math.radians(pitch_deg)
+    cp, sp = math.cos(pitch), math.sin(pitch)
+    dy2 = -rz
+    dy = dy2 * cp - dz2 * sp
+    dz = dy2 * sp + dz2 * cp
+    if dz <= 1e-9:
+        return None
+
+    f = max(focal_length_px, 1e-6)
+    return (
+        img_w / 2.0 + (dx2 / dz) * f,
+        img_h / 2.0 + (dy / dz) * f,
+    )
+
+
 def camera_point_to_world(
     camera_point: tuple[float, float, float],
     camera_x: float,

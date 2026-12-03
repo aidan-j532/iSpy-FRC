@@ -543,8 +543,14 @@ block head %}
   function disposeMesh(obj) {
     if (obj.geometry) obj.geometry.dispose();
     if (obj.material) {
-      if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
-      else obj.material.dispose();
+      const materials = Array.isArray(obj.material)
+        ? obj.material
+        : [obj.material];
+      for (const mat of materials) {
+        const index = fatMats.indexOf(mat);
+        if (index !== -1) fatMats.splice(index, 1);
+        mat.dispose();
+      }
     }
     if (obj.children) {
       for (const c of obj.children.slice()) disposeMesh(c);
@@ -754,8 +760,17 @@ block head %}
 
   function parseColor(hex, fallback) {
     if (!hex) return fallback;
+    if (typeof hex === "number") {
+      return Number.isFinite(hex) ? hex : fallback;
+    }
+    if (typeof hex !== "string") return fallback;
     try {
-      return parseInt(hex.replace("#", ""), 16);
+      let digits = hex.replace(/^#/, "");
+      if (digits.length === 3) {
+        digits = digits.split("").map((c) => c + c).join("");
+      }
+      const value = parseInt(digits, 16);
+      return Number.isFinite(value) ? value : fallback;
     } catch {
       return fallback;
     }
@@ -809,6 +824,62 @@ block head %}
         mesh.quaternion.set(
           ...robotToViewerQuat(o.roll || 0, o.pitch || 0, o.yaw || 0, AXIS_MAP),
         );
+      },
+    },
+
+    // A connected path through a list of published-frame points. Used by
+    // predictive trackers such as FutureSeer to draw where a track is going.
+    polyline: {
+      create(o) {
+        const d = o.data || {};
+        const geo = new LineSegmentsGeometry();
+        const mat = trackFat(
+          new LineMaterial({
+            color: parseColor(o.color, 0x38bdf8),
+            transparent: true,
+            opacity: d.opacity == null ? 0.85 : d.opacity,
+            linewidth: d.width || 3,
+          }),
+        );
+        const mesh = new LineSegments2(geo, mat);
+        mesh.frustumCulled = false;
+        mesh.userData.pointKey = null;
+        this.update(mesh, o);
+        return mesh;
+      },
+      update(mesh, o) {
+        const d = o.data || {};
+        const source = d.points || [];
+        const positions = [];
+        for (let i = 0; i < source.length - 1; i++) {
+          const a = toViewer(source[i][0], source[i][1], source[i][2]);
+          const b = toViewer(
+            source[i + 1][0],
+            source[i + 1][1],
+            source[i + 1][2],
+          );
+          positions.push(a.x, a.y, a.z, b.x, b.y, b.z);
+        }
+        const key = positions.join(",");
+        if (mesh.userData.pointKey !== key) {
+          const geo = new LineSegmentsGeometry();
+          if (positions.length >= 6) geo.setPositions(positions);
+          mesh.geometry.dispose();
+          mesh.geometry = geo;
+          mesh.userData.pointKey = key;
+        }
+        const color = parseColor(o.color, 0x38bdf8);
+        if (mesh.material.color.getHex() !== color) {
+          mesh.material.color.setHex(color);
+        }
+        const width = d.width || 3;
+        if (mesh.material.linewidth !== width) {
+          mesh.material.linewidth = width;
+        }
+        const opacity = d.opacity == null ? 0.85 : d.opacity;
+        if (mesh.material.opacity !== opacity) {
+          mesh.material.opacity = opacity;
+        }
       },
     },
 
