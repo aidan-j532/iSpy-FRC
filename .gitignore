@@ -22,7 +22,6 @@ YoloModelsBackup
 YoloModels/
 Outputs/
 Images/
-# runtime supervisor/child state; survives `boot -f` but is never committed
 .ispy-run/
 .eggs/
 *.egg-info/
@@ -67,6 +66,6 @@ test_script.py
 iSpy-FRC_Zero-Hassle_Setup_Audit.pdf
 iSpy-Java-Plan.pdf
 iSpy-FRC_FPS_Reducer_Audit.pdf
-# git activity graph (read-only, generated)
 git_graph.py
 matplotlib.png
+.venv/

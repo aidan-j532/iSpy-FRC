@@ -393,6 +393,16 @@ block head %}
 </div>
 
 <div id="tab-about" class="settings-tab-content" style="display: none">
+  <div class="card" id="about-me-card">
+    <div class="settings-section">
+      <h3>About Me</h3>
+
+      <div id="about-me-body" class="about-me-body">
+        <span class="text-dim">loading&hellip;</span>
+      </div>
+    </div>
+  </div>
+
   <div class="card">
     <div class="settings-section">
       <h3>
@@ -444,16 +454,6 @@ block head %}
           >
           {% endif %}
         </span>
-      </div>
-    </div>
-  </div>
-
-  <div class="card" id="about-me-card">
-    <div class="settings-section">
-      <h3>About Me</h3>
-
-      <div id="about-me-body" class="about-me-body">
-        <span class="text-dim">loading&hellip;</span>
       </div>
     </div>
   </div>
@@ -544,20 +544,28 @@ block head %}
 
     const bio = String((data && data.bio) || "").trim();
 
-    if (name) {
-      const h = document.createElement("div");
+    if (name || tagline) {
+      const head = document.createElement("div");
 
-      h.className = "about-me-name";
-      h.textContent = name;
-      body.appendChild(h);
-    }
+      head.className = "about-me-head";
 
-    if (tagline) {
-      const p = document.createElement("div");
+      if (name) {
+        const h = document.createElement("div");
 
-      p.className = "about-me-tagline text-dim text-sm";
-      p.textContent = tagline;
-      body.appendChild(p);
+        h.className = "about-me-name";
+        h.textContent = name;
+        head.appendChild(h);
+      }
+
+      if (tagline) {
+        const p = document.createElement("div");
+
+        p.className = "about-me-tagline text-dim text-sm";
+        p.textContent = tagline;
+        head.appendChild(p);
+      }
+
+      body.appendChild(head);
     }
 
     if (bio) {
@@ -1045,7 +1053,7 @@ block head %}
 
     const heading = document.querySelector("main.content > h1");
 
-    if (heading) heading.textContent = name === "about" ? "About iSpy" : "Settings";
+    if (heading) heading.textContent = name === "about" ? "About" : "Settings";
 
     document
       .querySelectorAll(".settings-tab")

@@ -1,9 +1,24 @@
+# DISCLAMER: Obviously a good amount of this file was written by AI, I deisgned and orchestrated it though. 
 import os
 import platform
 import re
 import subprocess
-
 import psutil
+
+# DEVICE DESCRIPTIONS LOOK LIKE THIS:
+# {
+#     f"Device: {device_name}",
+#     f"CPU: {cpu_info}",
+#     f"Accelerator ({accelerator_type}): {accelerator_name}",
+#     f"Memory: {ram_total}",
+#     f"Storage: {storage_total}",
+#     f"OS: {os_name} {os_version}".rstrip(),
+#     f"Architecture: {architecture}",
+#     f"Python: {python_version}",
+#     f"Backends: {supported_backends}",
+#     f"Expected FPS: {expected_fps:.1f}" if expected_fps else "Expected FPS: Unknown",
+#     f"Expected inference: {expected_inf_ms:.2f} ms" if expected_inf_ms else "Expected inference: Unknown",
+# }
 
 try:
     # Normal package import (iSpy.config.deviceInfo).
@@ -108,6 +123,244 @@ def get_expected_inf_ms(devices_name: str) -> dict:
     """DISCLAMER: AI generated, cause the old default was the wrong type"""
     fps = _expected_fps_for(devices_name)
     return {"expected_inf_ms": 1000.0 / fps if fps > 0 else 0.0}
+
+
+# ==========================================
+# Thermal baselines (temp under load)
+# ==========================================
+#
+# These are approximate sustained values for a 640x640 YOLO nano model. They
+# are deliberately conservative: the dashboard uses load_temp_c as the zero
+# line, so a board that runs cooler than its class sits green and a board that
+# runs hotter sits red. thermal_fps is the sustained YOLO frame rate after a
+# short thermal soak, not the burst rate.
+#
+# Known devices are listed first; class fallbacks cover boards that are not
+# named yet without pretending to know an exact model-specific number.
+
+DEVICE_THERMAL_PROFILES = {
+    "orange pi 5": {
+        "thermal_fps": 30.0,
+        "idle_temp_c": 40.0,
+        "load_temp_c": 65.0,
+        "throttle_temp_c": 80.0,
+    },
+    "radxa rock 5": {
+        "thermal_fps": 28.0,
+        "idle_temp_c": 40.0,
+        "load_temp_c": 65.0,
+        "throttle_temp_c": 80.0,
+    },
+    "raspberry pi 5": {
+        "thermal_fps": 12.0,
+        "idle_temp_c": 45.0,
+        "load_temp_c": 72.0,
+        "throttle_temp_c": 80.0,
+    },
+    "raspberry pi 4": {
+        "thermal_fps": 5.0,
+        "idle_temp_c": 45.0,
+        "load_temp_c": 70.0,
+        "throttle_temp_c": 80.0,
+    },
+    "jetson orin nano": {
+        "thermal_fps": 45.0,
+        "idle_temp_c": 40.0,
+        "load_temp_c": 70.0,
+        "throttle_temp_c": 85.0,
+    },
+    "jetson orin nx": {
+        "thermal_fps": 70.0,
+        "idle_temp_c": 40.0,
+        "load_temp_c": 70.0,
+        "throttle_temp_c": 85.0,
+    },
+    "jetson agx orin": {
+        "thermal_fps": 110.0,
+        "idle_temp_c": 40.0,
+        "load_temp_c": 70.0,
+        "throttle_temp_c": 85.0,
+    },
+    "jetson xavier nx": {
+        "thermal_fps": 35.0,
+        "idle_temp_c": 40.0,
+        "load_temp_c": 70.0,
+        "throttle_temp_c": 85.0,
+    },
+    "jetson nano": {
+        "thermal_fps": 10.0,
+        "idle_temp_c": 40.0,
+        "load_temp_c": 70.0,
+        "throttle_temp_c": 85.0,
+    },
+    "framework laptop": {
+        "thermal_fps": 30.0,
+        "idle_temp_c": 45.0,
+        "load_temp_c": 75.0,
+        "throttle_temp_c": 95.0,
+    },
+    "laptop 13": {
+        "thermal_fps": 30.0,
+        "idle_temp_c": 45.0,
+        "load_temp_c": 75.0,
+        "throttle_temp_c": 95.0,
+    },
+    "laptop 16": {
+        "thermal_fps": 40.0,
+        "idle_temp_c": 45.0,
+        "load_temp_c": 75.0,
+        "throttle_temp_c": 95.0,
+    },
+}
+
+# Coarse fallbacks for device families that are not in the known table.
+_THERMAL_CLASS_PROFILES = {
+    "jetson": {
+        "thermal_fps": 30.0,
+        "idle_temp_c": 40.0,
+        "load_temp_c": 70.0,
+        "throttle_temp_c": 85.0,
+    },
+    "rk3588": {
+        "thermal_fps": 25.0,
+        "idle_temp_c": 40.0,
+        "load_temp_c": 65.0,
+        "throttle_temp_c": 80.0,
+    },
+    "rk3399": {
+        "thermal_fps": 8.0,
+        "idle_temp_c": 40.0,
+        "load_temp_c": 65.0,
+        "throttle_temp_c": 80.0,
+    },
+    "raspberry pi": {
+        "thermal_fps": 8.0,
+        "idle_temp_c": 45.0,
+        "load_temp_c": 70.0,
+        "throttle_temp_c": 80.0,
+    },
+    "orange pi": {
+        "thermal_fps": 22.0,
+        "idle_temp_c": 40.0,
+        "load_temp_c": 65.0,
+        "throttle_temp_c": 80.0,
+    },
+    "radxa": {
+        "thermal_fps": 22.0,
+        "idle_temp_c": 40.0,
+        "load_temp_c": 65.0,
+        "throttle_temp_c": 80.0,
+    },
+    "odroid": {
+        "thermal_fps": 10.0,
+        "idle_temp_c": 40.0,
+        "load_temp_c": 65.0,
+        "throttle_temp_c": 80.0,
+    },
+    "khadas": {
+        "thermal_fps": 20.0,
+        "idle_temp_c": 40.0,
+        "load_temp_c": 65.0,
+        "throttle_temp_c": 80.0,
+    },
+    "banana pi": {
+        "thermal_fps": 8.0,
+        "idle_temp_c": 40.0,
+        "load_temp_c": 65.0,
+        "throttle_temp_c": 80.0,
+    },
+    "beagle": {
+        "thermal_fps": 12.0,
+        "idle_temp_c": 40.0,
+        "load_temp_c": 65.0,
+        "throttle_temp_c": 80.0,
+    },
+    "google compute engine": {
+        "thermal_fps": 25.0,
+        "idle_temp_c": 45.0,
+        "load_temp_c": 70.0,
+        "throttle_temp_c": 90.0,
+    },
+    "amazon ec2": {
+        "thermal_fps": 25.0,
+        "idle_temp_c": 45.0,
+        "load_temp_c": 70.0,
+        "throttle_temp_c": 90.0,
+    },
+    "virtual machine": {
+        "thermal_fps": 25.0,
+        "idle_temp_c": 45.0,
+        "load_temp_c": 70.0,
+        "throttle_temp_c": 90.0,
+    },
+    "laptop": {
+        "thermal_fps": 30.0,
+        "idle_temp_c": 45.0,
+        "load_temp_c": 75.0,
+        "throttle_temp_c": 95.0,
+    },
+    "mac": {
+        "thermal_fps": 30.0,
+        "idle_temp_c": 45.0,
+        "load_temp_c": 75.0,
+        "throttle_temp_c": 95.0,
+    },
+}
+
+_NEUTRAL_THERMAL_PROFILE = {
+    "thermal_fps": 15.0,
+    "idle_temp_c": 40.0,
+    "load_temp_c": 65.0,
+    "throttle_temp_c": 85.0,
+}
+
+
+def get_thermal_profile(device_name: str | None = None) -> dict:
+    """Return the thermal baseline used by the dashboard temp graph.
+
+    ``load_temp_c`` is the zero line ("temp under load"). ``thermal_fps`` is
+    the sustained YOLO frame rate used as the performance baseline. Unknown
+    devices get a neutral profile rather than a misleading model-specific one.
+    """
+    if device_name is None:
+        device_name = get_device_model() or "Unknown"
+    name = str(device_name or "").lower()
+
+    profile = None
+    source = "neutral"
+    for key, candidate in DEVICE_THERMAL_PROFILES.items():
+        if key in name:
+            profile = candidate
+            source = "known"
+            break
+
+    if profile is None:
+        for key, candidate in _THERMAL_CLASS_PROFILES.items():
+            if key in name:
+                profile = candidate
+                source = "class"
+                break
+
+    if profile is None:
+        profile = _NEUTRAL_THERMAL_PROFILE
+
+    out = dict(profile)
+    out["device"] = device_name
+    out["source"] = source
+    out["baseline_c"] = float(out["load_temp_c"])
+    out["temp_under_load_c"] = float(out["load_temp_c"])
+    out["expected_fps"] = _expected_fps_for(name)
+    return out
+
+
+def get_thermal_fps(device_name: str | None = None) -> float:
+    """Sustained YOLO FPS baseline for this device."""
+    return float(get_thermal_profile(device_name)["thermal_fps"])
+
+
+def get_thermal_baseline_c(device_name: str | None = None) -> float:
+    """Temperature under load in Celsius, used as the graph's zero line."""
+    return float(get_thermal_profile(device_name)["load_temp_c"])
 
 def _os_release() -> dict:
     """DISCLAMER: Generated by AI due to complexity"""
@@ -226,6 +479,7 @@ def get_formatted_description() -> str:
 
     expected_fps = _expected_fps_for(device_name)
     expected_inf_ms = 1000.0 / expected_fps if expected_fps > 0 else 0.0
+    thermal = get_thermal_profile(device_name)
 
     return "\n".join(
         [
@@ -240,6 +494,9 @@ def get_formatted_description() -> str:
             f"Backends: {supported_backends}",
             f"Expected FPS: {expected_fps:.1f}" if expected_fps else "Expected FPS: Unknown",
             f"Expected inference: {expected_inf_ms:.2f} ms" if expected_inf_ms else "Expected inference: Unknown",
+            f"Thermal FPS: {thermal['thermal_fps']:.1f} ({thermal['source']} baseline)",
+            f"Thermal baseline: {thermal['load_temp_c']:.1f} C under load",
+            f"Thermal throttle: {thermal['throttle_temp_c']:.1f} C",
         ]
     )
 

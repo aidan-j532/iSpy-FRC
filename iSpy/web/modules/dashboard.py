@@ -135,6 +135,7 @@ class DashboardModule(WebModule):
         self._npu_load_cache: tuple[float, list[int] | None] | None = None
         self._resolution_cache: dict[str, tuple[float, str | None]] = {}
         self._system_cache: tuple[float, dict] | None = None
+        self._thermal_info: dict | None = None
 
     def register_routes(self, flask_app):
         flask_app.add_url_rule(
@@ -243,7 +244,53 @@ class DashboardModule(WebModule):
         self._system_cache = (now, data)
         return data
 
+    def _get_thermal_info(self) -> dict:
+        if getattr(self, "_thermal_info", None) is None:
+            try:
+                from iSpy.config.deviceInfo import get_thermal_profile
+
+                self._thermal_info = get_thermal_profile()
+            except Exception:
+                logger.debug("Could not read thermal profile", exc_info=True)
+                self._thermal_info = {
+                    "device": "Unknown",
+                    "source": "neutral",
+                    "thermal_fps": 15.0,
+                    "load_temp_c": 65.0,
+                    "throttle_temp_c": 85.0,
+                }
+        return self._thermal_info
+
+    def _thermal_metrics(self, temperature_unit: str, display_temp) -> dict:
+        info = self._get_thermal_info()
+        try:
+            baseline_c = float(info.get("load_temp_c", 65.0))
+        except (TypeError, ValueError):
+            baseline_c = 65.0
+        if temperature_unit == "fahrenheit":
+            baseline = round(baseline_c * 9 / 5 + 32, 1)
+        else:
+            baseline = round(baseline_c, 1)
+        delta = None
+        if display_temp is not None:
+            delta = round(float(display_temp) - baseline, 1)
+        try:
+            thermal_fps = round(float(info.get("thermal_fps", 0.0)), 1)
+        except (TypeError, ValueError):
+            thermal_fps = 0.0
+        return {
+            "device": info.get("device") or "Unknown",
+            "thermal_fps": thermal_fps,
+            "thermal_source": info.get("source") or "neutral",
+            "temperature_baseline": baseline,
+            "temperature_baseline_c": round(baseline_c, 1),
+            "temperature_delta": delta,
+        }
+
     def _collect_system_metrics(self) -> dict:
+        config = self.context.get("config") or {}
+        temperature_unit = config.get("temperature_unit", "celsius")
+
         if not PSUTIL_AVAILABLE:
             return {
                 "cpu_percent": None,
@@ -251,9 +298,9 @@ class DashboardModule(WebModule):
                 "memory_used_mb": None,
                 "memory_total_mb": None,
                 "temperature": None,
-                "temperature_unit": (self.context.get("config") or {}).get(
-                    "temperature_unit", "celsius"
-                ),
+                "temperature_unit": temperature_unit,
+                "temperature_warning": config.get("temperature_warning", 80),
+                **self._thermal_metrics(temperature_unit, None),
                 "hardware": self._get_hardware(),
             }
 
@@ -285,9 +332,6 @@ class DashboardModule(WebModule):
         except Exception:
             pass
 
-        config = self.context.get("config") or {}
-        temperature_unit = config.get("temperature_unit", "celsius")
-
         display_temp = temp
         display_warning = config.get("temperature_warning", 80)
 
@@ -305,6 +349,7 @@ class DashboardModule(WebModule):
             "temperature": display_temp,
             "temperature_unit": temperature_unit,
             "temperature_warning": display_warning,
+            **self._thermal_metrics(temperature_unit, display_temp),
             "hardware": self._get_hardware(),
         }
         

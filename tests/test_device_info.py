@@ -44,8 +44,37 @@ class TestDeviceInfo(unittest.TestCase):
             "Backends:",
             "Expected FPS: 30.0",
             "Expected inference: 33.33 ms",
+            "Thermal FPS: 30.0 (known baseline)",
+            "Thermal baseline: 65.0 C under load",
+            "Thermal throttle: 80.0 C",
         ):
             self.assertIn(label, text)
+
+    def test_known_device_thermal_profile(self):
+        profile = deviceInfo.get_thermal_profile("Orange Pi 5 Model B")
+        self.assertEqual(profile["source"], "known")
+        self.assertAlmostEqual(profile["thermal_fps"], 30.0)
+        self.assertAlmostEqual(profile["baseline_c"], 65.0)
+        self.assertAlmostEqual(profile["temp_under_load_c"], 65.0)
+        self.assertLess(profile["load_temp_c"], profile["throttle_temp_c"])
+
+    def test_unknown_device_uses_neutral_thermal_profile(self):
+        profile = deviceInfo.get_thermal_profile("Completely Unknown Board")
+        self.assertEqual(profile["source"], "neutral")
+        self.assertGreater(profile["thermal_fps"], 0)
+        self.assertGreater(profile["baseline_c"], 0)
+        self.assertLess(profile["baseline_c"], profile["throttle_temp_c"])
+
+    def test_device_class_thermal_fallback(self):
+        profile = deviceInfo.get_thermal_profile("Custom RK3588 SBC")
+        self.assertEqual(profile["source"], "class")
+        self.assertAlmostEqual(profile["thermal_fps"], 25.0)
+
+    def test_thermal_helpers_return_baselines(self):
+        self.assertAlmostEqual(deviceInfo.get_thermal_fps("Raspberry Pi 5"), 12.0)
+        self.assertAlmostEqual(
+            deviceInfo.get_thermal_baseline_c("Raspberry Pi 5"), 72.0
+        )
 
     def test_windows_11_is_detected_from_build_number(self):
         with patch.object(deviceInfo.platform, "system", return_value="Windows"), patch.object(

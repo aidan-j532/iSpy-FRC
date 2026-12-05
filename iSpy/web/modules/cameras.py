@@ -3,6 +3,7 @@ import copy
 import json
 import logging
 import os
+import re
 import threading
 from pathlib import Path
 import cv2
@@ -381,6 +382,12 @@ class CamerasModule(WebModule):
             "/api/cameras/sources", "api_cameras_sources", self._sources
         )
         flask_app.add_url_rule("/video/<camera_name>", "video_feed", self._video_feed)
+        flask_app.add_url_rule(
+            "/api/cameras/<cam_name>/snapshot",
+            "api_cameras_snapshot",
+            self._snapshot,
+            methods=["POST"],
+        )
         flask_app.add_url_rule(
             "/api/cameras/config",
             "api_cameras_config_add",
@@ -2271,6 +2278,61 @@ class CamerasModule(WebModule):
         return Response(
             self._generate(camera_name),
             mimetype="multipart/x-mixed-replace; boundary=frame",
+        )
+
+    def _snapshot(self, cam_name):
+        _cams, key, entry = self._find_camera_entry(cam_name)
+        if entry is None:
+            return jsonify(error="Camera not found"), 404
+
+        inst = self._live_cam_for(key, cam_name)
+        if inst is None:
+            return jsonify(error="Camera is not live"), 409
+
+        getter = getattr(inst, "get_raw_frame", None)
+        if not callable(getter):
+            return jsonify(error="Camera has no raw frame"), 404
+        try:
+            frame = getter()
+        except Exception as exc:
+            return jsonify(error=f"Could not read a frame: {exc}"), 500
+        if frame is None or getattr(frame, "size", 0) == 0:
+            return jsonify(error="No frame available"), 404
+
+        out_dir = Path.cwd() / "Outputs" / "SavedImages"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(key or cam_name)).strip("._-")
+        safe = safe or "camera"
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        unique = time.time_ns() % 1_000_000_000
+        path = out_dir / f"{safe}_{stamp}_{unique:09d}.jpg"
+        try:
+            written = cv2.imwrite(str(path), frame)
+        except Exception as exc:
+            return jsonify(error=f"Could not save frame: {exc}"), 500
+        if not written:
+            return jsonify(error=f"Could not write {path.name}"), 500
+
+        if request.args.get("download", "").strip().lower() in ("1", "true", "yes"):
+            try:
+                payload = path.read_bytes()
+            except OSError as exc:
+                return jsonify(error=f"Could not read saved frame: {exc}"), 500
+            return Response(
+                payload,
+                mimetype="image/jpeg",
+                headers={
+                    "Content-Disposition": f'attachment; filename="{path.name}"',
+                    "X-Snapshot-Filename": path.name,
+                },
+            )
+
+        return jsonify(
+            success=True,
+            filename=path.name,
+            path=str(path),
+            width=int(frame.shape[1]),
+            height=int(frame.shape[0]),
         )
 
     def _generate(self, camera_name):

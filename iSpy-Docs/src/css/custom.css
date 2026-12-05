@@ -18,6 +18,11 @@
   --ispy-navbar-link: #171717;
   --ispy-navbar-shadow: rgba(0, 0, 0, 0.08);
   --ispy-footer-background: #111;
+  --ispy-hero-bg: #faf9f7;
+  --ispy-hero-text: #1c1917;
+  --ispy-hero-copy: #57534e;
+  --ispy-hero-eyebrow: #c2410c;
+  --ispy-hero-border: #e7e5e4;
 }
 
 [data-theme='dark'] {
@@ -38,6 +43,11 @@
   --ispy-navbar-link: #fff;
   --ispy-navbar-shadow: rgba(0, 0, 0, 0.28);
   --ispy-footer-background: #111;
+  --ispy-hero-bg: #141210;
+  --ispy-hero-text: #fafaf9;
+  --ispy-hero-copy: #d6d3d1;
+  --ispy-hero-eyebrow: #fb923c;
+  --ispy-hero-border: #2a2724;
 }
 
 .navbar {
@@ -97,4 +107,52 @@
 
 .footer__social-link:hover .footer__social-icon {
   color: var(--wbl-orange);
+}
+
+/* The landing hero is a simple flat panel: warm off-white in light mode and
+   near-black in dark mode. Orange stays in the text accent and buttons. */
+.hero--primary {
+  --ifm-hero-background-color: var(--ispy-hero-bg);
+  --ifm-hero-text-color: var(--ispy-hero-text);
+  border-bottom: 1px solid var(--ispy-hero-border);
+}
+
+.hero--primary p {
+  color: var(--ispy-hero-copy);
+}
+
+.hero--primary p:first-of-type {
+  color: var(--ispy-hero-eyebrow);
+  opacity: 1;
+}
+
+.hero--primary .button.button--secondary:not(.button--outline) {
+  background-color: var(--wbl-orange);
+  border-color: var(--wbl-orange);
+  color: #fff;
+}
+
+.hero--primary .button.button--secondary:not(.button--outline):hover {
+  background-color: #c2410c;
+  border-color: #c2410c;
+  color: #fff;
+}
+
+.hero--primary .button.button--secondary.button--outline:not(.button--active) {
+  background-color: transparent;
+  border-color: var(--wbl-orange);
+  color: var(--ispy-hero-text);
+}
+
+.hero--primary
+  .button.button--secondary.button--outline:not(.button--active):hover {
+  background-color: var(--wbl-orange);
+  border-color: var(--wbl-orange);
+  color: #fff;
+}
+
+.hero--primary
+  .button.button--secondary.button--outline:not(.button--active):focus-visible {
+  outline: 3px solid rgba(227, 82, 5, 0.45);
+  outline-offset: 3px;
 }

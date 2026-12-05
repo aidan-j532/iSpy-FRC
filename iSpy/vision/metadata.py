@@ -31,6 +31,8 @@ def metadata_path_for(model_path: Path) -> Path:
     return model_path.parent / f"{model_path.stem}_metadata.yaml"
 
 def write_metadata(path: Path, meta: dict[str, Any]) -> None:
+    if not isinstance(meta, dict):
+        raise TypeError("metadata must be a mapping")
     try:
         from ruamel.yaml import YAML
     except Exception:
@@ -47,7 +49,10 @@ def read_metadata(model_path: Path) -> dict[str, Any] | None:
     try:
         from ruamel.yaml import YAML
 
-        return YAML(typ="safe").load(mp) or {}
+        loaded = YAML(typ="safe").load(mp) or {}
+        if not isinstance(loaded, dict):
+            return None
+        return loaded
     except Exception:
         return None
 

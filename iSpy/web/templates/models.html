@@ -28,6 +28,25 @@
   <div class="text-dim text-sm" id="benchmark-ts"></div>
 </div>
 
+<style>
+  .model-name-link {
+    background: transparent; border: 0; padding: 0; margin: 0;
+    color: var(--text); font: inherit; font-weight: 500; cursor: pointer;
+    text-align: left; border-bottom: 1px dashed transparent;
+  }
+  .model-name-link:hover { color: var(--accent-strong); border-bottom-color: var(--accent); }
+  .model-name-link.no-metadata { cursor: default; border-bottom-color: transparent; }
+  .model-name-link.no-metadata:hover { color: var(--text); }
+  .model-name-link.flash-missing {
+    animation: model-missing-flash 0.6s ease;
+    border-radius: 4px;
+  }
+  @keyframes model-missing-flash {
+    0%, 100% { background: transparent; color: var(--text); box-shadow: none; }
+    20%, 60% { background: var(--bad-dim); color: var(--bad); box-shadow: inset 0 0 0 1px var(--bad); }
+  }
+</style>
+
 <table id="models-table">
   <thead><tr><th>Name</th><th>Task</th><th>Classes</th><th>Input</th><th>Size</th><th style="text-align:right">Actions</th></tr></thead>
   <tbody>
@@ -64,6 +83,30 @@
 <script>
 let pendingDelete = null;
 
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, c => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[c]));
+}
+
+function openModelMetadata(button) {
+  const name = button.dataset.model || '';
+  if (button.dataset.hasMetadata !== '1') {
+    button.classList.remove('flash-missing');
+    void button.offsetWidth;
+    button.classList.add('flash-missing');
+    button.addEventListener('animationend', () => {
+      button.classList.remove('flash-missing');
+    }, { once: true });
+    return;
+  }
+  window.open(
+    `/api/models/${encodeURIComponent(name)}/metadata`,
+    '_blank',
+    'noopener'
+  );
+}
+
 const EMPTY_MODEL_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path><polyline points="3.27 6.96 12 12.01 20.73 6.96"></polyline><line x1="12" y1="22.08" x2="12" y2="12"></line></svg>';
 
 async function loadBenchmarks() {
@@ -95,23 +138,32 @@ async function loadModels() {
     tbody.innerHTML = `<tr><td colspan="6" class="empty-state has-icon">${EMPTY_MODEL_ICON}No models found. Upload a .pt file to get started.</td></tr>`;
     return;
   }
-  tbody.innerHTML = data.models.map(m => `
+  tbody.innerHTML = data.models.map(m => {
+    const name = escapeHtml(m.name);
+    const hasMetadata = m.has_metadata ? '1' : '0';
+    return `
     <tr>
       <td>
-        ${m.name}
+        <button type="button"
+          class="model-name-link${m.has_metadata ? '' : ' no-metadata'}"
+          data-model="${name}"
+          data-has-metadata="${hasMetadata}"
+          title="${m.has_metadata ? 'Open ' + escapeHtml(m.metadata_name || 'metadata') : 'No metadata sidecar'}"
+          onclick="openModelMetadata(this)">${name}</button>
         ${m.active ? '<span class="badge-ok">ACTIVE</span>' : ''}
       </td>
-      <td>${m.task}</td>
+      <td>${escapeHtml(m.task)}</td>
       <td>${m.nc ?? '-'}</td>
       <td>${m.input_size ? m.input_size.join('x') : '-'}</td>
       <td>${m.size_mb} MB</td>
       <td style="text-align:right;">
         ${m.active
           ? '<span class="text-dim text-sm">in use</span>'
-          : `<button class="btn btn-outline btn-sm" onclick="openDeleteModal('${m.name}')" title="Delete model">Delete</button>`
+          : `<button class="btn btn-outline btn-sm" data-model="${name}" onclick="openDeleteModal(this.dataset.model)" title="Delete model">Delete</button>`
         }
       </td>
-    </tr>`).join('');
+    </tr>`;
+  }).join('');
 }
 
 function resetUploadUI() {

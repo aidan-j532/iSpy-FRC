@@ -2,7 +2,7 @@ import json
 import logging
 from pathlib import Path
 
-from flask import jsonify, render_template, request
+from flask import Response, jsonify, render_template, request
 from werkzeug.utils import secure_filename
 
 from iSpy.config.iSpyConfig import get_pipeline_settings
@@ -105,6 +105,12 @@ class ModelsModule(WebModule):
             "/api/models/<name>", "api_models_detail", self._detail, methods=["GET"]
         )
         flask_app.add_url_rule(
+            "/api/models/<name>/metadata",
+            "api_models_metadata",
+            self._metadata,
+            methods=["GET"],
+        )
+        flask_app.add_url_rule(
             "/api/models/<name>", "api_models_delete", self._delete, methods=["DELETE"]
         )
         flask_app.add_url_rule(
@@ -124,12 +130,47 @@ class ModelsModule(WebModule):
             return jsonify(available=False, error=str(e))
         return jsonify(available=True, timestamp=data.get("timestamp"), best=data.get("best", {}))
 
+    def _metadata_for(self, pt: Path, *, generate_missing: bool = False) -> dict | None:
+        """Return usable metadata, healing an empty or non-mapping sidecar.
+
+        Old releases could leave a sidecar containing just ``null``. The boot
+        path regenerates those files, but the web app also needs to recover
+        without a restart (and without ever serving the raw ``null`` text).
+        """
+        meta = read_metadata(pt)
+        if meta:
+            return meta
+
+        sidecar = metadata_path_for(pt)
+        if not sidecar.exists() and not generate_missing:
+            return None
+
+        try:
+            meta = metadata_from_pt(pt)
+        except Exception as exc:
+            logger.warning("Could not generate metadata for %s: %s", pt.name, exc)
+            return None
+
+        if not isinstance(meta, dict) or not meta:
+            logger.warning("Metadata generation for %s returned no data", pt.name)
+            return None
+
+        try:
+            write_metadata(sidecar, meta)
+        except Exception as exc:
+            logger.warning("Could not write metadata for %s: %s", pt.name, exc)
+            return None
+
+        return meta
+
     def _list(self):
         current = self._get_current_model()
         out = []
+        protected = self._get_protected_model_names()
         for pt in sorted(self.pytorch_dir.glob("*.pt")):
-            meta = read_metadata(pt) or {}
-            protected = self._get_protected_model_names()
+            meta = self._metadata_for(pt) or {}
+            sidecar = metadata_path_for(pt)
+            has_metadata = bool(meta)
             out.append(
                 {
                     "name": pt.name,
@@ -139,6 +180,8 @@ class ModelsModule(WebModule):
                     "names": meta.get("names"),
                     "input_size": meta.get("input_size"),
                     "active": pt.name in protected,
+                    "has_metadata": has_metadata,
+                    "metadata_name": sidecar.name if has_metadata else None,
                 }
             )
         return jsonify(models=out, current=current)
@@ -147,7 +190,9 @@ class ModelsModule(WebModule):
         pt = self._resolve_model_path(name)
         if pt is None or not pt.exists():
             return jsonify(error="Model not found"), 404
-        meta = read_metadata(pt) or {}
+        meta = self._metadata_for(pt) or {}
+        sidecar = metadata_path_for(pt)
+        has_metadata = bool(meta)
         protected = self._get_protected_model_names()
         return jsonify(
             name=pt.name,
@@ -157,6 +202,25 @@ class ModelsModule(WebModule):
             names=meta.get("names"),
             input_size=meta.get("input_size"),
             active=pt.name in protected,
+            has_metadata=has_metadata,
+            metadata_name=sidecar.name if has_metadata else None,
+        )
+
+    def _metadata(self, name):
+        pt = self._resolve_model_path(name)
+        if pt is None or not pt.exists():
+            return jsonify(error="Model not found"), 404
+        if not self._metadata_for(pt, generate_missing=True):
+            return jsonify(error="No metadata available for this model"), 404
+        sidecar = metadata_path_for(pt)
+        try:
+            text = sidecar.read_text(encoding="utf-8")
+        except OSError as exc:
+            return jsonify(error=f"Could not read metadata: {exc}"), 500
+        return Response(
+            text,
+            mimetype="text/plain; charset=utf-8",
+            headers={"Content-Disposition": "inline"},
         )
 
     def _upload(self):

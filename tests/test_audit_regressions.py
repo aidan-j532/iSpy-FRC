@@ -385,22 +385,38 @@ class ReplayIntegrationRegressions(unittest.TestCase):
 
 
 class DashboardTemperatureUnitTests(unittest.TestCase):
+    _THERMAL = {
+        "device": "Test Board",
+        "source": "known",
+        "thermal_fps": 30.0,
+        "load_temp_c": 65.0,
+        "throttle_temp_c": 80.0,
+    }
+
     def test_temperature_unit_is_returned_even_without_psutil(self):
         module = dashboard.DashboardModule.__new__(dashboard.DashboardModule)
         module.context = {"config": {"temperature_unit": "fahrenheit"}}
         module._get_hardware = lambda: []
+        module._thermal_info = dict(self._THERMAL)
         with mock.patch.object(dashboard, "PSUTIL_AVAILABLE", False):
             result = module._get_system_metrics()
         self.assertEqual(result["temperature_unit"], "fahrenheit")
+        self.assertEqual(result["temperature_baseline"], 149.0)
+        self.assertIsNone(result["temperature_delta"])
+        self.assertEqual(result["thermal_fps"], 30.0)
+        self.assertEqual(result["device"], "Test Board")
 
     def test_temperature_unit_is_returned_with_psutil_metrics(self):
         module = dashboard.DashboardModule.__new__(dashboard.DashboardModule)
         module.context = {"config": {"temperature_unit": "fahrenheit"}}
         module._get_hardware = lambda: []
+        module._thermal_info = dict(self._THERMAL)
         fake_psutil = SimpleNamespace(
             cpu_percent=lambda interval=None: 12,
             virtual_memory=lambda: SimpleNamespace(percent=50, used=1000, total=2000),
-            sensors_temperatures=lambda: {},
+            sensors_temperatures=lambda: {
+                "cpu_thermal": [SimpleNamespace(current=70.0)]
+            },
         )
         with (
             mock.patch.object(dashboard, "PSUTIL_AVAILABLE", True),
@@ -408,6 +424,18 @@ class DashboardTemperatureUnitTests(unittest.TestCase):
         ):
             result = module._get_system_metrics()
         self.assertEqual(result["temperature_unit"], "fahrenheit")
+        self.assertEqual(result["temperature"], 158.0)
+        self.assertEqual(result["temperature_baseline"], 149.0)
+        self.assertEqual(result["temperature_delta"], 9.0)
+
+    def test_thermal_baseline_stays_celsius_when_configured(self):
+        module = dashboard.DashboardModule.__new__(dashboard.DashboardModule)
+        module.context = {"config": {"temperature_unit": "celsius"}}
+        module._get_hardware = lambda: []
+        module._thermal_info = dict(self._THERMAL)
+        with mock.patch.object(dashboard, "PSUTIL_AVAILABLE", False):
+            result = module._get_system_metrics()
+        self.assertEqual(result["temperature_baseline"], 65.0)
 
 
 if __name__ == "__main__":

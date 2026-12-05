@@ -377,9 +377,8 @@ def setup_files(fresh: bool = False):
     for pt_file in pytorch_dir.glob("*.pt"):
         meta_path = metadata_path_for(pt_file)
         try:
-            if meta_path.exists():
-                meta = read_metadata(meta_path)
-            else:
+            meta = read_metadata(pt_file)
+            if not meta:
                 logger.info("Generating metadata for %s", pt_file.name)
                 meta = metadata_from_pt(pt_file)
 

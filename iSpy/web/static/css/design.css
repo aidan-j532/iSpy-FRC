@@ -47,9 +47,6 @@
   --sidebar-hover: #f2f2f2;
   --sidebar-active: rgba(227,82,5,0.10);
   --sidebar-active-icon: #b64000;
-  /* The logo artwork is black on transparency, so it only needs a white
-     badge when the sidebar itself is black. */
-  --logo-badge: transparent;
   --row-hover: rgba(0,0,0,0.025);
   --soft: rgba(0,0,0,0.06);
   --soft-border: rgba(0,0,0,0.18);
@@ -115,7 +112,6 @@ html[data-theme="dark"] {
   --sidebar-hover: #1a1a1a;
   --sidebar-active: rgba(227,82,5,0.24);
   --sidebar-active-icon: #ff9a66;
-  --logo-badge: var(--wbl-white);
   --row-hover: rgba(255,255,255,0.045);
   --soft: rgba(255,255,255,0.08);
   --soft-border: rgba(255,255,255,0.18);
@@ -161,9 +157,11 @@ body {
   font-weight: 700; font-size: 1.15rem; letter-spacing: 0.3px;
   color: var(--sidebar-text-strong); padding: 0 10px; margin-bottom: 20px;
 }
-/* The logo is black on transparency; the badge only appears when the
-   sidebar goes black in the dark theme. */
-.sidebar .brand img { background: var(--logo-badge); border-radius: 8px; }
+/* Light theme uses the black logo; dark theme uses the white transparent
+   artwork so no badge or background is needed. */
+.sidebar .brand .brand-logo-dark { display: none; }
+html[data-theme="dark"] .sidebar .brand .brand-logo-light { display: none; }
+html[data-theme="dark"] .sidebar .brand .brand-logo-dark { display: inline-block; }
 .brand-mark { width: 22px; height: 22px; color: var(--accent); }
 .sidebar a {
   display: flex; align-items: center; gap: 10px;
@@ -279,10 +277,10 @@ tr:hover td { background: var(--row-hover); }
 input, select, textarea {
   background: var(--bg); color: var(--text); border: 1px solid var(--border);
   padding: 7px 12px; border-radius: var(--radius); font-size: 0.85rem;
-  font-family: var(--font); transition: border-color var(--transition), box-shadow var(--transition);
+  font-family: var(--font); transition: border-color var(--transition);
 }
 input:focus, select:focus, textarea:focus {
-  outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-dim);
+  outline: none; border-color: var(--accent);
 }
 select { cursor: pointer; }
 input[type="checkbox"], input[type="file"] { cursor: pointer; }
@@ -580,12 +578,29 @@ pre {
 .settings-actions { display: flex; align-items: center; gap: 12px; margin-top: 16px; margin-bottom: 20px; }
 .settings-msg { font-size: 0.85rem; }
 .msg-ok { color: var(--ok); }
-.about-me-name { font-size: 1rem; font-weight: 600; }
-.about-me-tagline { margin-bottom: 8px; }
-.about-me-bio { margin: 0 0 12px; line-height: 1.5; }
-.about-me-links { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-bottom: 12px; }
-.about-me-item { padding: 8px 0; border-top: 1px solid var(--border); }
-.about-me-item strong { display: block; }
+#tab-about .card > .settings-section { margin-bottom: 0; }
+#tab-about .form-row:last-child { margin-bottom: 0; }
+.about-me-body { display: flex; flex-direction: column; gap: 14px; }
+.about-me-head { display: flex; flex-direction: column; gap: 2px; }
+.about-me-name { font-size: 1.08rem; font-weight: 650; letter-spacing: -0.01em; }
+.about-me-tagline { margin: 0; }
+.about-me-bio { margin: 0; max-width: 68ch; line-height: 1.6; }
+.about-me-links { display: flex; flex-wrap: wrap; gap: 8px; }
+.about-me-links a {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 5px 10px; border-radius: 999px; text-decoration: none;
+  background: var(--bg-surface); border: 1px solid var(--border);
+  color: var(--text-dim); font-size: 0.78rem;
+  transition: border-color 0.15s, color 0.15s, background 0.15s;
+}
+.about-me-links a::after { content: '\2197'; font-size: 0.7rem; opacity: 0.7; }
+.about-me-links a:hover { color: var(--accent-strong); border-color: var(--accent); background: var(--accent-dim); }
+.about-me-item {
+  display: flex; flex-direction: column; gap: 3px;
+  padding: 12px 0 0; border-top: 1px solid var(--border);
+}
+.about-me-item strong { font-size: 0.85rem; font-weight: 600; }
+.about-me-item span { line-height: 1.55; }
 .about-me-edit-note { margin: 14px 0 0; }
 .msg-warn { color: var(--warn); }
 .msg-error { color: var(--bad); }
@@ -997,16 +1012,13 @@ body.connection-lost {
   line-height: 1;
   cursor: pointer;
   vertical-align: middle;
-  transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+  transition: border-color 0.15s ease;
 }
 .help-tip:hover,
 .help-tip:focus-visible {
-  color: var(--accent);
   border-color: var(--accent);
-  background: var(--accent-dim);
   outline: none;
 }
-.help-tip:active { transform: translateY(1px); }
 .help-glyph {
   display: block;
   /* The glyph's ink sits about half a pixel below the line-box center. A

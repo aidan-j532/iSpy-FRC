@@ -23,6 +23,36 @@ class TestGlobalChrome(unittest.TestCase):
         # the inline bootstrap swaps this to black when dark mode is saved
         self.assertIn('content="#e35205"', html)
 
+    def test_help_tip_hover_only_changes_the_outline(self):
+        css = (STATIC / "css" / "design.css").read_text(encoding="utf-8")
+        start = css.index(".help-tip:hover")
+        block = css[start : css.index("}", start)]
+        self.assertIn("border-color: var(--accent)", block)
+        declarations = [line.strip() for line in block.splitlines()]
+        self.assertNotIn("color: var(--accent)", declarations)
+        self.assertNotIn("background", block)
+        self.assertNotIn(".help-tip:active", css)
+
+    def test_inputs_use_solid_focus_border_without_halo(self):
+        css = (STATIC / "css" / "design.css").read_text(encoding="utf-8")
+        focus_rule = css[css.index("input:focus, select:focus, textarea:focus") :]
+        focus_rule = focus_rule[: focus_rule.index("}")]
+        self.assertIn("border-color: var(--accent)", focus_rule)
+        self.assertNotIn("box-shadow", focus_rule)
+        self.assertNotIn("0 0 0 3px var(--accent-dim)", css)
+
+    def test_logo_swaps_with_theme(self):
+        html = read("base.html")
+        css = (STATIC / "css" / "design.css").read_text(encoding="utf-8")
+        self.assertIn("/static/iSpyLogoTransparent.png", html)
+        self.assertIn("/static/iSpyLogoTransparentWhite.png", html)
+        self.assertTrue((STATIC / "iSpyLogoTransparentWhite.png").exists())
+        # Dark mode swaps to the white artwork instead of putting the black
+        # logo on a white badge.
+        self.assertIn(".brand-logo-dark", css)
+        self.assertIn('html[data-theme="dark"] .sidebar .brand .brand-logo-dark', css)
+        self.assertNotIn("--logo-badge", css)
+
     def test_favicon_exists(self):
         # a real binary .ico now (previously an inline SVG named .ico),
         # so validate the ICO header instead of reading it as text
@@ -282,7 +312,7 @@ class TestAboutSidebarEntry(unittest.TestCase):
             'tabsBar.style.display = name === "about" ? "none" : ""', self.SETTINGS
         )
         self.assertIn(
-            'heading.textContent = name === "about" ? "About iSpy" : "Settings"',
+            'heading.textContent = name === "about" ? "About" : "Settings"',
             self.SETTINGS,
         )
 
@@ -309,6 +339,7 @@ class TestAnimatedWaitingDots(unittest.TestCase):
 class TestAboutMeSection(unittest.TestCase):
     SETTINGS = read("settings.html")
     DATA_PATH = STATIC / "about_me.json"
+    CSS = (STATIC / "css" / "design.css").read_text(encoding="utf-8")
 
     def test_data_file_is_easy_to_extend(self):
         import json
@@ -318,6 +349,15 @@ class TestAboutMeSection(unittest.TestCase):
             self.assertIn(key, data)
         self.assertIsInstance(data["links"], list)
         self.assertIsInstance(data["items"], list)
+
+    def test_about_me_comes_before_about_ispy(self):
+        about_me = self.SETTINGS.index('id="about-me-card"')
+        about_ispy = self.SETTINGS.index("iSpy is a real-time vision system")
+        self.assertLess(about_me, about_ispy)
+
+    def test_about_me_has_no_monogram_badge(self):
+        self.assertNotIn("about-me-mark", self.SETTINGS)
+        self.assertNotIn(".about-me-mark", self.CSS)
 
     def test_settings_renders_about_me(self):
         self.assertIn("id=\"about-me-body\"", self.SETTINGS)

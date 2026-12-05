@@ -10,6 +10,11 @@
 .plugin-group-caret { margin-left: auto; color: var(--text-dim); }
 .plugin-group-body { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; }
 .plugin-group-body .plugin-item { padding: 6px 10px; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); }
+/* mini temp sparkline overlays the existing temp cell; absolute so no layout shift */
+.sys-item { position: relative; }
+.sys-item .sys-label,
+.sys-item .sys-val { position: relative; z-index: 1; }
+.temp-spark { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0.35; pointer-events: none; }
 </style>
 {% endblock %}
 {% block content %}
@@ -38,7 +43,11 @@
       <div class="sys-grid" id="sys-grid">
         <div class="sys-item"><span class="sys-label">CPU</span><span class="sys-val" id="sys-cpu">--</span></div>
         <div class="sys-item"><span class="sys-label">Memory</span><span class="sys-val" id="sys-mem">--</span></div>
-        <div class="sys-item"><span class="sys-label">Temp</span><span class="sys-val" id="sys-temp">--</span></div>
+        <div class="sys-item">
+          <span class="sys-label">Temp</span>
+          <span class="sys-val" id="sys-temp">--</span>
+          <canvas id="temp-graph" class="temp-spark" width="120" height="24"></canvas>
+        </div>
       </div>
       <div class="progress-bar-wrap" id="cpu-bar-wrap" style="display:none;">
         <div class="progress-bar" id="cpu-bar"></div>
@@ -230,22 +239,146 @@ function applyFull(data) {
   applySystem(data.system || {});
 }
 
+const TEMP_SAMPLE_MS = 1000;
+const TEMP_WINDOW = 60;
+let tempSamples = [];
+let tempSampleKey = '';
+let lastTempSampleAt = 0;
+
+function tempCssVar(name, fallback) {
+  const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  return value || fallback;
+}
+
+function tempFinite(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+function drawTempGraph() {
+  const canvas = document.getElementById('temp-graph');
+  const tempEl = document.getElementById('sys-temp');
+  const item = tempEl ? tempEl.parentElement : null;
+  if (!canvas || !item) return;
+  const width = Math.max(1, Math.round(canvas.clientWidth || 120));
+  const height = Math.max(1, Math.round(canvas.clientHeight || 24));
+  const dpr = window.devicePixelRatio || 1;
+  const pixelW = Math.round(width * dpr);
+  const pixelH = Math.round(height * dpr);
+  if (canvas.width !== pixelW || canvas.height !== pixelH) {
+    canvas.width = pixelW;
+    canvas.height = pixelH;
+  }
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+
+  const mid = height / 2;
+  const half = Math.max(4, mid - 4);
+  const values = tempSamples.length ? tempSamples : [0];
+  const peak = Math.max(2, ...values.map(v => Math.abs(v)));
+  const scaleMax = Math.ceil(peak / 2) * 2;
+
+  // transparent background: minimalist plot, just the zero line and the temp line
+  ctx.strokeStyle = tempCssVar('--border-light', '#c9c9c9');
+  ctx.lineWidth = 1;
+  ctx.setLineDash([3, 3]);
+  ctx.beginPath();
+  ctx.moveTo(0, mid);
+  ctx.lineTo(width, mid);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  const yFor = value => mid - (Math.max(-scaleMax, Math.min(scaleMax, value)) / scaleMax) * half;
+  const xFor = index => (values.length > 1 ? (index * width) / (values.length - 1) : width / 2);
+
+  const stroke = (x0, y0, x1, y1, value) => {
+    ctx.strokeStyle = value > 0
+      ? tempCssVar('--bad', '#cf222e')
+      : value < 0
+        ? tempCssVar('--ok', '#1a7f37')
+        : tempCssVar('--text-dim', '#4f4f4f');
+    ctx.lineWidth = 1.8;
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.lineTo(x1, y1);
+    ctx.stroke();
+  };
+
+  if (values.length > 1) {
+    ctx.lineWidth = 1.4;
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    for (let i = 1; i < values.length; i += 1) {
+      const v0 = values[i - 1];
+      const v1 = values[i];
+      const x0 = xFor(i - 1);
+      const x1 = xFor(i);
+      const y0 = yFor(v0);
+      const y1 = yFor(v1);
+      if ((v0 < 0 && v1 > 0) || (v0 > 0 && v1 < 0)) {
+        const t = -v0 / (v1 - v0);
+        const xz = x0 + (x1 - x0) * t;
+        stroke(x0, y0, xz, mid, v0);
+        stroke(xz, mid, x1, y1, v1);
+      } else {
+        stroke(x0, y0, x1, y1, (v0 + v1) / 2);
+      }
+    }
+  }
+
+  canvas.title = 'Temp under load (0 = thermal load baseline)';
+}
+
+function applyTempGraph(sys) {
+  const tempEl = document.getElementById('sys-temp');
+  const canvas = document.getElementById('temp-graph');
+  if (!tempEl || !canvas) return;
+
+  const unit = sys.temperature_unit === 'fahrenheit' ? '°F' : '°C';
+  const baseline = tempFinite(sys.temperature_baseline);
+  const temp = tempFinite(sys.temperature);
+  const hasSensor = temp != null;
+
+  tempEl.textContent = hasSensor ? `${temp}${unit}` : '--';
+
+  const item = tempEl.parentElement;
+  if (item) {
+    const warning = tempFinite(sys.temperature_warning);
+    item.classList.toggle('overheating', hasSensor && warning != null && temp >= warning);
+  }
+
+  if (!hasSensor) {
+    tempSamples = [];
+    lastTempSampleAt = 0;
+    canvas.style.display = 'none';
+    return;
+  }
+  canvas.style.display = 'block';
+
+  const key = `${baseline}|${unit}`;
+  if (key !== tempSampleKey) {
+    tempSampleKey = key;
+    tempSamples = [];
+    lastTempSampleAt = 0;
+  }
+
+  const now = Date.now();
+  if (lastTempSampleAt && now - lastTempSampleAt < TEMP_SAMPLE_MS) return;
+  lastTempSampleAt = now;
+  tempSamples.push(baseline != null ? Math.round((temp - baseline) * 10) / 10 : 0);
+  if (tempSamples.length > TEMP_WINDOW) tempSamples.shift();
+  drawTempGraph();
+}
+
 function applySystem(sys) {
   document.getElementById('sys-cpu').textContent = sys.cpu_percent != null ? sys.cpu_percent + '%' : '--';
   document.getElementById('sys-mem').textContent = sys.memory_percent != null ? `${sys.memory_percent}% (${sys.memory_used_mb}/${sys.memory_total_mb} MB)` : '--';
-  const tempUnit = sys.temperature_unit === 'fahrenheit' ? '°F' : '°C';
-
-  document.getElementById('sys-temp').textContent =
-      sys.temperature != null
-          ? sys.temperature + tempUnit
-          : '--';
-  const tempItem = document.getElementById('sys-temp').parentElement;
-
-  if (sys.temperature >= sys.temperature_warning) {
-      tempItem.classList.add('overheating');
-  } else {
-      tempItem.classList.remove('overheating');
-  }
+  applyTempGraph(sys);
 
   const cpuBarWrap = document.getElementById('cpu-bar-wrap');
   const memBarWrap = document.getElementById('mem-bar-wrap');
@@ -318,6 +451,11 @@ function connectSSE() {
     setTimeout(connectSSE, 3000);
   };
 }
+
+window.addEventListener('resize', () => {
+  const canvas = document.getElementById('temp-graph');
+  if (tempSamples.length && canvas && canvas.style.display !== 'none') drawTempGraph();
+});
 
 connectSSE();
 
