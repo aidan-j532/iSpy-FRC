@@ -434,7 +434,7 @@ def _model_info(path: Path, meta: dict | None = None) -> ModelInfo:
 
 
 def _ensure_sidecar(info: ModelInfo) -> bool:
-    """Generate the _metadata.yaml sidecar exactly like boot.setup_files."""
+    """Generate the _metadata.yaml sidecar exactly like boot._ensure_model_metadata."""
     from iSpy.vision.metadata import (
         metadata_from_pt,
         metadata_path_for,

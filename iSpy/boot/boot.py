@@ -54,13 +54,44 @@ def _remove_path_for_cleanup(path: Path) -> None:
 
     shutil.rmtree(str(path), onerror=onerror)
 
+def _coerce_camera_source(path):
+    # OpenCV treats string sources as filenames, so a discovered index such as
+    # "0" must become an int before it can be opened as a camera.
+    if isinstance(path, str) and path.isdigit():
+        return int(path)
+    return path
+
+def _probe_capture_backends() -> list[int]:
+    from iSpy.vision.Cameras.base import CameraBase
+
+    backends = list(CameraBase._get_capture_backend_candidates())
+    if sys.platform == "win32":
+        # Runtime capture prefers DirectShow on Windows; keep that preference
+        # here and fall back to the shared backend list.
+        backends = [cv2.CAP_DSHOW] + [
+            backend for backend in backends if backend != cv2.CAP_DSHOW
+        ]
+    return backends
+
+def _is_placeholder_camera(name, cam) -> bool:
+    # A fresh config ships one "default_cam" with source 0. That is a
+    # placeholder, not a user choice, so first boot should probe and replace it.
+    return (
+        name == "default_cam"
+        and isinstance(cam, dict)
+        and cam.get("source") in (None, "", 0, "0")
+        and not cam.get("device_id")
+    )
+
 def _bootstrap_default_camera(config: iSpyConfig):
     from iSpy.web.modules.cameras import CamerasModule
     from iSpy.vision.Cameras import _discovery
     from iSpy.vision.Cameras.OpenCVCamera import OpenCVCamera
 
     cams = config.get("camera_configs", {})
-    if cams and any(c.get("source") not in (None, "") for c in cams.values()):
+    if cams and any(
+        not _is_placeholder_camera(name, cam) for name, cam in cams.items()
+    ):
         return  # already has something real
 
     devices = _discovery.probe_opencv_devices()
@@ -73,12 +104,28 @@ def _bootstrap_default_camera(config: iSpyConfig):
     # option A: rank cameras by fps and pick the best one
     best_dev = None
     best_fps = 0
+    backends = _probe_capture_backends()
 
     for dev in devices:
-        path = dev.get("path")
-        name = dev.get("name", f"Camera {path}")
-        cap = cv2.VideoCapture(path, cv2.CAP_DSHOW)
-        if not cap.isOpened():
+        source = _coerce_camera_source(dev.get("path"))
+        name = dev.get("name", f"Camera {source}")
+        cap = None
+        for backend in backends:
+            try:
+                candidate = cv2.VideoCapture(source, backend)
+            except Exception as exc:
+                logger.debug(
+                    "Camera probe backend %s failed for %s: %s",
+                    backend,
+                    source,
+                    exc,
+                )
+                continue
+            if candidate.isOpened():
+                cap = candidate
+                break
+            candidate.release()
+        if cap is None:
             continue
         for _ in range(3):
             cap.read()
@@ -110,18 +157,19 @@ def _bootstrap_default_camera(config: iSpyConfig):
         return
 
     dev = best_dev
+    source = _coerce_camera_source(dev.get("path"))
     name = "camera_1"
     default_cam = config.default_config["camera_configs"]["default_cam"]
     cam_cfg = json.loads(json.dumps(default_cam))
     cam_cfg["name"] = name
-    cam_cfg["source"] = dev["path"]
+    cam_cfg["source"] = source
     cam_cfg["device_id"] = dev.get("device_id")
     config.set("camera_configs", {name: cam_cfg})
     config.save()
     logger.info(
         "First boot: auto-configured camera '%s' -> %s (pipeline=%s, FPS=%.1f)",
         name,
-        dev["path"],
+        source,
         get_pipeline_name(cam_cfg),
         best_fps,
     )
@@ -349,11 +397,16 @@ def setup_files(fresh: bool = False):
     outputs_dir = _PROJECT_ROOT / "Outputs"
     dataset_dir = get_active_dataset_dir()
 
+    removed = []
     if fresh:
+        # Release the boot log before Outputs/ is deleted: Windows refuses to
+        # remove an open file, and macOS would keep writing to an unlinked
+        # inode instead of the recreated log.
+        _close_logging_handlers()
         for d in [yolo_dir, config_dir, outputs_dir, dataset_dir]:
             if d.exists():
                 _remove_path_for_cleanup(d)
-                logger.info("boot -f: deleted generated %s", d)
+                removed.append(d)
 
     yolo_dir.mkdir(parents=True, exist_ok=True)
     config_dir.mkdir(parents=True, exist_ok=True)
@@ -362,7 +415,10 @@ def setup_files(fresh: bool = False):
     for fmt in ["pytorch", "onnx", "tflite", "rknn", "openvino", "coreml", "engine"]:
         (yolo_dir / fmt).mkdir(parents=True, exist_ok=True)
 
-    pytorch_dir = yolo_dir / "pytorch"
+    if fresh:
+        _configure_quiet_logging()
+        for d in removed:
+            logger.info("boot -f: deleted generated %s", d)
 
     # default models (detect, pose, v26 fuel) are no longer bundled in the repo
     from iSpy.boot.default_models import (
@@ -373,7 +429,11 @@ def setup_files(fresh: bool = False):
     download_default_models(fresh=fresh)
     write_default_models_license()
 
-    # ensure every .pt in the pytorch dir has a metadata sidecar
+def _ensure_model_metadata() -> None:
+    # .pt sidecars are generated with torch, so this must run after runtime
+    # dependency provisioning - on a fresh install torch is not there yet
+    # when setup_files() downloads the default models.
+    pytorch_dir = _PROJECT_ROOT / "YoloModels" / "pytorch"
     for pt_file in pytorch_dir.glob("*.pt"):
         meta_path = metadata_path_for(pt_file)
         try:
@@ -792,6 +852,9 @@ def on_boot(
         config = iSpyConfig(config_path, create=False)
         # verify (do not install) on ordinary boots; -f is the repair entry
         _provision_runtime_dependencies(config, fresh=False)
+
+    # needs torch from the provisioning above (a fresh install has none yet)
+    _ensure_model_metadata()
 
     _consume_game_mode_web_off(config)
     _apply_offline_mode(config)

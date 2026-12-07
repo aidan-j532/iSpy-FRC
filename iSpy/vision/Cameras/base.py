@@ -89,6 +89,10 @@ class CameraBase:
         self._negotiated_capture_size = None
 
         self.source = camera_config["source"]
+        # Discovery and JSON configs can carry a device index as a string.
+        # OpenCV treats string sources as filenames, so restore the int form.
+        if isinstance(self.source, str) and self.source.isdigit():
+            self.source = int(self.source)
 
         self._is_url_source = isinstance(self.source, str) and "://" in self.source
 

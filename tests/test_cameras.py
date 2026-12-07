@@ -163,6 +163,28 @@ class CameraBaseContractTests(unittest.TestCase):
         self.assertTrue(issubclass(CameraOpenTimeout, ValueError))
 
 
+class CameraSourceNormalizationTests(unittest.TestCase):
+    def _camera(self, source):
+        with (
+            mock.patch.object(
+                CameraBase,
+                "_open_camera",
+                lambda self: setattr(self, "cap", None),
+            ),
+            mock.patch.object(CameraBase, "_reader", lambda self: None),
+        ):
+            return CameraBase({"source": source})
+
+    def test_numeric_index_string_becomes_int(self):
+        self.assertEqual(self._camera("0").source, 0)
+
+    def test_device_path_and_stream_url_are_left_alone(self):
+        self.assertEqual(self._camera("/dev/video0").source, "/dev/video0")
+        self.assertEqual(
+            self._camera("rtsp://cam/stream").source, "rtsp://cam/stream"
+        )
+
+
 class CameraCaptureRateTests(unittest.TestCase):
     class _FakeCapture:
         def __init__(self):
