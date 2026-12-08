@@ -83,7 +83,12 @@ FutureSeer inherits `process_noise`, `measurement_noise`,
 | `prediction_color` | `"#38bdf8"` | Hex color for the path in the viewer and camera feed. |
 | `prediction_width` | `3` | Path width in pixels. |
 | `prediction_marker_radius_m` | `0.06` | Ghost marker radius in meters, converted to the active unit pack. |
-| `min_speed_m_s` | `0.05` | Tracks slower than this do not draw a prediction, which keeps stationary objects from cluttering the field. |
+| `min_speed_m_s` | `0.0` | Minimum speed before drawing a prediction. The default includes stationary detections. |
+| `min_track_age_s` | `0.0` | Minimum track age before drawing a prediction. The default shows detections immediately. |
+| `min_detection_confidence` | `0.0` | Ignore detections below this confidence; `0` disables the filter. |
+| `missed_prediction_timeout_s` | `0.5` | Fade predictions after the track has not received a fresh detection for this long. |
+| `max_prediction_speed_m_s` | `10.0` | Reject implausible velocity spikes before drawing the path. |
+| `adaptive_horizon` | `true` | Shorten the projection for young, uncertain, or recently missed tracks. |
 
 Enable it in place of the EKF:
 
@@ -93,7 +98,9 @@ Enable it in place of the EKF:
     "process_noise": 0.5,
     "measurement_noise": 0.1,
     "prediction_horizon_s": 1.0,
-    "prediction_steps": 12
+    "prediction_steps": 12,
+    "adaptive_horizon": true,
+    "missed_prediction_timeout_s": 0.5
   }
 }
 ```
@@ -101,8 +108,10 @@ Enable it in place of the EKF:
 FutureSeer still writes the smoothed position back to each tracked object, so
 utilities such as `target_selector` and the NetworkTables publisher see the
 same data they would with the EKF. The prediction itself is exposed in
-`vis_meta.future_seer` (`velocity`, `speed_m_s`, `predicted`, `horizon_s`,
-`path`, `path_published`, `camera_overlay`) for custom consumers. `path` holds
+`vis_meta.future_seer` (`velocity`, `smoothed_velocity`, `speed_m_s`,
+`track_age_s`, `missed_s`, `reliability`, `uncertainty_m`,
+`detection_confidence`, `predicted`, `horizon_s`, `path`, `path_published`,
+`camera_overlay`) for custom consumers. `path` holds
 native-coordinate points in the active output unit, which is what the camera
 projection uses; `path_published` applies the unit pack's frame convention.
 

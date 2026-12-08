@@ -23,6 +23,14 @@ class TelloCamera(OpenCVCamera):
     camera_type = "tello"
     plugin_name = "tello_edu"
 
+    @classmethod
+    def get_available_sources(cls, claimed_sources: set | None = None) -> list[dict]:
+        source = f"udp://0.0.0.0:{_TELLO_DEFAULT_VIDEO_PORT}"
+        claimed = {str(item) for item in (claimed_sources or set())}
+        if source in claimed:
+            return []
+        return [{"path": source, "name": "Tello video stream", "device_id": None}]
+
     def _default_stream_url(self) -> str:
         return f"udp://0.0.0.0:{self._video_port}"
 

@@ -661,7 +661,12 @@ Trackers receive the current detections and return a tracked list. They run in t
 | | `prediction_color` | `"#38bdf8"` | Hex color for the projected path in the 3D viewer and camera feed. |
 | | `prediction_width` | `3` | Path width in pixels. |
 | | `prediction_marker_radius_m` | `0.06` | Ghost marker radius in meters, converted to the active unit pack. |
-| | `min_speed_m_s` | `0.05` | Minimum speed before a prediction is drawn. |
+| | `min_speed_m_s` | `0.0` | Minimum speed before a prediction is drawn; `0` includes stationary detections. |
+| | `min_track_age_s` | `0.0` | Minimum track age before a prediction appears; `0` shows detections immediately. |
+| | `min_detection_confidence` | `0.0` | Ignore detections below this confidence. |
+| | `missed_prediction_timeout_s` | `0.5` | Fade predictions after a track misses fresh detections. |
+| | `max_prediction_speed_m_s` | `10.0` | Reject implausible prediction velocity spikes. |
+| | `adaptive_horizon` | `true` | Shorten predictions for young, uncertain, or missed tracks. |
 | `path_planner` | `epsilon` | `0.3` | DBSCAN cluster radius in meters. |
 | | `min_samples` | `3` | Minimum detections to form a cluster. Smaller clusters are treated as noise. |
 

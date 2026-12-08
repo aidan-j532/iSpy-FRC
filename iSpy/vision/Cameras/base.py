@@ -70,6 +70,10 @@ class CameraBase:
     def discover(cls, claimed_sources: set | None = None) -> list[dict]:
         return []
 
+    @classmethod
+    def get_available_sources(cls, claimed_sources: set | None = None) -> list[dict]:
+        return cls.discover(claimed_sources=claimed_sources)
+
     def __init__(
         self,
         camera_config,

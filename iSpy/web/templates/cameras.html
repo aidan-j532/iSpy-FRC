@@ -189,6 +189,11 @@
   #camera-modal-header { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
   #camera-modal-header h3 { margin: 0; }
   #camera-modal-note { margin-left: auto; }
+  @keyframes camera-add-flash {
+    0%, 100% { box-shadow: none; }
+    50% { box-shadow: 0 0 0 4px var(--bad); }
+  }
+  .camera-add-flash { animation: camera-add-flash 0.35s ease-in-out 3; }
 
   .calibration-modal { max-width: 760px; width: 94%; }
   #calibration-header { display: flex; align-items: center; gap: 10px; margin-bottom: 0; padding-bottom: 14px; border-bottom: 1px solid var(--border); }
@@ -524,6 +529,7 @@ const camModal = {
   profileTab: 'new', // 'new' | 'load' - model profile tabs on model-backed pipelines
   profiles: [],      // /api/model_profiles/<pipeline> items
   classNames: [],    // detected classes of the camera's vision model
+  availableSources: {},
 };
 
 /* Common (non-schema) field definitions */
@@ -656,7 +662,7 @@ function fillClassSelect(select, value) {
   select.innerHTML = '';
   const placeholder = document.createElement('option');
   placeholder.value = '';
-  placeholder.textContent = classes.length ? 'Select class...' : 'No classes detected';
+  placeholder.textContent = classes.length ? 'Select class...' : 'No model classes found';
   select.appendChild(placeholder);
   classes.forEach(name => {
     const option = document.createElement('option');
@@ -1210,6 +1216,22 @@ async function loadCameraSchemas() {
   }
 }
 
+async function loadAvailableSources() {
+  const response = await fetch('/api/cameras/sources');
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || 'Failed to detect available cameras');
+  return data.sources || {};
+}
+
+function pulseAddCameraButton() {
+  const button = document.querySelector('#camera-controls .btn-ok');
+  if (!button) return;
+  button.classList.remove('camera-add-flash');
+  void button.offsetWidth;
+  button.classList.add('camera-add-flash');
+  setTimeout(() => button.classList.remove('camera-add-flash'), 1200);
+}
+
 function cameraFieldDef(key) {
   // backend config_schema() wins (labels/defaults/help/type), COMMON_FIELDS is the fallback
   const camType = camModal && camModal.camera_type;
@@ -1264,10 +1286,12 @@ async function populateDevices(preselect) {
   if (!sel) return;
   sel.innerHTML = '<option value="" disabled>Detecting cameras...</option>';
   try {
-    const data = await fetch('/api/cameras/discover').then(r => r.json());
+    const editing = preselect !== undefined && preselect !== null;
+    const data = editing
+      ? await fetch('/api/cameras/discover').then(r => r.json())
+      : { devices: camModal.availableSources.opencv || [] };
     // edit mode has to keep the configured camera in the list even though its marked
     // active - rtsp:// streams, image files and unplugged indexes arent in discovery
-    const editing = preselect !== undefined && preselect !== null;
     const want = String(preselect ?? '');
     let available = (data.devices || []).filter(d => !d.active || (editing && String(d.path) === want));
     if (editing && !available.some(d => String(d.path) === want)) {
@@ -1280,7 +1304,9 @@ async function populateDevices(preselect) {
     sel.innerHTML = available.map(d =>
       `<option value="${escapeHtml(d.path)}" data-device-id="${escapeHtml(d.device_id || '')}">${escapeHtml(d.name)}${d.resolution ? ' (' + escapeHtml(d.resolution) + ')' : ''}</option>`
     ).join('') || '<option value="" disabled>' + (editing ? 'No matching camera detected' : 'No unused cameras detected') + '</option>';
-    if (editing) sel.value = want;
+    const desired = camModal.discoverPath == null ? want : String(camModal.discoverPath);
+    if (editing || camModal.discoverPath != null) sel.value = desired;
+    if (camModal.mode === 'add' && camModal.discoverPath != null) sel.disabled = true;
     sel.onchange = onDeviceChanged;
     onDeviceChanged();
   } catch (e) {
@@ -1316,6 +1342,29 @@ async function openCameraModal(mode, arg) {
   camModal.mode = mode;
   camModal.data = null;
   camModal.discoverPath = arg;
+  camModal.availableSources = {};
+  if (mode === 'add') {
+    try {
+      camModal.availableSources = await loadAvailableSources();
+    } catch (e) {
+      showToast(e.message || 'Failed to detect available cameras', 'error');
+      pulseAddCameraButton();
+      return;
+    }
+    const availableTypes = Object.keys(camModal.availableSources)
+      .filter(type => Array.isArray(camModal.availableSources[type]) &&
+        camModal.availableSources[type].length);
+    if (!availableTypes.length) {
+      showToast('No unused cameras detected. Connect a camera and refresh the list.', 'error');
+      pulseAddCameraButton();
+      return;
+    }
+    if (arg != null && !(camModal.availableSources.opencv || [])
+      .some(device => String(device.path) === String(arg))) {
+      showToast('That detected camera is no longer available. Refresh and try again.', 'error');
+      return;
+    }
+  }
   if (mode === 'edit') {
     if (!arg) return;
     const r = await fetch(`/api/cameras/config/${encodeURIComponent(arg)}`).then(r => r.json());
@@ -1335,7 +1384,21 @@ async function openCameraModal(mode, arg) {
 
   const identity = renderSection('Camera', {});
   const idKeys = mode === 'add' ? ['camera_type', 'device', 'name', 'pipeline'] : ['camera_type', 'source', 'name', 'pipeline'];
-  renderSectionBody(identity.body, idKeys.map(k => [k, COMMON_FIELDS[k]]), 'common');
+  const availableTypes = Object.keys(camModal.availableSources)
+    .filter(type => Array.isArray(camModal.availableSources[type]) &&
+      camModal.availableSources[type].length);
+  const typeOptions = arg != null ? ['opencv'] : availableTypes;
+  const cameraTypeDef = mode === 'add'
+    ? Object.assign({}, COMMON_FIELDS.camera_type, {
+      options: typeOptions,
+      default: typeOptions.includes('opencv') ? 'opencv' : typeOptions[0],
+    })
+    : COMMON_FIELDS.camera_type;
+  renderSectionBody(
+    identity.body,
+    idKeys.map(k => [k, k === 'camera_type' ? cameraTypeDef : COMMON_FIELDS[k]]),
+    'common',
+  );
   body.appendChild(identity.holder);
 
   const camTypeSel = $id(fieldId('camera_type'));
@@ -1359,6 +1422,7 @@ async function openCameraModal(mode, arg) {
       camTypeSel.value = existing;
     }
     camModal.camera_type = camTypeSel.value;
+    if (mode === 'add' && arg != null) camTypeSel.disabled = true;
     renderSourceSection(camTypeSel.value);
   }
 
@@ -1474,15 +1538,28 @@ function renderSourceSection(cameraType) {
       });
     }
   } else if (cameraType === 'tello') {
-    // Text input for Tello UDP source
-    const field = buildField('source', COMMON_FIELDS.source, 'common');
+    const choices = camModal.availableSources.tello || [];
+    const sourceDef = camModal.mode === 'add'
+      ? Object.assign({}, COMMON_FIELDS.source, {
+        type: 'select',
+        default: choices.length ? choices[0].path : '',
+        options: [],
+      })
+      : COMMON_FIELDS.source;
+    const field = buildField('source', sourceDef, 'common');
     newRow.appendChild(field);
     newRow.dataset.fieldKey = 'source';
-    // Pre-fill the Tello source URL
-    const sourceInput = $id(fieldId('source'));
-    if (sourceInput && !sourceInput.value) {
-      const videoPort = (camModal.data && camModal.data.tello_video_port) || 11111;
-      sourceInput.value = `udp://0.0.0.0:${videoPort}`;
+    if (camModal.mode === 'add') {
+      const sourceSelect = $id(fieldId('source'));
+      sourceSelect.innerHTML = '';
+      choices.forEach(choice => {
+        const option = document.createElement('option');
+        option.value = choice.path;
+        option.textContent = choice.name || choice.path;
+        sourceSelect.appendChild(option);
+      });
+      if (choices.length) sourceSelect.value = choices[0].path;
+      else sourceSelect.disabled = true;
     }
   }
   holder.insertBefore(newRow, camTypeRow.nextElementSibling);
@@ -1502,6 +1579,10 @@ function renderSourceSection(cameraType) {
       const row = buildField(key, d, 'common');
       sec.body.appendChild(row);
       setFieldValue(key, v);
+      if (camModal.mode === 'add' && key === 'tello_video_port') {
+        const input = row.querySelector('input');
+        if (input) input.readOnly = true;
+      }
     });
     body.insertBefore(sec.holder, newRow.nextElementSibling);
     initSettingsFlow();
@@ -3473,18 +3554,10 @@ function focalClassSizeRows(settings) {
 }
 
 function buildCalibrationClassInput(className, cssClass) {
-  let input;
-  if (calibrationState.classNames.length) {
-    input = document.createElement('select');
-    input._classes = calibrationState.classNames.slice();
-    fillClassSelect(input, className);
-  } else {
-    // Only fall back to typing if the model has no metadata names at all.
-    input = document.createElement('input');
-    input.type = 'text';
-    input.placeholder = 'class name';
-    input.value = className || '';
-  }
+  const input = document.createElement('select');
+  input._classes = calibrationState.classNames.slice();
+  fillClassSelect(input, className);
+  if (!input._classes.length) input.disabled = true;
   input.className = 'form-input ' + cssClass;
   return input;
 }
@@ -3588,6 +3661,11 @@ function renderGroundPlaneCalibration(body) {
   const data = calibrationState.data || {};
   const unitLabel = data.input_unit || _posUnit();
   const mount = Object.assign({ x: 0, y: 0, height: 0, yaw: 0, pitch: 0 }, data.mount || {});
+  const heightHelp = window.ispyHelpHTML
+    ? window.ispyHelpHTML(
+      'This is the class height above the floor. iSpy projects detections for this class onto a horizontal plane at that elevation.',
+    )
+    : '';
   body.innerHTML = `
     <div class="calib-section">
       <div class="calib-section-title">Scene preview</div>
@@ -3603,7 +3681,7 @@ function renderGroundPlaneCalibration(body) {
         </div>`).join('')}
     </div>
     <div class="calib-section">
-      <div class="calib-section-title">Object heights above ground <span class="form-unit">in</span></div>
+      <div class="calib-section-title">Object heights above ground <span class="form-unit">in</span>${heightHelp}</div>
       <table class="schema-list" style="width:100%;">
         <thead><tr><th>Class</th><th>Height (in)</th><th></th></tr></thead>
         <tbody id="gp-height-rows"></tbody>

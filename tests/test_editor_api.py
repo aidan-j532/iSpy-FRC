@@ -1274,6 +1274,65 @@ class EditorApiTests(unittest.TestCase):
 
 
 class CameraApiRulesTests(unittest.TestCase):
+    def test_camera_sources_are_type_specific_and_respect_admin_mode(self):
+        opencv_devices = [{"path": 7, "name": "USB camera", "device_id": "usb-7"}]
+        with tempfile.TemporaryDirectory() as tmp:
+            _, client = _client(_config_file(tmp, admin=False))
+            with patch.object(
+                OpenCVCamera, "discover", return_value=opencv_devices
+            ):
+                sources = client.get("/api/cameras/sources").get_json()["sources"]
+            self.assertEqual(sources["opencv"], opencv_devices)
+            self.assertEqual(sources["tello"], [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            _, client = _client(_config_file(tmp, admin=True))
+            with patch.object(
+                OpenCVCamera, "discover", return_value=opencv_devices
+            ):
+                sources = client.get("/api/cameras/sources").get_json()["sources"]
+            self.assertEqual(sources["opencv"], opencv_devices)
+            self.assertEqual(sources["tello"][0]["path"], "udp://0.0.0.0:11111")
+
+    def test_camera_sources_exclude_claimed_hardware_ids(self):
+        configured = _camera("configured", source=8, device_id="usb-7")
+        with tempfile.TemporaryDirectory() as tmp:
+            _, client = _client(
+                _config_file(tmp, cameras={"configured": configured}, admin=True)
+            )
+            with patch.object(
+                OpenCVCamera,
+                "discover",
+                return_value=[
+                    {"path": 7, "name": "Same physical device", "device_id": "usb-7"},
+                    {"path": 9, "name": "Unused device", "device_id": "usb-9"},
+                ],
+            ):
+                sources = client.get("/api/cameras/sources").get_json()["sources"]
+            self.assertEqual(
+                [source["device_id"] for source in sources["opencv"]],
+                ["usb-9"],
+            )
+
+    def test_add_camera_rejects_unknown_or_cli_only_camera_types(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _, client = _client(_config_file(tmp))
+            for camera_type in ("unknown", "replay", ["opencv"]):
+                with self.subTest(camera_type=camera_type):
+                    response = client.post(
+                        "/api/cameras/config",
+                        json={
+                            "name": "invalid_type",
+                            "camera_type": camera_type,
+                            "source": "source",
+                        },
+                    )
+                    self.assertEqual(response.status_code, 400)
+                    self.assertIn(
+                        "Unsupported camera type",
+                        response.get_json()["error"],
+                    )
+
     def test_source_availability_bypasses_discovery_for_urls_and_files(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = _config_file(tmp)

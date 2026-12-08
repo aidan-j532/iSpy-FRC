@@ -231,6 +231,14 @@ block head %}
         aria-label="Z scale value"
       />
     </div>
+    <button
+      type="button"
+      class="btn"
+      id="auto-scale"
+      title="Fit the camera to visible detections and overlays without changing axis scales"
+    >
+      Auto Scale
+    </button>
     <button type="button" class="btn" id="scale-reset">Reset Scale</button>
   </div>
 </div>
@@ -270,7 +278,11 @@ block head %}
   import { LineSegments2 } from "three/addons/lines/LineSegments2.js";
   import { LineMaterial } from "three/addons/lines/LineMaterial.js";
   import { LineSegmentsGeometry } from "three/addons/lines/LineSegmentsGeometry.js";
-  import { robotToViewer, robotToViewerQuat } from "robotpose";
+  import {
+    robotToViewer,
+    robotToViewerCameraQuat,
+    robotToViewerQuat,
+  } from "robotpose";
 
   // Unit-pack viewer settings (Units/*.json -> viewer). The server deep-merges
   // these over built-in defaults, so every key is always present.
@@ -933,12 +945,19 @@ block head %}
         );
         g.add(point);
         this._buildFov(g, (o.data && o.data.fov) || 60);
+        this.update(g, o);
         return g;
       },
       update(g, o) {
         g.position.copy(toViewer(o.x || 0, o.y || 0, o.z || 0));
         g.quaternion.set(
-          ...robotToViewerQuat(o.roll || 0, o.pitch || 0, o.yaw || 0, AXIS_MAP),
+          ...robotToViewerCameraQuat(
+            o.roll || 0,
+            o.pitch || 0,
+            o.yaw || 0,
+            AXIS_MAP,
+            VIEWER_CONFIG.frame.published_from_native,
+          ),
         );
         const fov = (o.data && o.data.fov) || 60;
         if (g.userData.fov !== fov) this._buildFov(g, fov);
@@ -1115,6 +1134,45 @@ block head %}
     num.value = v;
   }
 
+  function autoScaleView() {
+    worldGroup.updateMatrixWorld(true);
+    const bounds = new THREE.Box3();
+    for (const child of worldGroup.children) {
+      if (child.visible) bounds.expandByObject(child);
+    }
+
+    if (bounds.isEmpty()) {
+      controls.target.set(...CAMERA_CONFIG.target);
+      camera.position.set(...CAMERA_CONFIG.position);
+      camera.near = CAMERA_CONFIG.near;
+      camera.far = CAMERA_CONFIG.far;
+      camera.updateProjectionMatrix();
+      controls.update();
+      return;
+    }
+
+    const sphere = bounds.getBoundingSphere(new THREE.Sphere());
+    const aspect = Math.max(
+      renderer.domElement.clientWidth / Math.max(renderer.domElement.clientHeight, 1),
+      0.01,
+    );
+    const verticalFov = THREE.MathUtils.degToRad(camera.fov);
+    const horizontalFov = 2 * Math.atan(Math.tan(verticalFov / 2) * aspect);
+    const limitingFov = Math.max(0.01, Math.min(verticalFov, horizontalFov));
+    const radius = Math.max(sphere.radius, 0.01);
+    const distance = (radius / Math.sin(limitingFov / 2)) * 1.15;
+    const direction = camera.position.clone().sub(controls.target);
+    if (direction.lengthSq() < 1e-8) direction.set(1, 1, 1);
+    direction.normalize();
+
+    controls.target.copy(sphere.center);
+    camera.position.copy(sphere.center).addScaledVector(direction, distance);
+    camera.near = Math.max(0.001, distance - radius * 1.5);
+    camera.far = Math.max(CAMERA_CONFIG.far, distance + radius * 2);
+    camera.updateProjectionMatrix();
+    controls.update();
+  }
+
   function bindScale(axis) {
     const cfg = AXIS_SCALE[axis];
     const range = document.getElementById(`scale-${axis}-range`);
@@ -1137,6 +1195,9 @@ block head %}
   }
 
   ["x", "y", "z"].forEach(bindScale);
+  document
+    .getElementById("auto-scale")
+    .addEventListener("click", autoScaleView);
   document.getElementById("scale-reset").addEventListener("click", () => {
     ["x", "y", "z"].forEach((a) => setAxisScale(a, AXIS_SCALE[a].default));
   });

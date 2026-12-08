@@ -1881,6 +1881,14 @@ class CamerasModule(WebModule):
         device_id = data.get("device_id")
         source = data.get("source")
         camera_type = data.get("camera_type", "opencv")
+        from iSpy.vision.Cameras import get_camera_classes
+
+        if (
+            not isinstance(camera_type, str)
+            or camera_type not in get_camera_classes()
+            or camera_type == "replay"
+        ):
+            return jsonify(error=f"Unsupported camera type '{camera_type}'"), 400
 
         if camera_type == "tello" and (source is None or source == ""):
             video_port = data.get("tello_video_port", 11111)
@@ -2250,24 +2258,47 @@ class CamerasModule(WebModule):
 
     def _sources(self):
         claimed = set()
+        claimed_device_ids = set()
         config = self.context.get("config")
         if config:
             for cam_cfg in config.get("camera_configs", {}).values():
+                device_id = cam_cfg.get("device_id")
+                if device_id:
+                    claimed_device_ids.add(str(device_id))
                 source = cam_cfg.get("source")
                 if source is not None:
                     claimed.add(str(source))
                 if source is None and cam_cfg.get("path") is not None:
                     claimed.add(str(cam_cfg.get("path")))
+                if (
+                    source is None
+                    and str(cam_cfg.get("camera_type") or "opencv") == "tello"
+                ):
+                    port = cam_cfg.get("tello_video_port", 11111)
+                    claimed.add(f"udp://0.0.0.0:{port}")
 
-        opencv_sources = OpenCVCamera.discover(claimed_sources=claimed)
-        tello_sources = TelloCamera.discover(claimed_sources=claimed)
+        from iSpy.vision.Cameras import get_camera_classes
 
-        return jsonify(
-            sources={
-                "opencv": opencv_sources,
-                "tello": tello_sources,
-            }
-        )
+        camera_classes = get_camera_classes()
+        sources = {
+            camera_type: []
+            for camera_type in camera_classes
+            if camera_type != "replay"
+        }
+        admin = bool(config.get("admin")) if config else False
+        for camera_type, camera_class in camera_classes.items():
+            if camera_type == "replay":
+                continue
+            if camera_type == "tello" and not admin:
+                continue
+            available = camera_class.get_available_sources(claimed_sources=claimed)
+            sources[camera_type] = [
+                source
+                for source in available
+                if not source.get("device_id")
+                or str(source["device_id"]) not in claimed_device_ids
+            ]
+        return jsonify(sources=sources)
 
     def _probe_devices(self):
         with self.lock:

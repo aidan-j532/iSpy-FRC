@@ -282,6 +282,7 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
         self.object_sizes = self._parse_object_sizes(
             camera_config.get_pipeline_setting("object_sizes")
         )
+        self._geometry_warning_logged = False
         from iSpy.vision.ModelInspector import fill_missing_config
 
         vm_cfg = camera_config.get_pipeline_setting("vision_model")
@@ -1148,33 +1149,48 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
             return result if return_source else result[0]
         return (None, "none") if return_source else None
 
-    def _class_size_inches(self, box: Box) -> float:
-        """Real-world height for a detection, with the calibration fallback."""
+    def _class_size_inches(self, box: Box) -> float | None:
+        """Return a positive calibrated class or fallback size, if available."""
         class_name = self._class_names.get(box.cls_id, f"class_{box.cls_id}")
         try:
             size = float(self.object_sizes.get(class_name, 0) or 0)
         except (TypeError, ValueError):
             size = 0.0
-        return size if size > 0 else self.ball_d_inches
+        if size <= 0:
+            try:
+                size = float(self.ball_d_inches or 0)
+            except (TypeError, ValueError):
+                return None
+        return size if math.isfinite(size) and size > 0 else None
 
     @staticmethod
     def _box_height_px(box: Box) -> float:
         return max(0.0, float(box.xyxy[3]) - float(box.xyxy[1]))
 
-    def _size_based_distance(self, box: Box) -> float | None:
+    def _size_based_distance(
+        self, box: Box, img_w: int | None = None
+    ) -> float | None:
         # The calibration measures object *height* in pixels, so use the box
         # height here too. Averaging width and height distorted every class
         # whose boxes are not square (humans especially).
         height_px = self._box_height_px(box)
-        if height_px <= 0:
+        object_size = self._class_size_inches(box)
+        if height_px <= 0 or object_size is None:
             return None
-        return (self._class_size_inches(box) * self.focal_length_pixels) / height_px
+        focal_length = (
+            self._focal_length_px_fov(img_w)
+            if img_w is not None
+            else self.focal_length_pixels
+        )
+        if not math.isfinite(focal_length) or focal_length <= 0:
+            return None
+        return (object_size * focal_length) / height_px
 
     def _size_based_point(
         self, box: Box, img_w: int, img_h: int, ground_z: float = 0.0
     ) -> np.ndarray | None:
         x1, y1, x2, y2 = box.xyxy
-        distance_los = self._size_based_distance(box)
+        distance_los = self._size_based_distance(box, img_w)
         if distance_los is None:
             return None
         cx = (x1 + x2) / 2.0
@@ -1199,7 +1215,8 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
         obj_height_z: float = 0.0,
     ) -> np.ndarray:
         pixel_offset_x = pixel_x - img_w / 2.0
-        horizontal_angle_rad = math.atan(pixel_offset_x / self.focal_length_pixels)
+        focal_length = self._focal_length_px_fov(img_w)
+        horizontal_angle_rad = math.atan(pixel_offset_x / focal_length)
 
         vertical_delta = max(self.camera_height - obj_height_z, 0.0)
         if vertical_delta > 0 and distance_los > vertical_delta:
@@ -1378,6 +1395,16 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
                 box, img_w, img_h, ground_z=obj_plane_z, return_source=True
             )
             if pt is None:
+                if not self._geometry_warning_logged:
+                    self.logger.warning(
+                        "Camera '%s': cannot calculate a 3D detection position. "
+                        "Set valid mount height/pitch for ground-plane mode or "
+                        "calibrate a positive object size for size-based fallback; "
+                        "detections without valid geometry are omitted instead of "
+                        "being placed at (0, 0, 0).",
+                        self._cam_name,
+                    )
+                    self._geometry_warning_logged = True
                 return None
             pt = np.array([pt[0], pt[1], obj_plane_z * scale])
 
@@ -1414,7 +1441,7 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
                 for kpt in box.keypoints_3d
             ]
         elif keypoints_2d is not None:
-            distance_los = self._size_based_distance(box)
+            distance_los = self._size_based_distance(box, img_w)
             if distance_los is not None:
                 f = self._focal_length_px_fov(img_w)
                 cx = img_w / 2.0
@@ -1594,9 +1621,71 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
                             thickness,
                             cv2.LINE_AA,
                         )
+                        if np.linalg.norm(
+                            np.asarray(segment[-1]) - np.asarray(segment[0])
+                        ) >= 5:
+                            cv2.arrowedLine(
+                                out,
+                                self._clamp_pixel(segment[0], img_w, img_h),
+                                self._clamp_pixel(segment[-1], img_w, img_h),
+                                path_color,
+                                max(1, thickness - 1),
+                                cv2.LINE_AA,
+                                tipLength=0.25,
+                            )
                     segment = []
                 else:
                     segment.append(pixel)
+
+            if projected:
+                detection_center = projected[0]
+                anchor = next(
+                    (
+                        pixel
+                        for pixel in projected
+                        if pixel is not None
+                        and 0 <= pixel[0] < img_w
+                        and 0 <= pixel[1] < img_h
+                    ),
+                    next((pixel for pixel in projected if pixel is not None), None),
+                )
+                if anchor is not None:
+                    reliability = float(future.get("reliability", 1.0) or 1.0)
+                    speed_m_s = float(future.get("speed_m_s", 0.0) or 0.0)
+                    anchor = self._clamp_pixel(anchor, img_w, img_h)
+                    name = str(getattr(obj, "name", None) or "object")
+                    label = (
+                        f"{name} #{getattr(obj, 'id', '?')} "
+                        f"{speed_m_s:.2f} m/s  {reliability:.0%}"
+                    )
+                    (label_width, label_height), baseline = cv2.getTextSize(
+                        label, cv2.FONT_HERSHEY_SIMPLEX, 0.42, 1
+                    )
+                    label_x = min(
+                        max(4, anchor[0] + 8),
+                        max(4, img_w - label_width - 8),
+                    )
+                    label_y = min(
+                        max(label_height + 4, anchor[1] - 8),
+                        max(label_height + 4, img_h - baseline - 4),
+                    )
+                    cv2.rectangle(
+                        out,
+                        (label_x - 3, label_y - label_height - 3),
+                        (label_x + label_width + 3, label_y + baseline + 2),
+                        (24, 31, 42),
+                        -1,
+                    )
+                    cv2.putText(
+                        out,
+                        label,
+                        (label_x, label_y),
+                        cv2.FONT_HERSHEY_SIMPLEX,
+                        0.42,
+                        path_color,
+                        1,
+                        cv2.LINE_AA,
+                    )
 
             last = next(
                 (pixel for pixel in reversed(projected) if pixel is not None),
@@ -1611,6 +1700,20 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
                     radius,
                     _FUTURE_SEER_MARKER_BGR,
                     -1,
+                    cv2.LINE_AA,
+                )
+            if (
+                detection_center is not None
+                and 0 <= detection_center[0] < img_w
+                and 0 <= detection_center[1] < img_h
+            ):
+                center = self._clamp_pixel(detection_center, img_w, img_h)
+                cv2.circle(
+                    out,
+                    center,
+                    max(5, thickness + 3),
+                    (255, 255, 255),
+                    1,
                     cv2.LINE_AA,
                 )
         return out if out is not None else frame

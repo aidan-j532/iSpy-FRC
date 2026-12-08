@@ -107,3 +107,23 @@ export function robotToViewerQuat(roll, pitch, yaw, axisMap) {
   const M = transpose3(axisMapMatrix(axisMap));
   return matToQuat(matMul(M, R_robot));
 }
+
+export function robotToViewerCameraQuat(
+  roll,
+  pitch,
+  yaw,
+  axisMap,
+  publishedFromNative,
+) {
+  const R_camera = matMul(matRz(yaw), matMul(matRy(pitch), matRx(roll)));
+  // The camera-local axes stay unchanged while the world axes pass through
+  // the unit pack's published frame and then the viewer frame.
+  const viewerFromPublished = axisMapMatrix(axisMap);
+  const publishedFromNativeMatrix = axisMapMatrix(publishedFromNative);
+  return matToQuat(
+    matMul(
+      viewerFromPublished,
+      matMul(R_camera, publishedFromNativeMatrix),
+    ),
+  );
+}

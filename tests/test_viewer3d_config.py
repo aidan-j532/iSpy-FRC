@@ -41,6 +41,21 @@ class ViewerConfigTests(unittest.TestCase):
         self.assertIn("robotToViewer(px, py, pz, AXIS_MAP)", template)
         self.assertEqual(len(mod.context["cameras"]), 0)
 
+    def test_auto_scale_fits_visible_content_without_changing_axis_scale(self):
+        template = (
+            ROOT / "iSpy" / "web" / "templates" / "viewer3d.html"
+        ).read_text(encoding="utf-8")
+        auto_scale = template.split("function autoScaleView()", 1)[1].split(
+            "function bindScale", 1
+        )[0]
+
+        self.assertIn('id="auto-scale"', template)
+        self.assertIn('addEventListener("click", autoScaleView)', template)
+        self.assertIn("bounds.expandByObject(child)", auto_scale)
+        self.assertIn("bounds.getBoundingSphere", auto_scale)
+        self.assertIn("camera.position.copy", auto_scale)
+        self.assertNotIn("worldGroup.scale", auto_scale)
+
     def test_unknown_unit_falls_back_to_frc_viewer(self):
         mod = Viewer3DModule({"config": {"unit": "bogus"}})
         self.assertEqual(mod._viewer_config(), units.viewer_settings("frc"))
@@ -130,6 +145,30 @@ class CameraOverlayOrientationTests(unittest.TestCase):
         mod = Viewer3DModule({"config": {"unit": "frc"}, "cameras": [cam]})
         mod._refresh_camera_overlays()
         self.assertEqual(mod._overlays["camera:front"]["data"]["fov"], 60.0)
+
+    def test_viewer_uses_camera_local_orientation_mapping(self):
+        robotpose = (
+            ROOT / "iSpy" / "web" / "static" / "js" / "robotpose.js"
+        ).read_text(encoding="utf-8")
+        viewer = (
+            ROOT / "iSpy" / "web" / "templates" / "viewer3d.html"
+        ).read_text(encoding="utf-8")
+        self.assertIn("robotToViewerCameraQuat", robotpose)
+        self.assertIn(
+            "matMul(R_camera, publishedFromNativeMatrix)",
+            robotpose,
+        )
+        self.assertIn("robotToViewerCameraQuat(", viewer)
+        self.assertIn("VIEWER_CONFIG.frame.published_from_native", viewer)
+
+    def test_new_camera_overlay_is_positioned_on_first_render(self):
+        viewer = (
+            ROOT / "iSpy" / "web" / "templates" / "viewer3d.html"
+        ).read_text(encoding="utf-8")
+        camera_renderer = viewer.split("camera: {", 1)[1].split(
+            "\n    robot: {", 1
+        )[0]
+        self.assertIn("this.update(g, o);", camera_renderer)
 
     def test_stale_camera_overlays_are_removed(self):
         mod = Viewer3DModule({"config": {"unit": "frc"}, "cameras": []})

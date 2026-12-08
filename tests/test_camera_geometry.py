@@ -12,7 +12,9 @@ Bug 2 - per-class 'object heights above ground' support in object_detection:
 import logging
 import math
 import unittest
+from unittest import mock
 
+import cv2
 import numpy as np
 
 from iSpy.config.iSpyConfig import iSpyCameraConfig, iSpyConfig, unit_to_inches
@@ -262,6 +264,36 @@ class PerClassSizeTests(unittest.TestCase):
             cam._size_based_distance(short) / person_d, 170.0 / 70.0, places=9
         )
 
+    def test_size_based_distance_uses_frame_intrinsics(self):
+        cam = make_camera(
+            height_in=48.0,
+            object_sizes=[{"class_name": "cone", "size_in": 20}],
+        )
+        cam._class_names = {0: "cone"}
+        box = Box(BOX_XYXY, 0.9, cls_id=0)
+        with mock.patch.object(cam, "_focal_length_px_fov", return_value=600.0):
+            distance = cam._size_based_distance(box, IMG_W)
+
+        self.assertAlmostEqual(distance, 20.0 * 600.0 / 170.0)
+
+    def test_missing_mount_and_object_size_never_create_origin_detection(self):
+        cam = make_camera(height_in=0.0)
+        cam.ball_d_inches = 0.0
+        cam.object_sizes = {}
+        box = Box(BOX_XYXY, 0.9, cls_id=0)
+
+        self.assertIsNone(cam._size_based_distance(box, IMG_W))
+        with self.assertLogs(
+            "iSpy.vision.pipelines.object_detection", level="WARNING"
+        ) as captured:
+            self.assertIsNone(cam._box_to_object(box, IMG_W, IMG_H))
+            self.assertIsNone(cam._box_to_object(box, IMG_W, IMG_H))
+
+        geometry_warnings = [
+            message for message in captured.output if "cannot calculate a 3D" in message
+        ]
+        self.assertEqual(len(geometry_warnings), 1)
+
     def test_unconfigured_class_falls_back_to_calibrated_game_piece(self):
         cam = make_camera(height_in=48.0)
         self.assertEqual(
@@ -495,6 +527,29 @@ class PredictionProjectionTests(unittest.TestCase):
         )
         x, y = int(round(endpoint[0])), int(round(endpoint[1]))
         np.testing.assert_array_equal(drawn[y, x], (11, 158, 245))
+
+    def test_draw_track_predictions_marks_center_and_draws_direction_arrow(self):
+        cam = make_camera(height_in=48.0)
+        obj = self._future_object(
+            cam,
+            (
+                [220.0, 300.0, 460.0, 470.0],
+                [260.0, 300.0, 500.0, 470.0],
+            ),
+        )
+        center = cam.project_point(
+            obj.vis_meta["future_seer"]["path"][0], IMG_W, IMG_H
+        )
+        center_x, center_y = (int(round(value)) for value in center)
+        frame = np.zeros((IMG_H, IMG_W, 3), dtype=np.uint8)
+        with mock.patch(
+            "iSpy.vision.pipelines.object_detection.cv2.arrowedLine",
+            wraps=cv2.arrowedLine,
+        ) as arrow:
+            drawn = cam.draw_track_predictions(frame, [obj])
+
+        arrow.assert_called()
+        self.assertTrue(np.all(drawn[center_y, center_x + 6] > 200))
 
     def test_draw_track_predictions_uses_the_configured_color(self):
         cam = make_camera(height_in=48.0)

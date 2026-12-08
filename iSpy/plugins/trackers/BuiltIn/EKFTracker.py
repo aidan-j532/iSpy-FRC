@@ -122,7 +122,7 @@ class EKFTracker(TrackerBase):
 
         for existing in self.tracked_objects:
             if existing.id == new_det.id:
-                existing.reset_time()
+                self._update_existing(existing, new_det)
                 return True
 
         new_pos = np.array(new_det.get_position())
@@ -137,32 +137,50 @@ class EKFTracker(TrackerBase):
                 if not self._same_identity(new_det, existing):
                     continue
 
-                existing.reset_time()
-
-                now = time.monotonic()
-                filt, last_t = self._filters.get(existing.id, (None, None))
-                if filt is None:
-                    filt = self._new_filter(existing.get_position())
-                dt = (now - last_t) if last_t is not None else 0.0
-                smoothed = filt.predict_measure(dt, new_pos)
-                self._filters[existing.id] = (filt, now)
-
-                existing.x = float(smoothed[0])
-                existing.y = float(smoothed[1])
-                existing.z = float(smoothed[2])
-
-                d_roll = (new_det.roll - existing.roll + np.pi) % (2 * np.pi) - np.pi
-                existing.roll = (existing.roll + _EMA_ALPHA * d_roll) % (2 * np.pi)
-
-                d_pitch = (new_det.pitch - existing.pitch + np.pi) % (2 * np.pi) - np.pi
-                existing.pitch = (existing.pitch + _EMA_ALPHA * d_pitch) % (2 * np.pi)
-
-                d_yaw = (new_det.yaw - existing.yaw + np.pi) % (2 * np.pi) - np.pi
-                existing.yaw = (existing.yaw + _EMA_ALPHA * d_yaw) % (2 * np.pi)
-
+                self._update_existing(existing, new_det, new_pos)
                 return True
 
         return False
+
+    def _update_existing(
+        self, existing: Object, new_det: Object, new_pos: np.ndarray | None = None
+    ) -> None:
+        existing.reset_time()
+        if new_pos is None:
+            new_pos = np.array(new_det.get_position())
+
+        now = time.monotonic()
+        filt, last_t = self._filters.get(existing.id, (None, None))
+        if filt is None:
+            filt = self._new_filter(existing.get_position())
+        dt = (now - last_t) if last_t is not None else 0.0
+        smoothed = filt.predict_measure(dt, new_pos)
+        self._filters[existing.id] = (filt, now)
+
+        existing.x = float(smoothed[0])
+        existing.y = float(smoothed[1])
+        existing.z = float(smoothed[2])
+
+        for attribute in ("roll", "pitch", "yaw"):
+            previous = getattr(existing, attribute)
+            current = getattr(new_det, attribute)
+            delta = (current - previous + np.pi) % (2 * np.pi) - np.pi
+            setattr(
+                existing,
+                attribute,
+                (previous + _EMA_ALPHA * delta) % (2 * np.pi),
+            )
+
+        existing.name = new_det.name
+        existing.confidence = new_det.confidence
+        existing.vis_meta = dict(new_det.vis_meta or {})
+        existing.keypoints_3d = new_det.keypoints_3d
+        existing.ray_origin = new_det.ray_origin
+        existing.ray_direction = new_det.ray_direction
+        existing.depth_source = new_det.depth_source
+        existing.vis_type = new_det.vis_type
+        existing.source_camera = new_det.source_camera
+        existing.source_cameras = list(new_det.source_cameras)
 
     def _extrapolate_missing(self):
         now = time.monotonic()

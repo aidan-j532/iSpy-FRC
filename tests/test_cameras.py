@@ -157,6 +157,20 @@ class CameraBaseContractTests(unittest.TestCase):
     def test_base_provides_discovery_hooks(self):
         self.assertEqual(CameraBase.discover(), [])  # default = no sources
 
+    def test_available_sources_delegate_to_camera_type_discovery(self):
+        devices = [{"path": 3, "name": "USB camera"}]
+        with mock.patch.object(OpenCVCamera, "discover", return_value=devices) as discover:
+            self.assertEqual(OpenCVCamera.get_available_sources({"0"}), devices)
+        discover.assert_called_once_with(claimed_sources={"0"})
+
+    def test_tello_available_source_is_type_specific_and_claim_aware(self):
+        source = "udp://0.0.0.0:11111"
+        self.assertEqual(
+            TelloCamera.get_available_sources(),
+            [{"path": source, "name": "Tello video stream", "device_id": None}],
+        )
+        self.assertEqual(TelloCamera.get_available_sources({source}), [])
+
     def test_named_slots_release_after_failure(self):
         # The bounded opener guard lives in Cameras.base; verify the sentinel
         # error type is importable through the public package.

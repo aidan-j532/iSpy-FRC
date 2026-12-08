@@ -125,10 +125,42 @@ class FutureSeer(_ekf_tracker_module.EKFTracker):
                 "min_speed_m_s": {
                     "type": "number",
                     "label": "Minimum Speed (m/s)",
-                    "hint": "Tracks slower than this keep their metadata but do "
-                    "not draw a prediction, which avoids clutter from "
-                    "stationary objects.",
-                    "default": 0.05,
+                    "hint": "Optional speed cutoff for drawing predictions. Set "
+                    "to 0 to show every detected track, including stationary ones.",
+                    "default": 0.0,
+                },
+                "min_track_age_s": {
+                    "type": "number",
+                    "label": "Minimum Track Age (s)",
+                    "hint": "Optional warm-up before drawing predictions. Set to "
+                    "0 to show detections immediately.",
+                    "default": 0.0,
+                },
+                "min_detection_confidence": {
+                    "type": "number",
+                    "label": "Minimum Detection Confidence",
+                    "hint": "Ignore detections below this confidence (0 disables).",
+                    "default": 0.0,
+                },
+                "missed_prediction_timeout_s": {
+                    "type": "number",
+                    "label": "Missed Prediction Timeout (s)",
+                    "hint": "Fade predictions after a track has not seen a fresh "
+                    "detection for this long.",
+                    "default": 0.5,
+                },
+                "max_prediction_speed_m_s": {
+                    "type": "number",
+                    "label": "Maximum Prediction Speed (m/s)",
+                    "hint": "Reject implausible velocity spikes above this limit.",
+                    "default": 10.0,
+                },
+                "adaptive_horizon": {
+                    "type": "toggle",
+                    "label": "Adaptive Prediction Horizon",
+                    "hint": "Shorten predictions while tracks are young, uncertain, "
+                    "or recently missed.",
+                    "default": True,
                 },
             }
         )
@@ -142,6 +174,8 @@ class FutureSeer(_ekf_tracker_module.EKFTracker):
         self._overlay_prefix = f"future_seer:{next(_overlay_serial)}"
         self._overlay_ids: set[str] = set()
         self._unit = self._resolve_unit()
+        self._track_birth: dict[int, float] = {}
+        self._smoothed_velocity: dict[int, np.ndarray] = {}
 
         self.prediction_horizon_s = self._clamp_float(
             self.config.get("prediction_horizon_s", 1.0), 0.0, 10.0, 1.0
@@ -171,7 +205,28 @@ class FutureSeer(_ekf_tracker_module.EKFTracker):
             0.06,
         )
         self.min_speed_m_s = self._clamp_float(
-            self.config.get("min_speed_m_s", 0.05), 0.0, 10.0, 0.05
+            self.config.get("min_speed_m_s", 0.0), 0.0, 10.0, 0.0
+        )
+        self.min_track_age_s = self._clamp_float(
+            self.config.get("min_track_age_s", 0.0), 0.0, 10.0, 0.0
+        )
+        self.min_detection_confidence = self._clamp_float(
+            self.config.get("min_detection_confidence", 0.0), 0.0, 1.0, 0.0
+        )
+        self.missed_prediction_timeout_s = self._clamp_float(
+            self.config.get("missed_prediction_timeout_s", 0.5),
+            0.0,
+            10.0,
+            0.5,
+        )
+        self.max_prediction_speed_m_s = self._clamp_float(
+            self.config.get("max_prediction_speed_m_s", 10.0),
+            0.1,
+            100.0,
+            10.0,
+        )
+        self.adaptive_horizon = self._as_bool(
+            self.config.get("adaptive_horizon", True), True
         )
 
     def _resolve_unit(self) -> str:
@@ -199,9 +254,26 @@ class FutureSeer(_ekf_tracker_module.EKFTracker):
         robot_yaw: float = 0.0,
         robot_z: float = 0.0,
     ):
+        if self.min_detection_confidence > 0.0:
+            new_detections = [
+                obj
+                for obj in (new_detections or [])
+                if float(getattr(obj, "confidence", 0.0) or 0.0)
+                >= self.min_detection_confidence
+            ]
         tracked = super().update(
             new_detections, robot_x, robot_y, robot_yaw, robot_z
         )
+        now = time.monotonic()
+        live_ids = {obj.id for obj in tracked}
+        for track_id in live_ids:
+            self._track_birth.setdefault(track_id, now)
+        for track_id in (
+            set(self._track_birth)
+            | set(self._smoothed_velocity)
+        ) - live_ids:
+            self._track_birth.pop(track_id, None)
+            self._smoothed_velocity.pop(track_id, None)
         self._publish_predictions()
         return tracked
 
@@ -213,6 +285,9 @@ class FutureSeer(_ekf_tracker_module.EKFTracker):
         for track_id in list(self._filters):
             if track_id not in live_ids:
                 self._filters.pop(track_id, None)
+            if track_id not in live_ids:
+                self._track_birth.pop(track_id, None)
+                self._smoothed_velocity.pop(track_id, None)
 
         desired: dict[str, dict] = {}
         for obj in self.tracked_objects:
@@ -238,8 +313,73 @@ class FutureSeer(_ekf_tracker_module.EKFTracker):
             speed_out = float(np.linalg.norm(velocity))
             unit_scale = max(unit_packs.meters_to_output(self._unit), 1e-9)
             speed_m_s = speed_out / unit_scale
+
+            previous_velocity = self._smoothed_velocity.get(obj.id)
+            if previous_velocity is None:
+                smoothed_velocity = velocity
+            else:
+                smoothing = 0.35
+                smoothed_velocity = (
+                    smoothing * velocity
+                    + (1.0 - smoothing) * previous_velocity
+                )
+            self._smoothed_velocity[obj.id] = smoothed_velocity
+
+            speed_limit_native = self.max_prediction_speed_m_s * unit_scale
+            smoothed_speed = float(np.linalg.norm(smoothed_velocity))
+            if smoothed_speed > speed_limit_native:
+                smoothed_velocity = (
+                    smoothed_velocity / smoothed_speed * speed_limit_native
+                )
+
+            track_age = max(
+                0.0,
+                now - self._track_birth.get(obj.id, now),
+            )
+            covariance = getattr(filt, "P", None)
+            uncertainty_native = 0.0
+            if covariance is not None:
+                covariance = np.asarray(covariance, dtype=float)
+                if covariance.shape == (6, 6) and np.all(np.isfinite(covariance)):
+                    uncertainty_native = float(
+                        np.sqrt(max(0.0, np.trace(covariance[:3, :3]) / 3.0))
+                    )
+            reliability = 1.0
+            if self.min_track_age_s > 0.0:
+                reliability *= min(1.0, track_age / self.min_track_age_s)
+            if smoothed_speed > 0.0:
+                reliability *= max(
+                    0.25,
+                    1.0 - min(1.0, uncertainty_native / max(smoothed_speed, 0.25)),
+                )
+            if dt_now > 0.0:
+                reliability *= max(
+                    0.15,
+                    1.0 - min(
+                        1.0,
+                        dt_now / max(self.missed_prediction_timeout_s, 0.01),
+                    ),
+                )
+            reliability = float(min(1.0, max(0.0, reliability)))
+
             horizon = self.prediction_horizon_s
-            endpoint = filt.extrapolate(dt_now + horizon) + center_offset
+            if self.adaptive_horizon:
+                horizon *= 0.5 + 0.5 * reliability
+
+            missed = dt_now > self.missed_prediction_timeout_s
+            smoothed_speed_m_s = float(np.linalg.norm(smoothed_velocity)) / unit_scale
+            want_prediction = (
+                horizon > 0.0
+                and track_age >= self.min_track_age_s
+                and not missed
+                and smoothed_speed_m_s >= self.min_speed_m_s
+                and reliability >= 0.25
+            )
+            endpoint = (
+                filt.get_position()
+                + smoothed_velocity * (dt_now + horizon)
+                + center_offset
+            )
             if not np.all(np.isfinite(endpoint)):
                 continue
             published_endpoint = unit_packs.published_point_from_native(
@@ -249,8 +389,7 @@ class FutureSeer(_ekf_tracker_module.EKFTracker):
             native_points: list[list[float]] = []
             published_points: list[list[float]] = []
             wants_path = (
-                horizon > 0.0
-                and speed_m_s >= self.min_speed_m_s
+                want_prediction
                 and (
                     self.show_camera_overlay
                     or self.show_prediction_path
@@ -260,7 +399,11 @@ class FutureSeer(_ekf_tracker_module.EKFTracker):
             if wants_path:
                 for index in range(self.prediction_steps + 1):
                     t = horizon * index / self.prediction_steps
-                    point = filt.extrapolate(dt_now + t) + center_offset
+                    point = (
+                        filt.get_position()
+                        + smoothed_velocity * (dt_now + t)
+                        + center_offset
+                    )
                     if not np.all(np.isfinite(point)):
                         native_points = []
                         published_points = []
@@ -279,8 +422,18 @@ class FutureSeer(_ekf_tracker_module.EKFTracker):
                 obj.vis_meta = {}
             metadata = {
                 "velocity": [float(value) for value in velocity],
-                "speed": speed_out,
-                "speed_m_s": speed_m_s,
+                "smoothed_velocity": [
+                    float(value) for value in smoothed_velocity
+                ],
+                "speed": float(np.linalg.norm(smoothed_velocity)),
+                "speed_m_s": smoothed_speed_m_s,
+                "track_age_s": track_age,
+                "missed_s": dt_now,
+                "reliability": reliability,
+                "uncertainty_m": uncertainty_native / unit_scale,
+                "detection_confidence": float(
+                    getattr(obj, "confidence", 0.0) or 0.0
+                ),
                 "predicted": (
                     published_points[-1]
                     if published_points
@@ -330,9 +483,15 @@ class FutureSeer(_ekf_tracker_module.EKFTracker):
                     "pitch": 0.0,
                     "yaw": 0.0,
                     "color": _GHOST_COLOR,
-                    "label": f"{label} predicted",
+                    "label": (
+                        f"{label} predicted "
+                        f"{smoothed_speed_m_s:.2f} m/s "
+                        f"({reliability:.0%})"
+                    ),
                     "data": {
                         "radius": self.prediction_marker_radius_m * unit_scale,
+                        "reliability": reliability,
+                        "speed_m_s": smoothed_speed_m_s,
                     },
                 }
 

@@ -77,11 +77,62 @@ class FutureSeerTests(unittest.TestCase):
         self.assertEqual(tracker.prediction_color, "#38bdf8")
         self.assertEqual(tracker.prediction_width, 3.0)
         self.assertEqual(tracker.prediction_marker_radius_m, 0.06)
-        self.assertEqual(tracker.min_speed_m_s, 0.05)
+        self.assertEqual(tracker.min_speed_m_s, 0.0)
+        self.assertEqual(tracker.min_track_age_s, 0.0)
+        self.assertEqual(tracker.min_detection_confidence, 0.0)
+        self.assertEqual(tracker.missed_prediction_timeout_s, 0.5)
+        self.assertEqual(tracker.max_prediction_speed_m_s, 10.0)
+        self.assertTrue(tracker.adaptive_horizon)
         # Inherited EKF settings still apply.
         self.assertEqual(tracker.process_noise, 0.5)
         self.assertEqual(tracker.measurement_noise, 0.1)
         self.assertEqual(tracker.distance_threshold, 0.5)
+
+    def test_stationary_detection_is_predicted_immediately(self):
+        viewer = FakeViewer()
+        tracker = self._make(viewer=viewer)
+        detection = Object(1.0, 2.0, name="Note")
+        with mock.patch("time.monotonic", return_value=0.0):
+            tracked = tracker.update([detection])
+
+        self.assertEqual(len(tracked), 1)
+        metadata = tracked[0].vis_meta["future_seer"]
+        self.assertEqual(metadata["track_age_s"], 0.0)
+        self.assertEqual(metadata["speed_m_s"], 0.0)
+        self.assertEqual(len(metadata["path"]), tracker.prediction_steps + 1)
+        self.assertEqual(len(self._by_suffix(viewer, ":path")), 1)
+        self.assertEqual(len(self._by_suffix(viewer, ":marker")), 1)
+
+    def test_stable_detection_ids_refresh_position_and_camera_metadata(self):
+        tracker = self._make()
+        first = Object(
+            0.0,
+            0.0,
+            id=7913,
+            vis_meta={"center_offset": [0.0, 0.0, 0.0], "old": True},
+        )
+        current = Object(
+            0.3,
+            0.0,
+            id=7913,
+            name="Coral",
+            confidence=0.9,
+            source_camera="front",
+            vis_meta={"center_offset": [0.2, 0.0, 0.0], "current": True},
+        )
+        clock = [0.0]
+        with mock.patch("time.monotonic", side_effect=lambda: clock[0]):
+            tracker.update([first])
+            clock[0] = 0.1
+            tracked = tracker.update([current])
+
+        self.assertEqual(len(tracked), 1)
+        self.assertIs(tracked[0], first)
+        self.assertGreater(tracked[0].vis_meta["future_seer"]["speed_m_s"], 0.0)
+        self.assertEqual(tracked[0].vis_meta["center_offset"], [0.2, 0.0, 0.0])
+        self.assertNotIn("old", tracked[0].vis_meta)
+        self.assertEqual(tracked[0].source_camera, "front")
+        self.assertEqual(tracked[0].confidence, 0.9)
 
     def test_noise_is_smoothed(self):
         tracker = self._make(
@@ -110,7 +161,8 @@ class FutureSeerTests(unittest.TestCase):
         self.assertGreater(meta["velocity"][0], 0.4)
         self.assertGreater(meta["speed_m_s"], 0.4)
         self.assertGreater(meta["predicted"][0], obj.x + 0.2)
-        self.assertEqual(meta["horizon_s"], 1.0)
+        self.assertGreater(meta["horizon_s"], 0.5)
+        self.assertLessEqual(meta["horizon_s"], 1.0)
         self.assertEqual(meta["unit"], "metric")
 
         paths = self._by_suffix(viewer, ":path")
@@ -208,6 +260,41 @@ class FutureSeerTests(unittest.TestCase):
         meta = tracked[0].vis_meta["future_seer"]
         self.assertTrue(meta["camera_overlay"])
         self.assertEqual(len(meta["path"]), 13)
+
+    def test_detection_confidence_gate_removes_low_confidence_tracks(self):
+        viewer = FakeViewer()
+        tracker = self._make(
+            {"min_detection_confidence": 0.8},
+            viewer=viewer,
+        )
+        self.assertEqual(tracker.update([Object(0.0, 0.0, 0.0, confidence=0.2)]), [])
+        self.assertEqual(viewer.overlays, {})
+
+        clock = [0.0]
+        with mock.patch("time.monotonic", side_effect=lambda: clock[0]):
+            tracked = tracker.update([Object(0.1, 0.0, 0.0, confidence=0.9)])
+        self.assertEqual(len(tracked), 1)
+
+    def test_metadata_reports_age_missed_time_reliability_and_uncertainty(self):
+        _, tracked = self._run_motion()
+        meta = tracked[0].vis_meta["future_seer"]
+        self.assertIn("track_age_s", meta)
+        self.assertIn("missed_s", meta)
+        self.assertIn("reliability", meta)
+        self.assertIn("uncertainty_m", meta)
+        self.assertIn("detection_confidence", meta)
+        self.assertGreaterEqual(meta["reliability"], 0.0)
+        self.assertLessEqual(meta["reliability"], 1.0)
+        self.assertGreaterEqual(meta["uncertainty_m"], 0.0)
+
+    def test_max_prediction_speed_clamps_visualized_velocity(self):
+        viewer = FakeViewer()
+        tracker, tracked = self._run_motion(
+            settings={"max_prediction_speed_m_s": 0.25},
+            viewer=viewer,
+        )
+        meta = tracked[0].vis_meta["future_seer"]
+        self.assertLessEqual(meta["speed_m_s"], 0.250001)
 
     def test_overlays_use_the_active_published_frame(self):
         viewer = FakeViewer()
@@ -341,11 +428,13 @@ class FutureSeerTests(unittest.TestCase):
                 "show_prediction_path": "false",
                 "show_prediction_marker": "true",
                 "show_camera_overlay": "false",
+                "adaptive_horizon": "false",
             }
         )
         self.assertFalse(tracker.show_prediction_path)
         self.assertTrue(tracker.show_prediction_marker)
         self.assertFalse(tracker.show_camera_overlay)
+        self.assertFalse(tracker.adaptive_horizon)
 
     def test_viewer_has_a_polyline_overlay_renderer(self):
         template = (ROOT / "iSpy" / "web" / "templates" / "viewer3d.html").read_text(
