@@ -1,6 +1,6 @@
 # iSpy
 
-> FRC vision pipeline for object detection and field mapping. Runs on Orange Pi (RK3588 NPU) and supports RKNN, ONNX, OpenVINO, TFLite, TensorRT, and CoreML backends.
+> FRC vision pipeline for object detection and field mapping. Supports Orange Pi boards with a compatible Rockchip NPU stack, plus RKNN, ONNX, OpenVINO, TFLite, TensorRT, and CoreML backends.
 
 iSpy is a plug-and-play computer vision system for FRC robots. Point a camera at the field, it detects game pieces, converts pixel positions into field-relative coordinates, and publishes them to your robot over NetworkTables.
 
@@ -19,29 +19,20 @@ iSpy is a plug-and-play computer vision system for FRC robots. Point a camera at
 
 ## Quick Start
 
-Flash the pre-built image (`orangepi.img` from Releases) with balenaEtcher, power on with ethernet. The board clones, installs, and starts automatically. Watch progress:
+Install a Linux image for your exact board using its vendor's instructions, then follow the [device setup guide](iSpy-Docs/docs/device-setup.mdx). The repository's image scripts are not a validated image for every board and revision.
 
-```bash
-journalctl -u ispy-first-boot -f
-```
-
-Service runs on every boot:
-
-```bash
-journalctl -u iSpy -f
-```
-
-## Manual Install
+For a Linux/macOS development computer or a manually prepared Linux board:
 
 ```bash
 git clone https://github.com/aidan-j532/iSpy-FRC
 cd iSpy-FRC
 python -m venv .venv && source .venv/bin/activate
 pip install -e .
-ispy-boot
+ispy setup
+ispy start
 ```
 
-See the [installation docs](iSpy-Docs/docs/installation.mdx) for platform details.
+`ispy setup` is a destructive, one-time fresh setup. For later runs, use `ispy start`. See [Installation](iSpy-Docs/docs/installation.mdx) for platform details.
 
 ## Documentation
 
@@ -49,6 +40,7 @@ Full documentation lives in [`iSpy-Docs/`](iSpy-Docs/) and is published at the p
 
 - [Getting started](iSpy-Docs/docs/getting-started.mdx)
 - [Installation](iSpy-Docs/docs/installation.mdx)
+- [Device-specific setup](iSpy-Docs/docs/device-setup.mdx)
 - [Configuration](iSpy-Docs/docs/configuration.mdx)
 - [Coordinates and units](iSpy-Docs/docs/coordinates-and-distance.mdx)
 - [Camera calibration](iSpy-Docs/docs/calibration.mdx)
@@ -63,7 +55,7 @@ Full documentation lives in [`iSpy-Docs/`](iSpy-Docs/) and is published at the p
 
 ## Hardware
 
-Recommended: Orange Pi 5 / 5 Pro (RK3588 NPU). Also runs on Raspberry Pi, Jetson, x86 Linux, macOS (Apple Silicon), and Windows.
+Recommended: an Orange Pi 5 family board with a compatible Rockchip NPU driver and RKNN runtime. Also runs on Raspberry Pi, Jetson, x86 Linux, macOS (Apple Silicon), and Windows.
 
 ## License
 
@@ -71,4 +63,4 @@ PolyForm Noncommercial 1.0.0. See [LICENSE](LICENSE). Commercial licensing inqui
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Community plugins: [iSpy-FRC-Plugins](https://github.com/aidan-j532/iSpy-FRC-Plugins).
+See [CONTRIBUTING.md](CONTRIBUTING.md). Community plugins: [iSpy-FRC-Plugins](https://github.com/iSpy-Community/iSpy-FRC-Plugins).

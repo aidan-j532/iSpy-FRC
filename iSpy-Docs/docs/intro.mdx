@@ -33,7 +33,7 @@ The [runtime overview](./architecture) traces the frame flow in more detail. [Vi
 
 ## Hardware and inference
 
-The recommended deployment board is an Orange Pi 5 or 5 Pro with its RK3588 NPU. ARM64 Linux and x86 Linux are also useful targets; macOS on Apple Silicon and Windows can work for development depending on the installed inference backend and camera support. Hardware acceleration is not a promise that every model will run on every board. A model format, native runtime package, and compatible device all have to line up.
+The recommended deployment target is an Orange Pi 5 family board with a compatible Rockchip NPU driver and RKNN runtime. ARM64 Linux and x86 Linux are also useful targets; macOS on Apple Silicon and Windows can work for development depending on the installed inference backend and camera support. Hardware acceleration is not a promise that every model will run on every board. A model format, native runtime package, and compatible device all have to line up.
 
 For local experimentation, it is fine to begin on CPU with a small model and one camera. Before deploying, run it on the actual robot computer: USB devices, frame rate, heat, storage, and accelerator support are all different on the target hardware. The [installation guide](./installation) covers the supported routes and their caveats.
 
@@ -46,22 +46,23 @@ For local experimentation, it is fine to begin on CPU with a small model and one
 5. Set the camera's physical mounting values and run the calibration that pipeline uses.
 6. If the robot needs the data, enable NetworkTables and check the connection and topic types from both sides.
 
-On a new checkout, `ispy-boot -f` creates the first setup and downloads default model files. It also deletes existing generated state, so treat it as a one-time setup or an intentional reset, not a way to restart after a match. Then run `ispy-run` for normal interactive use. The [first-launch guide](./getting-started) walks through the dashboard and camera setup step by step.
+On a new checkout, `ispy setup` creates the first setup and downloads default model files. It is destructive, so treat it as a one-time setup or an intentional reset, not a way to restart after a match. Then run `ispy start` for normal operation. The [first-launch guide](./getting-started) walks through the dashboard and camera setup step by step.
 
 ## A note on setup commands
 
 It is worth keeping these commands straight:
 
-- `ispy-boot` prepares and validates the setup; it does not start the live loop.
-- `ispy-run` starts the camera pipelines and web app.
-- `ispy start` does normal boot checks, then starts vision.
-- `ispy setup` does a fresh boot, then starts vision. It can remove existing config, models, logs, and dataset state.
+- `ispy setup` creates fresh generated state and prepares default models; it does not start the live loop.
+- `ispy start` performs normal boot checks, starts the supervisor, and runs vision.
+- `ispy-boot` is a lower-level setup/validation command.
+- `ispy-run` starts the vision loop directly without the supervisor.
 
 See [CLI and Commands](./cli-reference) before running a command you do not recognize. The `-f`/`--fresh` behavior is intentionally destructive.
 
 ## Where to go next
 
 - New install? Start with [Installation and Setup](./installation), then follow [First Launch and Basic Setup](./getting-started).
+- Setting up a coprocessor? Read [Device-Specific Setup](./device-setup) before choosing an OS image or inference backend.
 - Picking hardware, cameras, or models? Use [Cameras and Models](./cameras-and-models) and [Vision Pipelines and Backends](./vision-pipelines).
 - Need reliable positions? Read [Camera Calibration](./calibration) and the coordinate/unit notes in [Configuration](./configuration).
 - Need to tune or debug a robot run? See [Web UI and Networking](./web-ui-and-networking), [Datasets and Session Recordings](./datasets-and-recordings), and [Troubleshooting](./troubleshooting).

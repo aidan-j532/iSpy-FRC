@@ -1099,121 +1099,91 @@
           location.pathname === "/" ? "/dashboard" : location.pathname;
 
         const TOUR = [
-          // Dashboard
           {
             page: "/dashboard",
             title: "Welcome to iSpy",
-            text: "iSpy runs cameras through configurable vision pipelines - object detection, AprilTags, QR codes, HSV color, optical flow, and depth - with a live 3D viewer, model management, and calibration, all from this web UI.",
+            text: "Start by confirming a camera image, then check its pipeline results. Calibration and robot output are separate steps. This tour points out the main pages without changing your setup.",
           },
           {
             page: "/dashboard",
             target: ".sidebar",
-            title: "Everything lives in the sidebar",
-            text: "Each page handles one job: Cameras, Health, Rollback, Metrics, Models, Datasets, 3D Viewer, Logs, Add-ons and Settings. You can jump to any of them any time - this tour walks you through them all.",
+            title: "Navigate iSpy",
+            text: "Use the sidebar to switch between camera setup, health and metrics, model management, the 3D viewer, add-ons, logs, and settings. Some pages depend on your performance profile or admin settings.",
           },
           {
             page: "/dashboard",
             target: "#stats",
-            title: "Live telemetry",
-            text: "FPS, inference latency, loop time, detection count and camera lag stream in here in real time while vision runs.",
+            title: "Runtime snapshot",
+            text: "These values summarize the running system. If the camera or model is still starting, wait for it to settle before judging frame rate or detections.",
           },
-          {
-            page: "/dashboard",
-            target: "#camera-list",
-            title: "Cameras at a glance",
-            text: "This panel summarizes every configured camera. Head to the Cameras page next to see them in detail.",
-          },
-          // Cameras
           {
             page: "/cameras",
             title: "Cameras",
-            text: "Each camera runs its own pipeline. Cards show a live preview, pipeline state, and quick actions.",
+            text: "Start here to confirm each camera has a live image. A working image does not by itself confirm that detections or 3D positions are correct.",
           },
           {
             page: "/cameras",
             target: "#camera-grid",
             title: "Camera cards",
-            text: "Click a card's preview to open big mode - a full-screen live view with a tuning panel beside it.",
+            text: "Use Edit to review the detected camera type/source, capture options, pipeline, and model. Save changes and restart vision if the page requests it.",
           },
           {
             page: "/cameras",
             target: "#camera-controls .btn-ok",
             title: "Add a camera",
-            text: "Add a new camera here: pick a detected device or index, name it, and choose its pipeline.",
+            text: "Add a camera that is not already configured. Select from the available detected devices; if none are found, check the connection and permissions before retrying.",
           },
           {
             page: "/cameras",
-            target: ".camera-card .btn-ok",
-            title: "Edit settings",
-            text: "Each card has an Edit button that opens the setup flow: identity, mount & location, capture and image tuning, pipeline, and calibration.",
+            target: ".camera-card .cam-tone-primary",
+            title: "Edit camera settings",
+            text: "The Edit flow covers the camera source, mount values, capture settings, pipeline, and model. The exact fields depend on the selected camera and pipeline.",
           },
           {
             page: "/cameras",
-            title: "Calibration wizard",
-            text: 'Inside Edit, the Calibration section has an "Open calibration wizard" button. It measures a known object or a ChArUco board live and fills in focal length / FOV for you.',
+            target: ".camera-card .cam-tone-neutral",
+            title: "Calibration",
+            text: "Calibrate supported lens or object measurements here. Enter the camera's physical mount height, offsets, and angles separately in Edit; calibration cannot infer those physical measurements.",
           },
-          // Remaining pages: short intros, tour keeps navigating across them
           {
             page: "/health-page",
             title: "Health",
-            text: "System health, service state, and camera readiness in one place.",
-          },
-          {
-            page: "/rollback",
-            title: "Rollback",
-            text: "Every run is recorded automatically. This is the recorder's status, your saved sessions, and a player that scrubs through a run frame by frame.",
-          },
-          {
-            page: "/rollback",
-            target: "#rb-sessions",
-            title: "Your recordings",
-            text: "Each iSpy start is one session, listed with its size and frame count. Pin the ones you want to keep - pinned sessions are never removed by the retention cap.",
-          },
-          {
-            page: "/rollback",
-            target: "#rb-strip-canvas",
-            title: "Scrub a run",
-            text: "The strip is detections over time; the ticks mark where a new target first appears. Play, step, change speed, and the top-down view plots the robot pose against everything it detected. 'Replay this run' hands you the command to re-run the whole pipeline over that footage with no robot attached.",
+            text: "Use Health to see whether the runtime and cameras are ready. When something is unhealthy, check Logs for the specific startup or runtime error.",
           },
           {
             page: "/metrics",
             title: "Metrics",
-            text: "Performance charts - FPS, latency, and loop timing over time.",
+            text: "Use Metrics to compare full-loop time with inference time. This helps tell whether the model, camera capture, or another stage is limiting speed.",
           },
           {
             page: "/models",
             title: "Models",
-            text: "Browse, upload and switch vision models, and manage their metadata.",
-          },
-          {
-            page: "/datasets",
-            title: "Datasets",
-            text: "Capture and manage quantization datasets used when optimizing models.",
+            text: "Manage model files and metadata here. After selecting a model, verify its active status and backend in the dashboard or Logs.",
           },
           {
             page: "/viewer3d",
             title: "3D Viewer",
-            text: "Every detection plotted in robot space in real time - pose skeletons for keypoint models, flat AprilTags and QR codes, and depth point clouds.",
-          },
-          {
-            page: "/logs",
-            title: "Logs",
-            text: "Live and stored logs for debugging.",
+            text: "Use the viewer to inspect positions reported by detections. Their 3D accuracy depends on the pipeline's geometry data and camera setup. Use Auto Scale to frame the current scene.",
           },
           {
             page: "/addons",
             title: "Add-ons",
-            text: "Enable extra plugins - NetworkTables, trackers, frame processors - to push data to your robot code.",
+            text: "Enable only the trackers, utilities, or frame processors you need. NetworkTables publishing also needs matching topic settings and a reachable robot network.",
+          },
+          {
+            page: "/logs",
+            title: "Logs",
+            text: "Use the logs to diagnose camera access, model loading, backend selection, and runtime warnings. Read the first relevant error rather than relying on FPS alone.",
           },
           {
             page: "/settings",
             title: "Settings",
-            text: "Global configuration: units, hardware acceleration, optimization, and app behavior. You can re-run this tour any time from here.",
+            text: "Global settings control units, performance, and app behavior. Use the Show tutorial control here to start this guide again.",
           },
           {
             page: "/settings",
             title: "You're all set",
-            text: "That covers the basics. Skipping or finishing this tour switches it off until the next fresh boot - use the button in Settings to bring it back any time.",
+            text: "That covers the main workflow. Finish or skip to mark the tour complete; you can reopen it from Settings whenever you need it.",
           },
         ];
 

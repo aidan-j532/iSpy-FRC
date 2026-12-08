@@ -23,6 +23,7 @@ const sidebars = {
       label: 'Getting Started',
       items: [
         'installation',
+        'device-setup',
         'getting-started',
         'configuration',
         'configuration-cookbook',

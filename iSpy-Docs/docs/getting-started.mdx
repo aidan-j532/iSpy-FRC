@@ -10,31 +10,31 @@ This is the path that gets a fresh install to a working camera setup with the le
 
 The goal of this first pass is just to prove the whole camera path works. Resist the urge to tune thresholds, convert models, and enable every plugin before you have a stable image and one sensible result.
 
+If you are setting up a robot coprocessor, first follow [Device-Specific Setup](./device-setup) for your board and accelerator. The in-app guided tour explains the dashboard after it is running; this page covers the actual first-run steps.
+
 ## 1. Install the project
 
-Install the Python package using the steps in [Installation and Setup](./installation). For a first run, the virtual-environment install is a good fit on a development machine. The board provisioner is intended for Debian/Ubuntu deployments that should start as a service.
+Install the Python package using [Installation and Setup](./installation). For development, a virtual environment is a good fit. Keep the terminal in the project root so iSpy creates and reads its `Config/`, model, log, and recording folders in the expected place.
 
-## 2. Create the initial config and model folders
+## 2. Run fresh setup once
 
-From the repository root, initialize a brand-new checkout:
-
-```bash
-ispy-boot -f
-```
-
-This is an initialization step, not the normal runtime command. It creates the default project folders, downloads model files, and writes the initial config. It is destructive: if you already have an iSpy setup in this directory, `-f` deletes its config, models, logs, and active dataset before recreating defaults. Do not repeat it casually; the [CLI reference](./cli-reference) lists what it removes.
-
-First boot needs internet access to download the default models. If no camera is detected, the initial camera entry may still need to be configured in the web UI.
-
-## 3. Start the main vision loop
-
-After boot succeeds, start the camera pipelines and web UI:
+From the repository root, run:
 
 ```bash
-ispy-run
+ispy setup
 ```
 
-This loads `Config/config.json` from the current directory. Leave this process running while you use the dashboard. Stop it with `Ctrl+C` when it was started in your terminal; the service commands below apply to systemd deployments.
+`ispy setup` creates fresh generated state, downloads the default model files, writes the initial config, and may detect a connected camera. It is destructive: it can replace existing configuration, models, outputs, and dataset state. Use it only for a new checkout or when you intentionally want a fresh setup; back up anything you need first. Do not run it to restart iSpy. First setup needs internet access to download the default models. If no camera is detected, you can add it in the web UI.
+
+## 3. Start iSpy
+
+After fresh setup completes, start the camera pipelines and web UI:
+
+```bash
+ispy start
+```
+
+This starts the supervisor and vision process using the config in the project directory. Keep it running while using the dashboard. Stop it with `Ctrl+C` when running in a terminal. `ispy-run` starts the vision loop directly without the supervisor; use `ispy start` for normal operation.
 
 ## 4. Open the web UI
 
@@ -48,11 +48,11 @@ From another device on the same network, replace `localhost` with the iSpy machi
 
 ## 5. Configure the first camera
 
-Open the **Cameras** page. If boot detected a camera, it should appear there. Otherwise choose **Add Camera**, give it a name, and select its source. A source can be a device index (often `0` for the first webcam), a device path such as `/dev/video0` on Linux, or a supported stream/file source.
+Open **Cameras**. If setup detected a camera, it should appear as a camera card. Otherwise choose **+ Add Camera** and select an available device. Use **Edit** on the card to check its camera type, source, capture settings, pipeline, and model.
 
-For an object-detection camera, select the `object_detection` pipeline and a model. Start with the default model and its default confidence threshold; first confirm that frames arrive and boxes appear before tuning settings. The [Cameras and Models](./cameras-and-models) page explains sources, model files, and backend formats.
+For object detection, select the `object_detection` pipeline and a model. First confirm that frames arrive and boxes/labels look right; tune settings only after that. The [Cameras and Models](./cameras-and-models) page explains sources, model files, and backends.
 
-Use the camera card's **Calibrate** button for lens or object-size calibration. Measure the camera's mounting height, offsets, and angles separately in the camera settings. The [Camera Calibration](./calibration) guide walks through both jobs. If you change a camera's pipeline or model in the UI, restart vision when the page says the new settings need it.
+Use **Calibrate** for the lens or object calibration supported by the selected pipeline. Measure the camera's mounting height, offsets, and angles separately, then enter them in **Edit**. See [Camera Calibration](./calibration). If the UI says a saved camera change needs a restart, restart iSpy to apply it.
 
 ## 6. Check that the pipeline is alive
 
@@ -69,18 +69,18 @@ For a detector, check the boxes and class names on a known target before worryin
 
 ## Example of a basic local setup
 
-After installing and activating the virtual environment as described in [Installation and Setup](./installation), run these commands from the repository root on a new checkout:
+After installing and activating the virtual environment as described in [Installation and Setup](./installation), run these commands from the repository root for a new setup:
 
 ```bash
-ispy-boot -f
-ispy-run
+ispy setup
+ispy start
 ```
 
-The first command is a one-time fresh setup and deletes existing generated state; do not rerun it to restart iSpy. Open `http://localhost:5000` on that computer or use its LAN IP from another device.
+The first command is destructive and should only be used for a new setup. For later runs, use `ispy start`. Open `http://localhost:5000` on that computer or use its LAN IP from another device.
 
 ## What to do if the board is already set up
 
-On a Linux deployment, the service may already be running. Check or restart it with:
+If you installed iSpy as a systemd service, check or restart it with:
 
 ```bash
 sudo journalctl -u iSpy -f
@@ -95,7 +95,7 @@ These commands apply to a systemd deployment, not a Windows development environm
 - **Change one thing at a time.** Confirm the live image, then the pipeline result, then calibration, then robot output. If several of these change together, it is hard to tell which change helped.
 - **Write down the physical setup.** Record which camera is which, its lens/resolution, and its mounting offsets. Camera profiles and USB device names can move between ports or reboots.
 - **Restart when asked.** Pipeline/model changes are assembled at runtime startup; saving the config does not necessarily rebuild a camera that is already running.
-- **Leave `ispy-boot -f` alone after first setup.** It removes generated state. For routine restarts, use `ispy-run` or the systemd service.
+- **Do not rerun `ispy setup` to restart.** It replaces generated state. For routine restarts, use `ispy start` or your configured systemd service.
 - **Do the final check on the robot network.** A laptop on home Wi-Fi can show detections while the roboRIO address is unreachable.
 
 Once the first camera works, the next useful pages are [Camera and Model Setup](./cameras-and-models), [Camera Calibration](./calibration), and [Web UI and Networking](./web-ui-and-networking). If something does not line up, follow the steps in [Troubleshooting](./troubleshooting) from image to detections to output.

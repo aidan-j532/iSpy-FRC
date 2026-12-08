@@ -14,11 +14,13 @@ If you're not sure which route to choose, use the virtual-environment install fi
 
 The repository includes deployment support for:
 
-- Orange Pi 5 / 5 Pro with RK3588 NPU
+- Orange Pi 5 family boards with a compatible Rockchip NPU driver and RKNN runtime
 - other aarch64 Linux boards, subject to camera and inference backend availability
 - x86_64 Linux machines
 
-Python package installation is also possible on Windows and macOS, but acceleration and camera support depend on the packages available for that operating system. The `Image/install.sh` script and board provisioner are Linux shell scripts, not Windows installers. The recommended deployment target is an Orange Pi 5/5 Pro with RK3588 when you need the RKNN NPU backend. Other machines may use a different backend or CPU inference.
+These are platform paths, not a guarantee that every board revision, OS image, camera, or accelerator combination has been field-certified. See [Device-Specific Setup](./device-setup) for current Jetson Orin Nano and Orange Pi guidance.
+
+Python package installation is also possible on Windows and macOS, but acceleration and camera support depend on the packages available for that operating system. The `Image/install.sh` script and board provisioner are Linux shell scripts, not Windows installers. The recommended deployment target is an Orange Pi 5 family board with a compatible Rockchip NPU stack when you need the RKNN backend. Other machines may use a different backend or CPU inference.
 
 ## Prerequisites
 
@@ -30,7 +32,7 @@ For a normal setup, the basics are:
 - network access during first boot to download the default models
 - the repo checked out locally, or a provisioned board image
 
-The Python install also installs the runtime dependencies declared in `pyproject.toml`, including PyTorch, OpenCV, ONNX Runtime, and RobotPy/NetworkTables. These packages are large, and supported accelerators have additional platform requirements.
+The Python install also installs the runtime dependencies declared in `pyproject.toml`, including OpenCV, ONNX Runtime, and RobotPy/NetworkTables. PyTorch is intentionally not a package dependency: `ispy setup` selects and provisions a compatible runtime where possible, while vendor-managed runtimes such as Jetson PyTorch must be installed using the vendor's instructions. These packages are large, and supported accelerators have additional platform requirements.
 
 Before installing on a board, check that you have the right image for its architecture and enough storage for Python wheels and model files. A successful `pip install` only says the Python dependencies installed; it does not prove that the camera is accessible or that an accelerator runtime can use your model.
 
@@ -85,8 +87,8 @@ If PowerShell does not allow the activation script, run the environment's comman
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -e .
-.\.venv\Scripts\ispy-boot.exe -f
-.\.venv\Scripts\ispy-run.exe
+.\.venv\Scripts\ispy.exe setup
+.\.venv\Scripts\ispy.exe start
 ```
 
 Editable mode (`-e`) means code changes in this checkout are available without reinstalling. Keep the terminal in the repository root when running iSpy; the runtime finds `Config/`, models, recordings, and logs relative to the current directory.
@@ -139,10 +141,10 @@ Use `python -m pip` rather than a bare `pip` when possible. It makes it clear wh
 After installation, initialize a new checkout once from its root directory:
 
 ```bash
-ispy-boot -f
+ispy setup
 ```
 
-This is a destructive fresh setup, not a daily startup command. It deletes `Config/`, `YoloModels/`, `Outputs/`, and the active dataset directory before recreating them. Back up your config, models, logs, and dataset files first if this is not a brand-new checkout. Boot downloads the default models, writes their metadata, creates `Config/config.json`, and may detect a connected camera. If no camera is found, you can add one later in the web UI. See [First Launch](./getting-started) for the next steps.
+This is a destructive fresh setup, not a daily startup command. It deletes generated config, model, output, and active dataset state before recreating it. Back up anything you need first if this is not a brand-new checkout. Setup downloads the default models, writes their metadata, creates `Config/config.json`, and may detect a connected camera. If no camera is found, you can add one later in the web UI. Run `ispy start` afterwards to start the supervised vision process. See [First Launch](./getting-started) for the next steps.
 
 When setup is done, keep the project working directory in mind. Config, model, log, dataset, and recording paths are usually resolved from that directory. A service configured to run from `/opt/iSpy` and a command started from some other checkout can therefore appear to have different settings even when both use the same installed Python package.
 

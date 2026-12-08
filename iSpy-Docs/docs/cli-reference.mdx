@@ -16,7 +16,7 @@ If a command says there is no config even though you can see one in another fold
 | --- | --- |
 | `ispy-boot` | Checks the existing setup, creates missing folders, prepares default models and validates the system. It does not start the live vision loop. |
 | `ispy-run` | Loads `Config/config.json` from the current directory and starts the camera pipelines and web UI. |
-| `ispy` | Provides `setup` and `start` subcommands. Both run the boot flow and then start the live vision loop. |
+| `ispy` | Provides `setup` for destructive fresh setup and `start` for normal supervised operation. |
 | `ispy-bench` | Benchmarks model/backend performance on the current machine. |
 | `ispy-stats` | Compares model outputs and reports detection/performance statistics. |
 
@@ -27,18 +27,18 @@ The Python package installs these entry points; their definitions are in `pyproj
 On a new checkout, initialize the generated files and default models once:
 
 ```bash
-ispy-boot -f
+ispy setup
 ```
 
 Then start the live system:
 
 ```bash
-ispy-run
+ispy start
 ```
 
-`ispy-boot -f` (also written `ispy-boot --fresh`) is destructive. It deletes the current project's `Config/`, `YoloModels/`, `Outputs/`, and active dataset directory before recreating the defaults. That includes your edited configuration, downloaded or uploaded models, logs, and dataset files in those folders. Back them up before using this option; do not use it as a normal restart or troubleshooting step.
+`ispy setup` always performs a fresh setup. It deletes generated state in the current project, including config, models, outputs, and active dataset files, before recreating defaults. Back up anything you need; do not use it as a normal restart or troubleshooting step.
 
-For an existing setup, use `ispy-run` to start vision. Running `ispy-boot` without `-f` prepares and validates the existing setup, but exits without starting the camera loop.
+For an existing setup, use `ispy start` to start vision under the process supervisor. `ispy-run` remains available for a direct, unsupervised vision process. Running `ispy-boot` without `-f` prepares and validates the existing setup, but exits without starting the camera loop.
 
 ## `ispy-boot` options
 
@@ -63,9 +63,9 @@ ispy setup
 ispy start
 ```
 
-`ispy setup` runs a fresh boot and then starts the vision loop. Because fresh boot removes generated state, only use it when you intend to rebuild the setup and have backed up anything you need. `ispy start` runs the normal boot checks against the existing config and then starts vision. Both accept the boot options `-s` and `-w`.
+`ispy setup` runs a fresh boot and exits after setup; it does not start the vision loop. Because fresh boot removes generated state, only use it when you intend to rebuild the setup and have backed up anything you need. `ispy start` runs normal boot checks against the existing config, then starts the supervisor and vision process. Both accept the boot options `-s` and `-w`.
 
-For clearer separation, the lower-level commands are often easier to use: run `ispy-boot -f` once on a new install, then use `ispy-run` for normal operation.
+For a direct, unsupervised run, use `ispy-boot -f` once on a new install, then use `ispy-run`. For normal operation, prefer `ispy setup` once and `ispy start` afterwards.
 
 ## Service commands on Linux
 
@@ -84,7 +84,7 @@ Use `status` before restarting a service that appears offline. A repeated restar
 
 ## Stop and restart
 
-For a foreground run, press `Ctrl+C` in the terminal that is running `ispy-run`. The runtime handles shutdown and stops its cameras and recording worker. For a system service, use `systemctl stop` or `systemctl restart` instead of trying to kill an arbitrary Python process.
+For a foreground run, press `Ctrl+C` in the terminal running `ispy start` or `ispy-run`. The runtime handles shutdown and stops its cameras and recording worker. For a system service, use `systemctl stop` or `systemctl restart` instead of trying to kill an arbitrary Python process.
 
 Avoid starting two copies of iSpy against the same camera and config. The second process may fail to open the device, compete for resources, or make it unclear which process owns the dashboard port.
 
