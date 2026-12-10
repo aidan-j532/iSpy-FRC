@@ -4,14 +4,14 @@
 <h1>Metrics</h1>
 <p class="page-subtitle">Performance charts for FPS, loop time, inference, and camera lag.</p>
 <div class="grid metrics-grid">
-  <div class="card chart-card"><h3>FPS</h3><canvas id="chart-fps"></canvas><div class="chart-waiting">waiting for data&hellip;</div></div>
-  <div class="card chart-card"><h3>Loop Time</h3><canvas id="chart-loop_s"></canvas><div class="chart-waiting">waiting for data&hellip;</div></div>
-  <div class="card chart-card"><h3>Inference Time</h3><canvas id="chart-vision_s"></canvas><div class="chart-waiting">waiting for data&hellip;</div></div>
-  <div class="card chart-card"><h3>Camera Lag</h3><canvas id="chart-camera_lag_s"></canvas><div class="chart-waiting">waiting for data&hellip;</div></div>
+  <div class="card chart-card"><h3>FPS</h3><canvas id="chart-fps"></canvas><div class="chart-waiting">No samples yet</div></div>
+  <div class="card chart-card"><h3>Loop Time</h3><canvas id="chart-loop_s"></canvas><div class="chart-waiting">No samples yet</div></div>
+  <div class="card chart-card"><h3>Inference Time</h3><canvas id="chart-vision_s"></canvas><div class="chart-waiting">No samples yet</div></div>
+  <div class="card chart-card"><h3>Camera Lag</h3><canvas id="chart-camera_lag_s"></canvas><div class="chart-waiting">No samples yet</div></div>
   <div class="card card-full chart-card">
     <h3>Code Breakdown <span class="part-note"></span></h3>
     <canvas id="chart-code-parts"></canvas>
-    <div class="chart-waiting">waiting for data&hellip;</div>
+    <div class="chart-waiting">No samples yet</div>
   </div>
 </div>
 <script src="/static/vendor/chart.umd.min.js"></script>
@@ -113,7 +113,14 @@ function ensureCodeChart() {
 function markHasData(canvasId) {
   const canvas = document.getElementById(`chart-${canvasId}`);
   const card = canvas && canvas.closest('.chart-card');
-  if (card) card.classList.add('has-data');
+  if (!card || card.classList.contains('has-data')) return;
+  card.classList.add('has-data');
+  const chart = charts[canvasId] || (canvasId === 'code-parts' ? codeChart : null);
+  if (chart) {
+    canvas.style.height = '';
+    canvas.style.maxHeight = '';
+    chart.resize();
+  }
 }
 
 // The y-axis grows instantly when a part spikes, but holds its range for a few

@@ -146,7 +146,7 @@ class ModelsModule(WebModule):
             return None
 
         try:
-            meta = metadata_from_pt(pt)
+            meta = metadata_from_pt(pt, trusted=False)
         except Exception as exc:
             logger.warning("Could not generate metadata for %s: %s", pt.name, exc)
             return None
@@ -168,7 +168,7 @@ class ModelsModule(WebModule):
         out = []
         protected = self._get_protected_model_names()
         for pt in sorted(self.pytorch_dir.glob("*.pt")):
-            meta = self._metadata_for(pt) or {}
+            meta = self._metadata_for(pt, generate_missing=True) or {}
             sidecar = metadata_path_for(pt)
             has_metadata = bool(meta)
             out.append(
@@ -190,7 +190,7 @@ class ModelsModule(WebModule):
         pt = self._resolve_model_path(name)
         if pt is None or not pt.exists():
             return jsonify(error="Model not found"), 404
-        meta = self._metadata_for(pt) or {}
+        meta = self._metadata_for(pt, generate_missing=True) or {}
         sidecar = metadata_path_for(pt)
         has_metadata = bool(meta)
         protected = self._get_protected_model_names()
@@ -211,7 +211,12 @@ class ModelsModule(WebModule):
         if pt is None or not pt.exists():
             return jsonify(error="Model not found"), 404
         if not self._metadata_for(pt, generate_missing=True):
-            return jsonify(error="No metadata available for this model"), 404
+            return jsonify(
+                error=(
+                    "Could not generate metadata for this model. Check the iSpy "
+                    "logs for the model-loading error."
+                )
+            ), 422
         sidecar = metadata_path_for(pt)
         try:
             text = sidecar.read_text(encoding="utf-8")

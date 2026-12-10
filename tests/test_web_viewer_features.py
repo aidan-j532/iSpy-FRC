@@ -10,7 +10,7 @@ import flask
 import numpy as np
 
 from iSpy.config.iSpyConfig import iSpyConfig
-from iSpy.vision.metadata import metadata_path_for
+from iSpy.vision.metadata import metadata_path_for, read_metadata
 from iSpy.web.modules import cameras
 from iSpy.web.modules.cameras import CamerasModule
 from iSpy.web.modules.models import ModelsModule
@@ -57,6 +57,28 @@ class ModelMetadataRouteTests(unittest.TestCase):
         self.assertTrue(detail["has_metadata"])
         self.assertEqual(detail["metadata_name"], "with_meta_metadata.yaml")
 
+    def test_list_generates_and_writes_metadata_for_each_model(self):
+        first = self._model("first.pt")
+        second = self._model("second.pt")
+        generated = {
+            "task": "detect",
+            "nc": 2,
+            "names": {0: "alpha", 1: "beta"},
+            "input_size": [640, 640],
+        }
+
+        with mock.patch(
+            "iSpy.web.modules.models.metadata_from_pt", return_value=generated
+        ) as generate:
+            payload = self.client.get("/api/models").get_json()
+
+        self.assertEqual(generate.call_count, 2)
+        for model in (first, second):
+            sidecar = metadata_path_for(model)
+            self.assertTrue(sidecar.exists())
+            self.assertEqual(read_metadata(model), generated)
+        self.assertTrue(all(item["has_metadata"] for item in payload["models"]))
+
     def test_metadata_route_serves_raw_sidecar(self):
         model = self._model("with_meta.pt")
         text = "task: pose\nnc: 1\ninput_size: [320, 320]\n"
@@ -67,10 +89,15 @@ class ModelMetadataRouteTests(unittest.TestCase):
         self.assertIn("text/plain", response.content_type)
         self.assertEqual(response.get_data(as_text=True), text)
 
-    def test_metadata_route_is_404_without_sidecar(self):
+    def test_metadata_route_reports_failure_when_generation_fails(self):
         self._model("without_meta.pt")
-        response = self.client.get("/api/models/without_meta.pt/metadata")
-        self.assertEqual(response.status_code, 404)
+        with mock.patch(
+            "iSpy.web.modules.models.metadata_from_pt",
+            side_effect=RuntimeError("unsupported checkpoint"),
+        ):
+            response = self.client.get("/api/models/without_meta.pt/metadata")
+        self.assertEqual(response.status_code, 422)
+        self.assertIn("Could not generate metadata", response.get_json()["error"])
 
     def test_null_sidecar_is_healed_from_the_model(self):
         model = self._model("heal.pt")
@@ -116,7 +143,7 @@ class ModelMetadataRouteTests(unittest.TestCase):
         item = {m["name"]: m for m in payload["models"]}["broken.pt"]
         self.assertFalse(item["has_metadata"])
         self.assertIsNone(item["metadata_name"])
-        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.status_code, 422)
         self.assertNotIn("null", response.get_data(as_text=True))
 
     def test_metadata_route_generates_a_missing_sidecar(self):
@@ -209,6 +236,58 @@ class CameraSnapshotTests(unittest.TestCase):
             response = self.client.post("/api/cameras/Front/snapshot")
         self.assertEqual(response.status_code, 200, response.get_json())
         self.assertTrue(response.get_json()["success"])
+
+    def test_discovered_camera_preview_streams_raw_frames_without_pipeline(self):
+        self.module.context["config"].config["camera_configs"] = {}
+        self.module._probe_devices = mock.Mock(
+            return_value=[
+                {"path": 0, "device_id": "usb-camera-1", "name": "USB Camera"}
+            ]
+        )
+        preview_camera = mock.Mock()
+        preview_camera.is_ready.return_value = (True, "ready")
+        preview_camera.get_raw_frame.return_value = self.raw
+
+        with mock.patch.object(
+            cameras, "OpenCVCamera", return_value=preview_camera
+        ) as open_camera:
+            response = self.client.get(
+                "/api/cameras/preview?source=0&device_id=usb-camera-1",
+                buffered=False,
+            )
+            frame = next(response.response)
+            response.close()
+
+        self.assertIn(b"Content-Type: image/jpeg", frame)
+        open_camera.assert_called_once_with(
+            {"source": 0, "capture_fps": 15, "fps_cap": 15},
+            input_size=(640, 480),
+        )
+        preview_camera.destroy.assert_called_once()
+
+    def test_discovered_camera_preview_rejects_configured_camera(self):
+        self.module._probe_devices = mock.Mock(
+            return_value=[
+                {"path": 0, "device_id": "usb-camera-1", "name": "USB Camera"}
+            ]
+        )
+
+        with mock.patch.object(cameras, "OpenCVCamera") as open_camera:
+            response = self.client.get(
+                "/api/cameras/preview?source=0&device_id=usb-camera-1"
+            )
+
+        self.assertEqual(response.status_code, 409)
+        open_camera.assert_not_called()
+
+    def test_discovered_camera_preview_rejects_unknown_source(self):
+        self.module._probe_devices = mock.Mock(return_value=[])
+
+        with mock.patch.object(cameras, "OpenCVCamera") as open_camera:
+            response = self.client.get("/api/cameras/preview?source=other")
+
+        self.assertEqual(response.status_code, 404)
+        open_camera.assert_not_called()
 
 
 if __name__ == "__main__":

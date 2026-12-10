@@ -106,9 +106,16 @@ class TestAddCameraSourceChoices(unittest.TestCase):
         self.assertIn("type: 'select'", body)
         self.assertIn("camModal.availableSources.tello", body)
 
-    def test_detected_camera_locks_camera_type_and_source(self):
+    def test_detected_camera_locks_type_but_keeps_device_selectable(self):
         self.assertIn("camTypeSel.disabled = true", func_body("openCameraModal"))
-        self.assertIn("sel.disabled = true", func_body("populateDevices"))
+        self.assertNotIn("sel.disabled = true", func_body("populateDevices"))
+
+    def test_device_options_populate_after_select_is_attached(self):
+        body = func_body("renderSourceSection")
+        self.assertLess(
+            body.index("holder.insertBefore(newRow"),
+            body.index("populateDevices().then(initSettingsFlow)"),
+        )
 
 
 class TestCalibrationClassChoices(unittest.TestCase):

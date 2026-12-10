@@ -77,6 +77,61 @@ class TestGlobalChrome(unittest.TestCase):
             self.assertIn(needle, css)
 
 
+class TestGuidedTour(unittest.TestCase):
+    BASE = read("base.html")
+
+    def test_tour_has_a_skip_control_on_every_rendered_step(self):
+        self.assertIn(
+            '<button class="btn btn-sm t-skip" data-a="skip">Skip tour</button>',
+            self.BASE,
+        )
+        self.assertIn(
+            'card.querySelector(\'[data-a="skip"]\').addEventListener("click", skip);',
+            self.BASE,
+        )
+
+    def test_knowledge_checks_gate_next_but_can_be_skipped(self):
+        self.assertIn(
+            "currentStepComplete = !step.check && !step.task;", self.BASE
+        )
+        self.assertIn(
+            "if (idx == null || !currentStepComplete) return;", self.BASE
+        )
+        self.assertIn('skipCheck.textContent = "Skip question";', self.BASE)
+        self.assertIn('feedback.setAttribute("aria-live", "polite");', self.BASE)
+        self.assertIn(
+            'question: "What does a live camera image confirm?"', self.BASE
+        )
+        self.assertIn(
+            'question: "Loop time is high, but inference time is low. What should you inspect?"',
+            self.BASE,
+        )
+
+    def test_tutorial_includes_safe_camera_setup_activities(self):
+        self.assertIn('h.textContent = "Tutorial";', self.BASE)
+        self.assertIn('startBtn.textContent = "Start tutorial";', self.BASE)
+        self.assertIn('type: "open-close"', self.BASE)
+        self.assertIn(
+            'openSelector: "#camera-controls .btn-ok, .camera-card[data-discover] .camera-header button:first-of-type"',
+            self.BASE,
+        )
+        self.assertIn('closeSelector: "#camera-modal .btn-secondary"', self.BASE)
+        self.assertIn('type: "click-sequence"', self.BASE)
+        self.assertIn('".addon-mode-tabs button:nth-of-type(2)"', self.BASE)
+        self.assertIn('"#tabs button:nth-of-type(2)"', self.BASE)
+        self.assertIn('skipTask.textContent = "Skip activity";', self.BASE)
+        self.assertIn("skipTask.disabled = true;\n              next();", self.BASE)
+        self.assertIn("taskCleanup = () =>", self.BASE)
+        self.assertNotIn("Camera rescan interval", self.BASE)
+        self.assertNotIn('type: "select-sequence"', self.BASE)
+
+    def test_discovered_camera_cards_have_no_orange_side_stripe(self):
+        cameras = read("cameras.html")
+        self.assertNotIn(
+            "card.style.borderLeft = '3px solid var(--accent)'", cameras
+        )
+
+
 class TestSetupWizardPage(unittest.TestCase):
     SOURCE = (ROOT / "iSpy" / "web" / "Backend" / "SetupWizard.py").read_text(
         encoding="utf-8"

@@ -185,6 +185,21 @@
     line-height: 1.4;
   }
 
+  .discovered-preview-badge {
+    position: absolute; top: 10px; left: 10px; z-index: 1;
+    padding: 3px 8px; border-radius: 999px;
+    background: var(--accent-dim); color: var(--accent-strong);
+    font-size: 0.75rem; font-weight: 700; text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  .discovered-preview-link {
+    border: 0; padding: 0; background: none; color: var(--accent-strong);
+    font: inherit; font-size: 0.9rem; font-weight: 600; cursor: pointer;
+  }
+  .discovered-preview-link:hover { color: var(--accent); }
+  .discovered-preview-link:disabled { opacity: 0.65; cursor: wait; }
+  .discovered-preview-feed-wrap { margin-top: 8px; }
+
   .camera-modal { max-width: 640px; width: 92%; }
   #camera-modal-header { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
   #camera-modal-header h3 { margin: 0; }
@@ -1306,7 +1321,6 @@ async function populateDevices(preselect) {
     ).join('') || '<option value="" disabled>' + (editing ? 'No matching camera detected' : 'No unused cameras detected') + '</option>';
     const desired = camModal.discoverPath == null ? want : String(camModal.discoverPath);
     if (editing || camModal.discoverPath != null) sel.value = desired;
-    if (camModal.mode === 'add' && camModal.discoverPath != null) sel.disabled = true;
     sel.onchange = onDeviceChanged;
     onDeviceChanged();
   } catch (e) {
@@ -1511,6 +1525,7 @@ function renderSourceSection(cameraType) {
   const holder = camTypeRow.parentElement; // form-field row's parent is the section body
   const newRow = document.createElement('div');
   newRow.className = 'form-field';
+  let populateDeviceList = false;
 
   if (cameraType === 'opencv') {
     if (camModal.mode === 'edit') {
@@ -1528,14 +1543,7 @@ function renderSourceSection(cameraType) {
       const field = buildField('device', COMMON_FIELDS.device, 'common');
       newRow.appendChild(field);
       newRow.dataset.fieldKey = 'device';
-      populateDevices().then(() => {
-        if (camModal.discoverPath) {
-          const sel = $id(fieldId('device'));
-          const opt = sel.querySelector(`option[value="${camModal.discoverPath}"]`);
-          if (opt) opt.selected = true;
-        }
-        initSettingsFlow();
-      });
+      populateDeviceList = true;
     }
   } else if (cameraType === 'tello') {
     const choices = camModal.availableSources.tello || [];
@@ -1563,6 +1571,9 @@ function renderSourceSection(cameraType) {
     }
   }
   holder.insertBefore(newRow, camTypeRow.nextElementSibling);
+  if (populateDeviceList) {
+    populateDevices().then(initSettingsFlow);
+  }
 
   // tello_* keys were in COMMON_FIELDS and saved top-level but never rendered, so
   // the defaults werent editable from the ui. re-render drops it so the stepped flow stays sane
@@ -2415,8 +2426,8 @@ async function runCameraAction(button, actionId) {
 function buildDiscoverCard(device) {
   const card = document.createElement('div');
   card.className = 'card camera-card';
-  card.dataset.discover = device.path;
-  card.style.borderLeft = '3px solid var(--accent)';
+  card.dataset.discover = String(device.path);
+  card.dataset.deviceId = device.device_id == null ? '' : String(device.device_id);
   card.innerHTML = `
     <div class="camera-header">
       <span class="status-dot status-ok"></span>
@@ -2424,9 +2435,58 @@ function buildDiscoverCard(device) {
       <span class="cam-meta">${escapeHtml(device.resolution || device.path)}</span>
       <button class="btn-sm btn-ok" onclick="openCameraModal('add', this.closest('.camera-card').dataset.discover)" style="margin-left:auto;">Add</button>
     </div>
-    <div class="camera-not-streaming">Discovered but not configured.</div>
+    <div class="camera-not-streaming">
+      Discovered but not configured.
+      <button type="button" class="discovered-preview-link">Preview</button>
+    </div>
+    <div class="camera-feed-wrap discovered-preview-feed-wrap" style="display:none;">
+      <span class="discovered-preview-badge">Preview</span>
+      <img class="camera-feed discovered-preview-feed" alt="${escapeHtml(device.name)} preview">
+    </div>
   `;
+  const previewButton = card.querySelector('.discovered-preview-link');
+  previewButton.addEventListener('click', () => toggleDiscoveredPreview(device, previewButton));
   return card;
+}
+
+function toggleDiscoveredPreview(device, button) {
+  const card = button.closest('.camera-card');
+  const wrap = card.querySelector('.discovered-preview-feed-wrap');
+  const feed = wrap.querySelector('.discovered-preview-feed');
+  if (feed.dataset.previewing === '1') {
+    stopDiscoveredPreview(card);
+    return;
+  }
+
+  const params = new URLSearchParams({ source: String(device.path) });
+  if (device.device_id) params.set('device_id', String(device.device_id));
+  button.textContent = 'Stop preview';
+  feed.dataset.previewing = '1';
+  wrap.style.display = '';
+  feed.onload = () => {
+    button.disabled = false;
+    button.textContent = 'Stop preview';
+    wrap.classList.add('feed-ok');
+  };
+  feed.onerror = () => {
+    showToast('Camera preview could not be opened. Check that the camera is still available.', 'error');
+    stopDiscoveredPreview(card);
+  };
+  feed.src = `/api/cameras/preview?${params.toString()}`;
+}
+
+function stopDiscoveredPreview(card) {
+  const wrap = card.querySelector('.discovered-preview-feed-wrap');
+  const feed = wrap.querySelector('.discovered-preview-feed');
+  const button = card.querySelector('.discovered-preview-link');
+  feed.onload = null;
+  feed.onerror = null;
+  feed.removeAttribute('src');
+  delete feed.dataset.previewing;
+  wrap.classList.remove('feed-ok');
+  wrap.style.display = 'none';
+  button.disabled = false;
+  button.textContent = 'Preview';
 }
 
 async function refreshCameras() {
@@ -2489,8 +2549,33 @@ async function refreshCameras() {
       }
     });
 
-    grid.querySelectorAll('[data-discover]').forEach(c => c.remove());
-    discovered.filter(d => !d.active).forEach(d => grid.appendChild(buildDiscoverCard(d)));
+    const existingDiscovered = new Map(
+      Array.from(grid.querySelectorAll('[data-discover]'))
+        .map(card => [card.dataset.discover, card])
+    );
+    discovered.filter(device => !device.active).forEach(device => {
+      const source = String(device.path);
+      let card = existingDiscovered.get(source);
+      const deviceId = device.device_id == null ? '' : String(device.device_id);
+      if (card && card.dataset.deviceId !== deviceId) {
+        stopDiscoveredPreview(card);
+        card.remove();
+        card = null;
+      }
+      if (!card) {
+        card = buildDiscoverCard(device);
+        grid.appendChild(card);
+      } else {
+        card.querySelector('.camera-header strong').textContent = device.name;
+        card.querySelector('.cam-meta').textContent =
+          device.resolution || device.path;
+      }
+      existingDiscovered.delete(source);
+    });
+    existingDiscovered.forEach(card => {
+      stopDiscoveredPreview(card);
+      card.remove();
+    });
   } catch (e) {
     console.error('Camera refresh failed', e);
     camerasConn.fail();

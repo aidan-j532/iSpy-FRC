@@ -1,3 +1,4 @@
+import atexit
 import base64
 import copy
 import json
@@ -377,6 +378,9 @@ class CamerasModule(WebModule):
         flask_app.add_url_rule("/api/cameras", "api_cameras", self._api_cameras)
         flask_app.add_url_rule(
             "/api/cameras/discover", "api_cameras_discover", self._discover
+        )
+        flask_app.add_url_rule(
+            "/api/cameras/preview", "api_cameras_preview", self._preview
         )
         flask_app.add_url_rule(
             "/api/cameras/sources", "api_cameras_sources", self._sources
@@ -2255,6 +2259,96 @@ class CamerasModule(WebModule):
             )
 
         return jsonify(devices=devices)
+
+    def _preview(self):
+        source = str(request.args.get("source") or "").strip()
+        device_id = str(request.args.get("device_id") or "").strip()
+        if not source:
+            return jsonify(error="Camera source is required"), 400
+
+        device = next(
+            (
+                item
+                for item in self._probe_devices()
+                if str(item.get("path", "")).strip() == source
+                and (
+                    not device_id
+                    or str(item.get("device_id") or "").strip() == device_id
+                )
+            ),
+            None,
+        )
+        if device is None:
+            return jsonify(error="Camera is no longer available for preview"), 404
+
+        config = self.context.get("config")
+        configured_cameras = (
+            (config.get("camera_configs") or {}).values() if config else ()
+        )
+        for cam_cfg in configured_cameras:
+            if not isinstance(cam_cfg, dict):
+                continue
+            configured_source = cam_cfg.get("source")
+            configured_device_id = cam_cfg.get("device_id")
+            if (
+                str(configured_source).strip() == source
+                or (
+                    device_id
+                    and str(configured_device_id or "").strip() == device_id
+                )
+            ):
+                return jsonify(error="Camera is already configured"), 409
+
+        def generate():
+            camera = None
+            try:
+                camera = OpenCVCamera(
+                    {
+                        "source": device.get("path"),
+                        "capture_fps": 15,
+                        "fps_cap": 15,
+                    },
+                    input_size=(640, 480),
+                )
+                if not camera.is_ready()[0]:
+                    logger.warning(
+                        "Could not start preview for discovered camera %s",
+                        source,
+                    )
+                    return
+
+                while True:
+                    frame = camera.get_raw_frame()
+                    if frame is None or frame.size == 0:
+                        time.sleep(0.05)
+                        continue
+                    ok, encoded = cv2.imencode(
+                        ".jpg",
+                        frame,
+                        [cv2.IMWRITE_JPEG_QUALITY, 75],
+                    )
+                    if not ok:
+                        continue
+                    yield (
+                        b"--frame\r\nContent-Type: image/jpeg\r\n\r\n"
+                        + encoded.tobytes()
+                        + b"\r\n"
+                    )
+                    time.sleep(1 / 15)
+            except GeneratorExit:
+                raise
+            except Exception:
+                logger.exception("Preview failed for discovered camera %s", source)
+            finally:
+                if camera is not None:
+                    camera.destroy()
+                    atexit.unregister(camera.destroy)
+
+        return Response(
+            generate(),
+            mimetype="multipart/x-mixed-replace; boundary=frame",
+            headers={"Cache-Control": "no-store"},
+        )
 
     def _sources(self):
         claimed = set()

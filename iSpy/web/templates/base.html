@@ -229,24 +229,17 @@
     .ispy-welcome {
         display: flex;
         align-items: center;
-        gap: 14px;
-        background: var(--bg-surface);
-        border: 1px solid var(--border-light);
-        border-radius: var(--radius);
-        padding: 14px 18px;
+        gap: 12px;
+        background: transparent;
+        border: 0;
+        border-left: 3px solid var(--accent);
+        border-radius: 0;
+        padding: 8px 12px;
         margin-bottom: 16px;
-        box-shadow: var(--shadow);
+        box-shadow: none;
       }
       .ispy-welcome-mark {
-        flex: none;
-        width: 36px;
-        height: 36px;
-        border-radius: 50%;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        background: var(--accent-dim);
-        color: var(--accent);
+        display: none;
       }
       .ispy-welcome h3 {
         margin: 0;
@@ -262,6 +255,19 @@
         display: flex;
         gap: 8px;
         flex: none;
+      }
+      @media (max-width: 768px) {
+        .ispy-welcome {
+          align-items: flex-start;
+          flex-wrap: wrap;
+          gap: 8px 12px;
+        }
+        .ispy-welcome > div:nth-child(2) { flex: 1 1 100%; }
+        .ispy-welcome-actions {
+          width: 100%;
+          margin-left: 0;
+          justify-content: flex-end;
+        }
       }
       .ispy-tour-highlight {
         position: fixed;
@@ -280,6 +286,8 @@
         bottom: 24px;
         transform: translateX(-50%);
         width: min(480px, calc(100vw - 32px));
+        max-height: min(85vh, 680px);
+        overflow-y: auto;
         display: none;
         flex-direction: column;
         gap: 8px;
@@ -298,6 +306,75 @@
         font-size: 0.9rem;
         line-height: 1.5;
       }
+      .ispy-tour-check {
+        border-top: 1px solid var(--border);
+        padding-top: 10px;
+      }
+      .ispy-tour-check .t-question {
+        margin: 0;
+        font-size: 0.86rem;
+        font-weight: 600;
+      }
+      .ispy-tour-answers {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-top: 8px;
+      }
+      .ispy-tour-answer {
+        flex: 1 1 180px;
+        justify-content: flex-start;
+        text-align: left;
+        white-space: normal;
+        line-height: 1.35;
+      }
+      .ispy-tour-answer.is-correct {
+        border-color: var(--ok);
+        background: var(--ok-dim);
+      }
+      .ispy-tour-answer.is-incorrect {
+        border-color: var(--warn);
+        background: var(--warn-dim);
+      }
+      .ispy-tour-feedback {
+        min-height: 1.2em;
+        margin: 8px 0 0;
+        color: var(--text-dim);
+        font-size: 0.82rem;
+      }
+      .ispy-tour-feedback[data-state="correct"] { color: var(--ok); }
+      .ispy-tour-feedback[data-state="wrong"] { color: var(--warn); }
+      .ispy-tour-check-skip {
+        padding: 3px 0;
+        border: 0;
+        background: transparent;
+        color: var(--text-muted);
+        font-size: 0.78rem;
+        text-decoration: underline;
+      }
+      .ispy-tour-task {
+        border-top: 1px solid var(--border);
+        padding-top: 10px;
+      }
+      .ispy-tour-task p {
+        margin: 0;
+        font-size: 0.86rem;
+        line-height: 1.45;
+      }
+      .ispy-tour-task .t-task-status {
+        margin-top: 6px;
+        color: var(--text-dim);
+        font-size: 0.82rem;
+      }
+      .ispy-tour-task-skip {
+        margin-top: 6px;
+        padding: 3px 0;
+        border: 0;
+        background: transparent;
+        color: var(--text-muted);
+        font-size: 0.78rem;
+        text-decoration: underline;
+      }
       .ispy-tour-bar {
         height: 4px;
         border-radius: 2px;
@@ -313,6 +390,7 @@
       }
       .ispy-tour-actions {
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
         gap: 8px;
       }
@@ -320,6 +398,10 @@
         color: var(--text-muted);
         font-size: 0.78rem;
         margin-right: auto;
+      }
+      .ispy-tour-actions [data-a="skip"] { margin-left: auto; }
+      @media (max-width: 600px) {
+        .ispy-tour-card { bottom: 12px; padding: 14px; }
       }
     </style>
     {% block head %}{% endblock %}
@@ -560,6 +642,8 @@
           />
           <span>iSpy</span>
         </div>
+        <div class="nav-group" role="group" aria-label="Run iSpy">
+          <span class="nav-group-label">Run</span>
         <a href="/dashboard"
           ><svg
             viewBox="0 0 24 24"
@@ -588,6 +672,9 @@
             <rect x="1" y="5" width="15" height="14" rx="2" ry="2"></rect></svg
           >Cameras</a
         >
+        </div>
+        <div class="nav-group" role="group" aria-label="Tools">
+          <span class="nav-group-label">Tools</span>
         {% if admin %}
         <a href="/editor"
           ><svg
@@ -703,6 +790,9 @@
             <line x1="12" y1="19" x2="20" y2="19"></line></svg
           >Logs</a
         >
+        </div>
+        <div class="nav-group" role="group" aria-label="Configuration">
+          <span class="nav-group-label">Setup</span>
         <a href="/addons"
           ><svg
             viewBox="0 0 24 24"
@@ -767,6 +857,7 @@
           >Support (Pre-Alpha)</a
         >
         {% endif %}
+        </div>
         <div class="sidebar-footer">
           <span>iSpy</span>
           <span class="footer-version" id="ispy-version"></span>
@@ -1120,12 +1211,36 @@
             page: "/cameras",
             title: "Cameras",
             text: "Start here to confirm each camera has a live image. A working image does not by itself confirm that detections or 3D positions are correct.",
+            check: {
+              question: "What does a live camera image confirm?",
+              choices: [
+                {
+                  text: "Frames are reaching the application.",
+                  correct: true,
+                  feedback: "Correct. Check detections and calibration separately.",
+                },
+                {
+                  text: "Detections and 3D positions are accurate.",
+                  correct: false,
+                  feedback: "Not by itself. Check pipeline output and geometry separately.",
+                },
+              ],
+              skipMessage: "Remember: a live image confirms capture, not detections or calibration.",
+            },
           },
           {
             page: "/cameras",
-            target: "#camera-grid",
-            title: "Camera cards",
-            text: "Use Edit to review the detected camera type/source, capture options, pipeline, and model. Save changes and restart vision if the page requests it.",
+            target: "#camera-controls",
+            title: "Choose a camera",
+            text: "The discovered-device Add button starts with that camera selected. The global + Add Camera form lets you choose from all available camera types and devices.",
+            task: {
+              type: "open-close",
+              openSelector: "#camera-controls .btn-ok, .camera-card[data-discover] .camera-header button:first-of-type",
+              closeSelector: "#camera-modal .btn-secondary",
+              instruction: "Your turn: open Add Camera from a detected device or the global button. Confirm Device is selected, then Cancel without saving.",
+              startMessage: "Check the selected device, then close with Cancel.",
+              completeMessage: "You can inspect the selected device before adding it.",
+            },
           },
           {
             page: "/cameras",
@@ -1144,6 +1259,22 @@
             target: ".camera-card .cam-tone-neutral",
             title: "Calibration",
             text: "Calibrate supported lens or object measurements here. Enter the camera's physical mount height, offsets, and angles separately in Edit; calibration cannot infer those physical measurements.",
+            check: {
+              question: "Can calibration determine the camera's physical mount height?",
+              choices: [
+                {
+                  text: "Yes. It can infer height and offsets from the image.",
+                  correct: false,
+                  feedback: "Calibration cannot infer physical mount measurements.",
+                },
+                {
+                  text: "No. Measure and enter those values separately.",
+                  correct: true,
+                  feedback: "Right. Calibration and physical camera placement are separate.",
+                },
+              ],
+              skipMessage: "Measure and enter physical mount values separately from calibration.",
+            },
           },
           {
             page: "/health-page",
@@ -1154,6 +1285,22 @@
             page: "/metrics",
             title: "Metrics",
             text: "Use Metrics to compare full-loop time with inference time. This helps tell whether the model, camera capture, or another stage is limiting speed.",
+            check: {
+              question: "Loop time is high, but inference time is low. What should you inspect?",
+              choices: [
+                {
+                  text: "Capture and other stages outside inference.",
+                  correct: true,
+                  feedback: "Correct. The gap points to time spent outside model inference.",
+                },
+                {
+                  text: "Replace the model immediately.",
+                  correct: false,
+                  feedback: "Not necessarily. Check capture and the rest of the pipeline first.",
+                },
+              ],
+              skipMessage: "Compare full-loop and inference time to find work outside the model.",
+            },
           },
           {
             page: "/models",
@@ -1168,7 +1315,39 @@
           {
             page: "/addons",
             title: "Add-ons",
-            text: "Enable only the trackers, utilities, or frame processors you need. NetworkTables publishing also needs matching topic settings and a reachable robot network.",
+            text: "Manual controls individual add-ons. Bundles are presets that can change several settings at once and may require a restart.",
+            check: {
+              question: "What does NetworkTables publishing need besides the add-on?",
+              choices: [
+                {
+                  text: "Matching topic settings and a reachable robot network.",
+                  correct: true,
+                  feedback: "Correct. Both the topic configuration and network path matter.",
+                },
+                {
+                  text: "Every available add-on enabled.",
+                  correct: false,
+                  feedback: "Enabling more add-ons won't configure topics or network access.",
+                },
+              ],
+              skipMessage: "NetworkTables needs matching topics and a reachable robot network.",
+            },
+          },
+          {
+            page: "/addons",
+            title: "Browse add-on bundles",
+            text: "Use Bundles to review preset configurations; applying one can overwrite plugin and configuration settings.",
+            task: {
+              type: "click-sequence",
+              selectors: [
+                ".addon-mode-tabs button:nth-of-type(2)",
+                ".addon-mode-tabs button:nth-of-type(1)",
+              ],
+              instruction: "Your turn: open Bundles to see the available presets, then return to Manual. Don't apply a bundle.",
+              startMessage: "Review the available presets, then return to Manual.",
+              nextMessage: "Now return to Manual.",
+              completeMessage: "You can browse bundles without applying their changes.",
+            },
           },
           {
             page: "/logs",
@@ -1179,17 +1358,30 @@
             page: "/settings",
             title: "Settings",
             text: "Global settings control units, performance, and app behavior. Use the Show tutorial control here to start this guide again.",
+            task: {
+              type: "click-sequence",
+              selectors: [
+                "#tabs button:nth-of-type(2)",
+                "#tabs button:nth-of-type(1)",
+              ],
+              instruction: "Your turn: open Camera to find capture settings and the link to per-camera setup, then return to General. Don't save anything.",
+              startMessage: "Check the Camera tab, then return to General.",
+              nextMessage: "Return to General.",
+              completeMessage: "General holds global settings; camera-specific pipelines and models are on Cameras.",
+            },
           },
           {
             page: "/settings",
-            title: "You're all set",
-            text: "That covers the main workflow. Finish or skip to mark the tour complete; you can reopen it from Settings whenever you need it.",
+            title: "Tutorial complete",
+            text: "Reopen the tutorial from Settings whenever you need a refresher.",
           },
         ];
 
         let card = null,
           hl = null,
           posTimer = null;
+        let taskCleanup = null;
+        let currentStepComplete = true;
 
         function activeIndex() {
           const v = sessionStorage.getItem(KEY);
@@ -1228,6 +1420,10 @@
           if (posTimer) {
             clearInterval(posTimer);
             posTimer = null;
+          }
+          if (taskCleanup) {
+            taskCleanup();
+            taskCleanup = null;
           }
         }
 
@@ -1268,6 +1464,9 @@
 
           card = document.createElement("div");
           card.className = "ispy-tour-card";
+          card.setAttribute("role", "dialog");
+          card.setAttribute("aria-label", "Tutorial");
+          card.setAttribute("tabindex", "-1");
           const total = TOUR.length;
           card.innerHTML =
             '<div class="t-title"></div>' +
@@ -1276,21 +1475,174 @@
             '<div class="ispy-tour-actions">' +
             '<span class="t-count"></span>' +
             '<button class="btn btn-sm" data-a="prev">Back</button>' +
+            '<button class="btn btn-sm t-skip" data-a="skip">Skip tour</button>' +
             '<button class="btn btn-sm btn-ok" data-a="next">Next</button>' +
             "</div>";
-          card.querySelector(".t-title").textContent = step.title;
+          const title = card.querySelector(".t-title");
+          title.id = "ispy-tour-title";
+          title.textContent = step.title;
+          card.setAttribute("aria-labelledby", title.id);
           card.querySelector(".t-text").textContent = step.text;
           card.querySelector(".t-count").textContent =
             "Step " + (idx + 1) + " of " + total;
           card.querySelector(".ispy-tour-bar i").style.width =
             Math.round(((idx + 1) / total) * 100) + "%";
+          const nextButton = card.querySelector('[data-a="next"]');
+          nextButton.textContent = idx === total - 1 ? "Finish" : "Next";
+          currentStepComplete = !step.check && !step.task;
+          nextButton.disabled = !currentStepComplete;
           card.querySelector('[data-a="prev"]').addEventListener("click", prev);
-          card.querySelector('[data-a="next"]').addEventListener("click", next);
+          card.querySelector('[data-a="skip"]').addEventListener("click", skip);
+          nextButton.addEventListener("click", next);
           if (idx === 0) {
             card.querySelector('[data-a="prev"]').style.display = "none";
           }
+          if (step.check) {
+            const check = document.createElement("section");
+            check.className = "ispy-tour-check";
+            check.setAttribute("role", "group");
+
+            const question = document.createElement("p");
+            question.className = "t-question";
+            question.id = "ispy-tour-question";
+            question.textContent = step.check.question;
+            check.setAttribute("aria-labelledby", question.id);
+            check.appendChild(question);
+
+            const answers = document.createElement("div");
+            answers.className = "ispy-tour-answers";
+            const feedback = document.createElement("p");
+            feedback.className = "ispy-tour-feedback";
+            feedback.setAttribute("role", "status");
+            feedback.setAttribute("aria-live", "polite");
+            const answerButtons = [];
+
+            step.check.choices.forEach((choice) => {
+              const answer = document.createElement("button");
+              answer.type = "button";
+              answer.className = "btn btn-sm ispy-tour-answer";
+              answer.textContent = choice.text;
+              answer.addEventListener("click", () => {
+                feedback.textContent = choice.feedback;
+                feedback.dataset.state = choice.correct ? "correct" : "wrong";
+                answer.classList.add(
+                  choice.correct ? "is-correct" : "is-incorrect"
+                );
+                if (choice.correct) {
+                  currentStepComplete = true;
+                  nextButton.disabled = false;
+                  skipCheck.disabled = true;
+                  answerButtons.forEach((button) => {
+                    button.disabled = true;
+                  });
+                }
+              });
+              answerButtons.push(answer);
+              answers.appendChild(answer);
+            });
+
+            const skipCheck = document.createElement("button");
+            skipCheck.type = "button";
+            skipCheck.className = "ispy-tour-check-skip";
+            skipCheck.textContent = "Skip question";
+            skipCheck.addEventListener("click", () => {
+              currentStepComplete = true;
+              nextButton.disabled = false;
+              skipCheck.disabled = true;
+              answerButtons.forEach((button) => {
+                button.disabled = true;
+              });
+              feedback.dataset.state = "skipped";
+              feedback.textContent = step.check.skipMessage;
+            });
+
+            check.appendChild(answers);
+            check.appendChild(feedback);
+            check.appendChild(skipCheck);
+            card.insertBefore(check, card.querySelector(".ispy-tour-bar"));
+          }
+          if (step.task) {
+            const task = document.createElement("section");
+            task.className = "ispy-tour-task";
+
+            const instruction = document.createElement("p");
+            instruction.textContent = step.task.instruction;
+            task.appendChild(instruction);
+
+            const status = document.createElement("p");
+            status.className = "t-task-status";
+            status.setAttribute("role", "status");
+            status.setAttribute("aria-live", "polite");
+            status.textContent =
+              step.task.startMessage || "Complete the action above to continue.";
+            task.appendChild(status);
+
+            const skipTask = document.createElement("button");
+            skipTask.type = "button";
+            skipTask.className = "ispy-tour-task-skip";
+            skipTask.textContent = "Skip activity";
+            skipTask.addEventListener("click", () => {
+              currentStepComplete = true;
+              nextButton.disabled = false;
+              skipTask.disabled = true;
+              next();
+            });
+            task.appendChild(skipTask);
+            card.insertBefore(task, card.querySelector(".ispy-tour-bar"));
+
+            const completeTask = () => {
+              currentStepComplete = true;
+              nextButton.disabled = false;
+              skipTask.disabled = true;
+              status.textContent = step.task.completeMessage;
+            };
+
+            if (step.task.type === "open-close") {
+              let opened = false;
+              const onClick = (event) => {
+                const target =
+                  event.target instanceof Element ? event.target : null;
+                if (!target) return;
+                if (!opened && target.closest(step.task.openSelector)) {
+                  opened = true;
+                  status.textContent = step.task.startMessage;
+                } else if (
+                  opened &&
+                  target.closest(step.task.closeSelector)
+                ) {
+                  completeTask();
+                }
+              };
+              document.addEventListener("click", onClick);
+              taskCleanup = () =>
+                document.removeEventListener("click", onClick);
+            } else if (step.task.type === "click-sequence") {
+              let selectorIndex = 0;
+              const onClick = (event) => {
+                const target =
+                  event.target instanceof Element ? event.target : null;
+                if (
+                  !target ||
+                  selectorIndex >= step.task.selectors.length ||
+                  !target.closest(step.task.selectors[selectorIndex])
+                ) {
+                  return;
+                }
+                selectorIndex += 1;
+                if (selectorIndex === step.task.selectors.length) {
+                  completeTask();
+                } else {
+                  status.textContent = step.task.nextMessage;
+                }
+              };
+              document.addEventListener("click", onClick);
+              taskCleanup = () =>
+                document.removeEventListener("click", onClick);
+            }
+          }
           document.body.appendChild(card);
           card.style.display = "flex";
+          card.focus({ preventScroll: true });
           position();
           posTimer = setInterval(position, 600);
         }
@@ -1313,7 +1665,7 @@
 
         function next() {
           const idx = activeIndex();
-          if (idx == null) return;
+          if (idx == null || !currentStepComplete) return;
           if (idx + 1 >= TOUR.length) {
             finish();
             return;
@@ -1372,10 +1724,10 @@
             '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><path d="M12 16v-4"></path><path d="M12 8h.01"></path></svg>';
           const txt = document.createElement("div");
           const h = document.createElement("h3");
-          h.textContent = "New to iSpy?";
+          h.textContent = "Tutorial";
           const p = document.createElement("p");
           p.textContent =
-            "Take a guided tour of the dashboard, cameras, and tools.";
+            "Check the camera feed, tune the pipeline, then verify runtime status and timing.";
           txt.appendChild(h);
           txt.appendChild(p);
           const acts = document.createElement("div");
@@ -1386,7 +1738,7 @@
           skipBtn.addEventListener("click", skip);
           const startBtn = document.createElement("button");
           startBtn.className = "btn btn-sm btn-ok";
-          startBtn.textContent = "Start the tour";
+          startBtn.textContent = "Start tutorial";
           startBtn.addEventListener("click", start);
           acts.appendChild(skipBtn);
           acts.appendChild(startBtn);

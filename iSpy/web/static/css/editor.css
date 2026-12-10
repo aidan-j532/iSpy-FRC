@@ -6,7 +6,7 @@
   --ed-muted: var(--text-dim);
   --ed-ok: var(--ok);
   --ed-bad: var(--bad);
-  margin: -28px -36px -56px;
+  margin: -32px -40px -56px;
   height: 100vh;
   display: flex;
   flex-direction: column;

@@ -35,16 +35,6 @@
     text-align: left; border-bottom: 1px dashed transparent;
   }
   .model-name-link:hover { color: var(--accent-strong); border-bottom-color: var(--accent); }
-  .model-name-link.no-metadata { cursor: default; border-bottom-color: transparent; }
-  .model-name-link.no-metadata:hover { color: var(--text); }
-  .model-name-link.flash-missing {
-    animation: model-missing-flash 0.6s ease;
-    border-radius: 4px;
-  }
-  @keyframes model-missing-flash {
-    0%, 100% { background: transparent; color: var(--text); box-shadow: none; }
-    20%, 60% { background: var(--bad-dim); color: var(--bad); box-shadow: inset 0 0 0 1px var(--bad); }
-  }
 </style>
 
 <table id="models-table">
@@ -91,15 +81,6 @@ function escapeHtml(value) {
 
 function openModelMetadata(button) {
   const name = button.dataset.model || '';
-  if (button.dataset.hasMetadata !== '1') {
-    button.classList.remove('flash-missing');
-    void button.offsetWidth;
-    button.classList.add('flash-missing');
-    button.addEventListener('animationend', () => {
-      button.classList.remove('flash-missing');
-    }, { once: true });
-    return;
-  }
   window.open(
     `/api/models/${encodeURIComponent(name)}/metadata`,
     '_blank',
@@ -140,15 +121,13 @@ async function loadModels() {
   }
   tbody.innerHTML = data.models.map(m => {
     const name = escapeHtml(m.name);
-    const hasMetadata = m.has_metadata ? '1' : '0';
     return `
     <tr>
       <td>
         <button type="button"
-          class="model-name-link${m.has_metadata ? '' : ' no-metadata'}"
+          class="model-name-link"
           data-model="${name}"
-          data-has-metadata="${hasMetadata}"
-          title="${m.has_metadata ? 'Open ' + escapeHtml(m.metadata_name || 'metadata') : 'No metadata sidecar'}"
+          title="${m.has_metadata ? 'Open ' + escapeHtml(m.metadata_name || 'metadata') : 'Generate and open metadata'}"
           onclick="openModelMetadata(this)">${name}</button>
         ${m.active ? '<span class="badge-ok">ACTIVE</span>' : ''}
       </td>
