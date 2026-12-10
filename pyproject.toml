@@ -20,6 +20,7 @@ maintainers = [
 ]
 
 dependencies = [
+    "pyobjc-framework-AVFoundation>=10; platform_system == 'Darwin'",
     "numpy>=1.26.0",
     "opencv-python>=4.8.0",
     "protobuf>=3.20.2",

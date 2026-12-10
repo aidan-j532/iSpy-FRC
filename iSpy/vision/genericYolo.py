@@ -512,7 +512,12 @@ class Results:
         ],
     }
 
-    def plot(self, frame):
+    def plot(self, frame, class_names=None, text_scale=1.0):
+        from iSpy.vision.label_style import label_text_scale
+        text_scale = label_text_scale(text_scale)
+        font_scale = 0.45 * text_scale
+        thickness = max(1, round(text_scale))
+        padding = max(2, round(4 * text_scale))
         for box in self.boxes:
             if not all(math.isfinite(v) for v in box.xyxy):
                 continue
@@ -525,24 +530,28 @@ class Results:
             else:
                 color = (0, 0, 255)
             cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
-            label = f"{box.conf:.0%}"
+            names = class_names or {}
+            class_name = names.get(box.cls_id, names.get(str(box.cls_id), f"class_{box.cls_id}"))
+            label = f"{class_name} {box.conf:.0%}"
             if box.rotation is not None:
                 roll, pitch, yaw = box.rotation
-                label = (
-                    f"R:{math.degrees(roll):.0f} "
+                label += (
+                    f" R:{math.degrees(roll):.0f} "
                     f"P:{math.degrees(pitch):.0f} "
                     f"Y:{math.degrees(yaw):.0f}"
                 )
-            (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.45, 1)
-            cv2.rectangle(frame, (x1, y1 - th - 8), (x1 + tw + 4, y1), color, -1)
+            (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, font_scale, thickness)
+            label_x = max(0, min(x1, frame.shape[1] - tw - padding))
+            label_y = max(th + 2 * padding, min(y1, frame.shape[0] - 1))
+            cv2.rectangle(frame, (label_x, label_y - th - 2 * padding), (label_x + tw + padding, label_y), color, -1)
             cv2.putText(
                 frame,
                 label,
-                (x1 + 2, y1 - 4),
+                (label_x + max(1, padding // 2), label_y - padding),
                 cv2.FONT_HERSHEY_SIMPLEX,
-                0.45,
+                font_scale,
                 (0, 0, 0),
-                1,
+                thickness,
                 cv2.LINE_AA,
             )
         for kpt_set in self.keypoints:
@@ -886,37 +895,34 @@ class GenericYolo:
             except Exception:
                 pass
             available = ort.get_available_providers()
-            candidates = [
-                ("QNNExecutionProvider", {"backend_type": "QNN", "device_id": device_id}),
-                ("TensorrtExecutionProvider", {"device_id": device_id}),
-                ("CUDAExecutionProvider", {"device_id": device_id}),
-                ("ROCMExecutionProvider", {"device_id": device_id}),
-                ("DmlExecutionProvider", {"device_id": device_id}),
-                ("CPUExecutionProvider", None),
-            ]
-            for ep, opts in candidates:
-                if ep in available:
-                    providers.append((ep, opts) if opts else ep)
         except Exception:
-            providers = ["CPUExecutionProvider"]
-        if not providers:
-            providers = ["CPUExecutionProvider"]
+            available = ["CPUExecutionProvider"]
+
+        from iSpy.vision.onnx_options import onnx_runtime_options
+
+        runtime_config = self._iSpy_config if self._iSpy_config is not None else {}
+        threads, providers = onnx_runtime_options(runtime_config, available, device_id, os.cpu_count() or 4)
+        if runtime_config.get("onnx_backend", "auto") == "coreml" and "CoreMLExecutionProvider" not in available:
+            self.logger.warning("CoreML is not available in this ONNX Runtime installation; using CPU.")
 
         sess_options = ort.SessionOptions()
         sess_options.graph_optimization_level = (
             ort.GraphOptimizationLevel.ORT_ENABLE_ALL
         )
-        cpu_count = os.cpu_count() or 4
         # leave a core free for the camera reader / preprocess threads instead
         # of letting ORT claim every logical core for intra-op parallelism
-        sess_options.intra_op_num_threads = max(1, cpu_count - 1)
+        sess_options.intra_op_num_threads = threads
         sess_options.inter_op_num_threads = 1
         sess_options.enable_mem_pattern = True
         sess_options.enable_cpu_mem_arena = True
 
-        self.model = ort.InferenceSession(
-            model_file, sess_options=sess_options, providers=providers
-        )
+        try:
+            self.model = ort.InferenceSession(model_file, sess_options=sess_options, providers=providers)
+        except Exception:
+            if not any(isinstance(provider, tuple) and provider[0] == "CoreMLExecutionProvider" for provider in providers):
+                raise
+            self.logger.warning("CoreML initialization failed; retrying this model on CPU.", exc_info=True)
+            self.model = ort.InferenceSession(model_file, sess_options=sess_options, providers=["CPUExecutionProvider"])
         self._onnx_inp_name = self.model.get_inputs()[0].name
         self._onnx_out_names = [o.name for o in self.model.get_outputs()]
         self.logger.info(

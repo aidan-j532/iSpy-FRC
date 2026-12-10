@@ -955,7 +955,7 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
             self._last_frame = annotated_frame
 
         if annotated_frame is not None:
-            annotated_frame = results.plot(annotated_frame.copy())
+            annotated_frame = results.plot(annotated_frame.copy(), class_names=self._class_names, text_scale=getattr(self, "label_text_scale", 1.0))
             if self.debug_mode:
                 new_time = time.perf_counter()
                 fps = 1 / max(new_time - self.last_time, 1e-6)
@@ -1111,16 +1111,19 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
         if frame is None:
             return [], None
 
-        gated = self._gate_uncalibrated(frame)
-        if gated is not None:
-            return gated
-
-        if not self._is_processable():
+        if not self._is_processable(require_calibration=False):
             return [], frame
 
         data, annotated = self.get_yolo_data()
         if data is None or annotated is None:
             return [], frame
+
+        # Pixel boxes and keypoints need no camera calibration. Only publish
+        # field positions after calibration makes their geometry meaningful.
+        self._gate_uncalibrated(frame)
+        if not self.calibration_ready():
+            self._last_objects = []
+            return [], annotated
 
         img_h, img_w = frame.shape[:2]
         objects: list[Object] = []
@@ -1161,7 +1164,7 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
         if result is None:
             return frame
         try:
-            return result.plot(frame.copy())
+            return result.plot(frame.copy(), class_names=self._class_names, text_scale=getattr(self, "label_text_scale", 1.0))
         except Exception:
             return frame
 

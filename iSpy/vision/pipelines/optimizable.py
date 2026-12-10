@@ -293,8 +293,8 @@ class OptimizableModelPipeline:
             return None
         return None
 
-    def _is_processable(self) -> bool:
-        if not self.calibration_ready():
+    def _is_processable(self, require_calibration: bool = True) -> bool:
+        if require_calibration and not self.calibration_ready():
             return False
         if getattr(self, "_optimizing", False):
             return False

@@ -120,60 +120,8 @@
         }, 3000);
       }
 
-      (function () {
-        let el = null;
-        function ensure() {
-          if (!el) {
-            el = document.createElement("div");
-            el.className = "conn-overlay";
-            el.setAttribute("role", "alert");
-
-            el.innerHTML = `
-                <div class="conn-overlay-content">
-                    <svg class="conn-overlay-icon" viewBox="0 0 64 64" aria-hidden="true">
-                        <!-- your favicon SVG -->
-                    </svg>
-
-                    <div class="conn-overlay-title">Connection Lost</div>
-                    <div class="conn-overlay-subtitle">
-                        Reconnecting<span class="loading-dots">
-                            <span>.</span><span>.</span><span>.</span>
-                        </span>
-                    </div>
-                </div>
-            `;
-            document.body.appendChild(el);
-          }
-          return el;
-        }
-        window.connLost = function () {
-            document.body.classList.add("connection-lost");
-            ensure().classList.add("visible");
-        };
-
-        window.connOk = function () {
-            if (el) {
-                el.classList.remove("visible");
-                document.body.classList.remove("connection-lost");
-            }
-        };
-        window.connTracker = function (threshold) {
-          threshold = threshold || 2;
-          let fails = 0;
-          return {
-            fail: function () {
-              if (++fails >= threshold) window.connLost();
-            },
-            ok: function () {
-              if (fails > 0) {
-                fails = 0;
-                window.connOk();
-              }
-            },
-          };
-        };
-      })();
     </script>
+    <script src="{{ url_for('static', filename='js/connection.js') }}"></script>
   </head>
   <body>
     <div class="app-shell">
@@ -347,9 +295,15 @@
             ></path></svg
           >Settings</a
         >
+        <div class="sidebar-bottom">
+          <button type="button" class="sidebar-restart" id="restart-ispy" onclick="restartISpy(this)" title="Restart iSpy" aria-label="Restart iSpy">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M20 7v5h-5M20 12a8 8 0 1 0-2.3 5.7"/></svg>
+            <span data-restart-label>Restart iSpy</span>
+          </button>
         <div class="sidebar-footer">
           <span>iSpy</span>
           <span class="footer-version" id="ispy-version"></span>
+        </div>
         </div>
       </nav>
       <main class="content">{% block content %}{% endblock %}</main>

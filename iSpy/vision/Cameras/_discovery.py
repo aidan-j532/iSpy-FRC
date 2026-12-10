@@ -1,5 +1,6 @@
 import contextlib
 import glob
+import logging
 import os
 import platform
 import re
@@ -427,6 +428,30 @@ def _probe_index_devices(claimed):
     return devices
 
 
+def _macos_camera_devices():
+    # Enumerate metadata only: opening unused Continuity Cameras wakes the
+    # phone and releasing them immediately causes repeated connection alerts.
+    try:
+        from AVFoundation import AVCaptureDevice, AVMediaTypeVideo, AVMediaTypeMuxed
+
+        devices = list(AVCaptureDevice.devicesWithMediaType_(AVMediaTypeVideo))
+        devices += list(AVCaptureDevice.devicesWithMediaType_(AVMediaTypeMuxed))
+        # Match OpenCV AVFoundation's ordering, so these paths open the same
+        # device that its named entry represents.
+        devices.sort(key=lambda device: str(device.uniqueID()))
+        return [
+            {
+                "path": str(index),
+                "name": str(device.localizedName()),
+                "device_id": str(device.uniqueID()),
+            }
+            for index, device in enumerate(devices)
+        ]
+    except Exception as exc:
+        logging.getLogger(__name__).warning("Passive macOS camera discovery failed: %s", exc)
+        return []
+
+
 def probe_opencv_devices(claimed_sources: set | None = None) -> list[dict]:
     claimed = {str(s) for s in (claimed_sources or [])}
     devices = []
@@ -513,8 +538,11 @@ def probe_opencv_devices(claimed_sources: set | None = None) -> list[dict]:
                 }
             )
 
+    elif system_name == "Darwin":
+        devices = _macos_camera_devices()
+
     else:
-        # macos / other: best-effort /dev/video glob + index probing
+        # Other platforms: best-effort /dev/video glob + index probing
         for path in sorted(glob.glob("/dev/video*")):
             devices.append(
                 {

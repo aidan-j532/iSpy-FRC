@@ -1,4 +1,5 @@
 import atexit
+from collections import deque
 import logging
 import platform
 import subprocess
@@ -97,6 +98,13 @@ class CameraBase:
         self.grayscale = bool(grayscale)
         self._cap_w = input_size[0]
         self._cap_h = input_size[1]
+        from iSpy.vision.Cameras.capture_rate import capture_rate
+
+        self.requested_capture_fps = capture_rate(camera_config.get("capture_fps", 30))
+        self.negotiated_capture_fps = None
+        self._capture_timestamps = deque(maxlen=120)
+        from iSpy.vision.label_style import label_text_scale
+        self.label_text_scale = label_text_scale(camera_config.get("label_text_scale", 1.0))
 
         self.source = camera_config["source"]
 
@@ -334,7 +342,7 @@ class CameraBase:
             cap.set(cv2.CAP_PROP_FOURCC, requested_fourcc)
             cap.set(cv2.CAP_PROP_FRAME_WIDTH, self._cap_w)
             cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self._cap_h)
-            cap.set(cv2.CAP_PROP_FPS, 30)
+            cap.set(cv2.CAP_PROP_FPS, getattr(self, "requested_capture_fps", 30))
 
             actual_fourcc = int(cap.get(cv2.CAP_PROP_FOURCC))
             if actual_fourcc != requested_fourcc:
@@ -349,11 +357,22 @@ class CameraBase:
             cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
             cap.set(cv2.CAP_PROP_FRAME_WIDTH, self._cap_w)
             cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self._cap_h)
-            cap.set(cv2.CAP_PROP_FPS, 30)
+            cap.set(cv2.CAP_PROP_FPS, getattr(self, "requested_capture_fps", 30))
         else:
             cap.set(cv2.CAP_PROP_FRAME_WIDTH, self._cap_w)
             cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self._cap_h)
-            cap.set(cv2.CAP_PROP_FPS, 30)
+            if platform.system() == "Darwin" and getattr(self, "requested_capture_fps", 30) > 30:
+                try:
+                    from iSpy.vision.Cameras.capture_rate import configure_macos_rate
+                    configure_macos_rate(self.source, int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)), self.requested_capture_fps)
+                except Exception as exc:
+                    self.logger.warning("Native %s FPS selection failed; retaining camera fallback: %s", self.requested_capture_fps, exc)
+            cap.set(cv2.CAP_PROP_FPS, getattr(self, "requested_capture_fps", 30))
+
+        accepted = float(cap.get(cv2.CAP_PROP_FPS))
+        self.negotiated_capture_fps = accepted if accepted > 0 else None
+        if accepted > 0 and accepted + 1 < getattr(self, "requested_capture_fps", 30):
+            self.logger.warning("Camera %s: requested %s FPS but camera accepted %.1f FPS.", self.source, self.requested_capture_fps, accepted)
 
         self._apply_capture_controls(cap, allow_reopen=False)
         
@@ -543,6 +562,16 @@ class CameraBase:
         return not self.stopped
 
     def _reader(self):
+        try:
+            self._read_frames()
+        finally:
+            # AVFoundation can crash if another thread releases its capture
+            # while read() is still using the native delegate.
+            cap, self.cap = self.cap, None
+            if cap is not None:
+                cap.release()
+
+    def _read_frames(self):
         frame_interval = 1.0 / self._fps_cap if self._fps_cap > 0 else 0.0
         next_frame_time = 0.0
         consecutive_failures = 0
@@ -597,9 +626,22 @@ class CameraBase:
             with self.frame_lock:
                 self.frame = frame
                 self.frame_timestamp = time.perf_counter()
+                self._capture_timestamps.append(self.frame_timestamp)
             self._frame_event.set()
             if frame_interval > 0:
                 next_frame_time = time.perf_counter() + frame_interval
+
+    def capture_fps_status(self):
+        with self.frame_lock:
+            samples = list(self._capture_timestamps)
+        measured = 0.0
+        if len(samples) >= 2 and time.perf_counter() - samples[-1] < 1:
+            elapsed = samples[-1] - samples[0]
+            if elapsed > 0:
+                measured = (len(samples) - 1) / elapsed
+        return {"requested_capture_fps": self.requested_capture_fps,
+                "negotiated_capture_fps": self.negotiated_capture_fps,
+                "measured_capture_fps": round(measured, 1)}
 
     def get_raw_frame(self) -> np.ndarray | None:
         if self.is_image:
@@ -671,12 +713,11 @@ class CameraBase:
         self.stopped = True
         reader = getattr(self, "_reader_thread", None)
         if reader is not None and reader is not threading.current_thread():
-            if not self.is_image and hasattr(self, "cap") and self.cap:
-                try:
-                    self.cap.release()
-                except Exception:
-                    pass
             reader.join(timeout=5.0)
+        if reader is not None and reader.is_alive():
+            # The reader owns release, including if a driver takes longer
+            # than the join timeout to return. Never free its active read.
+            return
         if not self.is_image and hasattr(self, "cap") and self.cap:
             try:
                 self.cap.release()
@@ -784,6 +825,9 @@ class CameraBase:
         return frame
 
     def set_image_adjustments(self, adjustments: dict) -> dict:
+        if "label_text_scale" in adjustments:
+            from iSpy.vision.label_style import label_text_scale
+            self.label_text_scale = label_text_scale(adjustments["label_text_scale"])
         if "brightness" in adjustments:
             self._brightness = self._clamp_num(adjustments["brightness"], -100, 100, 0)
         if "contrast" in adjustments:
@@ -804,11 +848,13 @@ class CameraBase:
         if "gain" in adjustments:
             self._gain = int(self._clamp_num(adjustments["gain"], 0, 4096, 200))
             self._exposure_explicit = True
-        self._apply_capture_controls()
+        if "exposure_time" in adjustments or "gain" in adjustments:
+            self._apply_capture_controls()
         return self.get_image_adjustments()
 
     def get_image_adjustments(self) -> dict:
         return {
+            "label_text_scale": getattr(self, "label_text_scale", 1.0),
             "brightness": self._brightness,
             "contrast": self._contrast,
             "saturation": self._saturation,

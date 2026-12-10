@@ -30,7 +30,14 @@ class OpenCVCamera(CameraBase):
                 "type": "number",
                 "label": "FPS Cap",
                 "default": 0,
-                "help": "Maximum processed frames per second (0 = uncapped).",
+                "help": "Maximum captured frames per second (0 = uncapped).",
+            },
+            "capture_fps": {
+                "type": "select",
+                "label": "Capture FPS",
+                "default": 30,
+                "options": [30, 60, 100],
+                "help": "Request 30, 60, or 100 FPS from the camera. Unsupported rates fall back to the camera's accepted mode.",
             },
             "exposure_time": {
                 "type": "number",
