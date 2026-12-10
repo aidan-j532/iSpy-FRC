@@ -126,21 +126,46 @@ class RegistryTests(unittest.TestCase):
         # must catch a missing wheel before the next conversion.
         self.assertIn("import onnxruntime", spec.light_verify_script)
 
-    def test_tflite_export_is_gated_on_arm64(self):
+    def test_tflite_export_is_gated_on_supported_architecture_and_python(self):
         with mock.patch.object(envs.sys, "platform", "linux"), mock.patch.object(
             envs, "_arch_key", return_value="aarch64"
         ):
             self.assertFalse(envs.exporter_supported("tflite"))
         with mock.patch.object(envs.sys, "platform", "linux"), mock.patch.object(
             envs, "_arch_key", return_value="x86_64"
-        ):
+        ), mock.patch.object(envs, "_python_tag", return_value="cp312"):
             self.assertTrue(envs.exporter_supported("tflite"))
-        # macOS ARM64 is supported by the LiteRT exporter.
         with mock.patch.object(envs.sys, "platform", "darwin"), mock.patch.object(
             envs, "_arch_key", return_value="aarch64"
-        ):
+        ), mock.patch.object(envs, "_python_tag", return_value="cp312"):
             self.assertTrue(envs.exporter_supported("tflite"))
+        with mock.patch.object(envs.sys, "platform", "darwin"), mock.patch.object(
+            envs, "_arch_key", return_value="x86_64"
+        ), mock.patch.object(envs, "_python_tag", return_value="cp312"):
+            self.assertFalse(envs.exporter_supported("tflite"))
+        with mock.patch.object(envs.sys, "platform", "darwin"), mock.patch.object(
+            envs, "_arch_key", return_value="aarch64"
+        ), mock.patch.object(envs, "_python_tag", return_value="cp313"):
+            self.assertFalse(envs.exporter_supported("tflite"))
+        with mock.patch.object(envs.sys, "platform", "win32"), mock.patch.object(
+            envs, "_arch_key", return_value="x86_64"
+        ), mock.patch.object(envs, "_python_tag", return_value="cp312"):
+            self.assertFalse(envs.exporter_supported("tflite"))
         self.assertTrue(envs.exporter_supported("rknn"))
+
+    def test_tflite_converter_environment_rejects_unsupported_macos(self):
+        spec = envs.get_env_spec("tflite")
+        with mock.patch.object(envs.sys, "platform", "darwin"), mock.patch.object(
+            envs, "_arch_key", return_value="x86_64"
+        ), mock.patch.object(envs, "_python_tag", return_value="cp312"):
+            with self.assertRaisesRegex(envs.ConverterEnvError, "Apple Silicon"):
+                envs._ensure_supported(spec)
+
+        with mock.patch.object(envs.sys, "platform", "darwin"), mock.patch.object(
+            envs, "_arch_key", return_value="aarch64"
+        ), mock.patch.object(envs, "_python_tag", return_value="cp313"):
+            with self.assertRaisesRegex(envs.ConverterEnvError, "Python 3.10-3.12"):
+                envs._ensure_supported(spec)
 
     def test_identity_fingerprints_dependency_set(self):
         """A pin or probe change must invalidate the env automatically."""
@@ -428,7 +453,9 @@ class OptimizerRoutingTests(unittest.TestCase):
             opt, "_cached_converter_artifact", return_value=None
         ), mock.patch.object(opt, "_converter_envs", fake_env), mock.patch(
             "subprocess.run", side_effect=fake_run
-        ) as run:
+        ) as run, mock.patch.object(
+            opt, "exporter_supported", return_value=True
+        ):
             result = opt._convert_model_subprocess(
                 "model.pt", "tflite", [640, 640], quantize=False
             )
@@ -515,7 +542,9 @@ class OptimizerRoutingTests(unittest.TestCase):
             opt, "_cached_converter_artifact", return_value=None
         ), mock.patch.object(opt, "_converter_envs", fake_env), mock.patch(
             "subprocess.run"
-        ) as run:
+        ) as run, mock.patch.object(
+            opt, "exporter_supported", return_value=True
+        ):
             result, report = opt._convert_model_subprocess_report(
                 "model.pt", "tflite", [640, 640], quantize=False
             )

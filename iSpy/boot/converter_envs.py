@@ -262,8 +262,8 @@ CONVERTER_ENV_REASONS: dict[str, str] = {
     "tflite": (
         "TensorFlow 2.19/onnx2tf need a NumPy/protobuf set that may differ "
         "from the runtime's; the build stack is also multi-GB and build-only. "
-        "YOLO .pt export additionally needs Linux x86_64 or macOS because "
-        "Ultralytics now uses the LiteRT exporter."
+        "YOLO .pt export additionally needs Linux x86_64 or macOS arm64 with "
+        "Python 3.10-3.12 because Ultralytics uses the LiteRT exporter."
     ),
     "hailo": (
         "Hailo Dataflow Compiler is vendor-installed, not available on PyPI, "
@@ -416,9 +416,13 @@ def exporter_supported(fmt: str | None) -> bool:
     # not arm64)
     name = _normalize_format(fmt)
     if name == "tflite":
+        if _python_tag() not in ("cp310", "cp311", "cp312"):
+            return False
         if sys.platform == "darwin":
-            return True
-        return _arch_key() != "aarch64"
+            return _arch_key() == "aarch64"
+        if sys.platform == "linux":
+            return _arch_key() == "x86_64"
+        return False
     return True
 
 def _spec_hash(spec: EnvSpec) -> str:
@@ -749,6 +753,11 @@ def _supported_text(spec: EnvSpec) -> str:
     return ", ".join(f"{a} {p}" for a, p in spec.supported)
 
 def _ensure_supported(spec: EnvSpec) -> None:
+    if spec.format == "tflite" and not exporter_supported("tflite"):
+        raise ConverterEnvError(
+            "TFLite conversion is supported only on Linux x86_64 or macOS "
+            "Apple Silicon with Python 3.10-3.12."
+        )
     if not spec.supported:
         return
     key = (_arch_key(), _python_tag())

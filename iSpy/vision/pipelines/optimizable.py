@@ -41,7 +41,13 @@ def _profile_hardware_warning(target_format: str) -> str | None:
 def _recommended_format_cached() -> str:
     from iSpy.config.AutoOpt import recommend_format
 
-    return recommend_format(ignore_dependencies=True, runtime_supported=False)
+    target = recommend_format(ignore_dependencies=True, runtime_supported=False)
+    if target == "tflite":
+        from iSpy.boot.converter_envs import exporter_supported
+
+        if not exporter_supported("tflite"):
+            return "onnx"
+    return target
 
 def offline_build_requirements(settings: dict) -> list:
     optimize = settings.get("optimize", settings.get("auto_opt", False))
@@ -182,9 +188,10 @@ class OptimizableModelPipeline:
                 "default": "off",
                 "optimize_toggle": True,
                 "help": "Auto-detect and build the best backend artifact for this "
-                "device (rknn on Rockchip NPU, engine on "
-                "NVIDIA, onnx elsewhere, etc.) in the background. "
-                "'auto' picks the best format via recommend_format(). "
+                "device (rknn on Rockchip NPU, engine on NVIDIA, TFLite where "
+                "the exporter is supported, ONNX otherwise) in the background. "
+                "'auto' picks the best format supported by this pipeline and "
+                "the installed exporter. "
                 "Set 'onnx' to force a specific backend. "
                 "'off' disables optimization. Falls back to the top-level "
                 "config 'optimize' when unset.",

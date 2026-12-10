@@ -73,19 +73,20 @@ The optimizer's `auto` recommendation follows the hardware it can detect, in thi
 | Rockchip NPU | `rknn` |
 | Hailo NPU | `hailo` |
 | Qualcomm NPU | `qnn` |
-| Google Edge TPU | `tflite` |
-| Apple Silicon | `coreml` |
+| Google Edge TPU | `tflite` when export is supported; otherwise `onnx` |
+| Apple Silicon, Python 3.10-3.12 | `tflite` |
+| Apple Silicon, Python 3.13 | `onnx` |
 | Google TPU | `tpu` |
 | NVIDIA GPU with TensorRT | `engine` |
 | NVIDIA GPU without TensorRT | `onnx` |
 | Intel GPU or VPU | `openvino` |
 | AMD GPU | `onnx` |
-| ARM edge device | `tflite` |
+| ARM edge device | `tflite` when export is supported; otherwise `onnx` |
 | Anything else | `onnx` on CPU |
 
 The detection is a probe, not a guarantee. A GPU can be detected while its driver or runtime is missing, in which case the artifact still has to be built and can fail. Watch the model status on the dashboard after enabling optimization. A model stuck on "optimizing" usually means a missing dependency for the chosen backend.
 
-Not every pipeline offers every format. `object_detection` and `depth_anything` accept only `auto` and `onnx`, because the other backends are not wired for those export paths. `yolo_world` accepts the full list. Setting an unsupported `target_format` does nothing useful.
+On macOS, automatic optimization uses TFLite on Apple Silicon with Python 3.10-3.12, and ONNX on Intel Macs or Apple Silicon with Python 3.13. Both use CPU inference in the current setup; there is no automatic Apple GPU/Neural Engine inference path. Core ML `.mlpackage` inference is not supported by the standard YOLO runtime. TFLite export is available only on Apple Silicon with Python 3.10-3.12, or Linux x86_64 with Python 3.10-3.12. Not every pipeline offers every format. `object_detection` and `depth_anything` accept only `auto` and `onnx`, because the other backends are not wired for those export paths. `yolo_world` accepts the broader format list, but a format still needs a compatible runtime to be usable. Setting an unsupported `target_format` does nothing useful.
 
 ## Where the model runs
 

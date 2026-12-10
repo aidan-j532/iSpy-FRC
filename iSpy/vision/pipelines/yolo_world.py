@@ -45,7 +45,12 @@ class YoloWorldPipeline(OptimizableModelPipeline, BackgroundPreparedPipeline):
     @classmethod
     def check_profile(cls, settings: dict) -> dict:
         fmt = str(settings.get("target_format") or "auto").strip().lower()
-        resolved = cls.recommended_format() if fmt == "auto" else fmt
+        if fmt == "auto":
+            resolved = cls.recommended_format()
+        elif fmt == "coreml":
+            resolved = "onnx"
+        else:
+            resolved = fmt
         details = {
             "model_size": settings.get("model_size") or "s",
             "prompt": settings.get("prompt") or "A dog.",
@@ -53,6 +58,11 @@ class YoloWorldPipeline(OptimizableModelPipeline, BackgroundPreparedPipeline):
             "quantize": bool(settings.get("quantize", False)),
         }
         warn = _profile_hardware_warning(fmt)
+        if fmt == "coreml":
+            warn = (
+                "YOLO-World cannot run Core ML artifacts; this profile "
+                "falls back to ONNX."
+            )
         if warn:
             return {"valid": True, "level": "warn", "message": warn, "details": details}
         return {"valid": True, "level": "ok", "message": "ready", "details": details}
@@ -174,7 +184,6 @@ class YoloWorldPipeline(OptimizableModelPipeline, BackgroundPreparedPipeline):
                     "tflite",
                     "openvino",
                     "engine",
-                    "coreml",
                     "hailo",
                     "qnn",
                 ),
@@ -339,9 +348,12 @@ class YoloWorldPipeline(OptimizableModelPipeline, BackgroundPreparedPipeline):
         elif auto_opt_fmt:
             target = auto_opt_fmt
         else:
-            from iSpy.config.AutoOpt import recommend_format
-
-            target = recommend_format()
+            target = self.recommended_format()
+        if target == "coreml":
+            self.logger.warning(
+                "YOLO-World cannot run Core ML .mlpackage artifacts; using ONNX."
+            )
+            return "onnx"
         if target not in SUPPORTED_TARGET_FORMATS:
             self.logger.warning(
                 "Recommended target format %r unsupported - using onnx",

@@ -321,7 +321,7 @@ def _resolve_torch(p: PlatformInfo) -> Resolution:
     if p.system == "Windows":
         supported_machine = p.machine == "x86_64"
     elif p.system == "Darwin":
-        supported_machine = p.machine == "aarch64"
+        supported_machine = p.machine in ("aarch64", "x86_64")
     elif p.system == "Linux":
         supported_machine = p.machine in ("x86_64", "aarch64")
     else:
@@ -338,6 +338,22 @@ def _resolve_torch(p: PlatformInfo) -> Resolution:
                 "TFLite/ONNX model or install a vendor PyTorch build manually."
             ),
         )
+
+    if p.system == "Darwin":
+        supported_python = (
+            p.python_tag in ("cp310", "cp311", "cp312")
+            if p.machine == "x86_64"
+            else p.python_tag in ("cp310", "cp311", "cp312", "cp313")
+        )
+        if not supported_python:
+            return Resolution(
+                mode="unsupported",
+                reason=(
+                    f"PyTorch has no supported macOS wheel for {p.machine} "
+                    f"({p.python_tag}). Use Python 3.10-3.12 on Intel Macs or "
+                    "Python 3.10-3.13 on Apple Silicon."
+                ),
+            )
 
     if p.has_nvidia and p.is_linux_or_windows and p.cuda_major in TORCH_CUDA_TAGS:
         tag = TORCH_CUDA_TAGS[p.cuda_major]

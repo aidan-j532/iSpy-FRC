@@ -1724,7 +1724,8 @@ def convert_model(
     if target_format == "tflite" and not exporter_supported(target_format):
         logger.error(
             "TFLite export is not supported on %s/%s: Ultralytics uses the "
-            "LiteRT exporter, which only runs on Linux x86_64 and macOS. "
+            "LiteRT exporter, which runs on Linux x86_64 or macOS arm64 with "
+            "Python 3.10-3.12. "
             "Use an existing .tflite, convert on a supported machine, or pick "
             "another format. Falling back to .pt.",
             platform.system() or sys.platform,
@@ -1955,7 +1956,7 @@ def _convert_model_subprocess_report(
                 f"{target_format} export is not supported on "
                 f"{platform.system() or sys.platform}/{platform.machine()}: "
                 "Ultralytics uses the LiteRT exporter, which only runs on "
-                "Linux x86_64 and macOS."
+                "Linux x86_64 or macOS arm64 with Python 3.10-3.12."
             ),
             "category": "platform",
         }

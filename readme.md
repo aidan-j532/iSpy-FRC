@@ -55,7 +55,7 @@ Full documentation lives in [`iSpy-Docs/`](iSpy-Docs/) and is published at the p
 
 ## Hardware
 
-Recommended: an Orange Pi 5 family board with a compatible Rockchip NPU driver and RKNN runtime. Also runs on Raspberry Pi, Jetson, x86 Linux, macOS (Apple Silicon), and Windows.
+Recommended: an Orange Pi 5 family board with a compatible Rockchip NPU driver and RKNN runtime. Also runs on Raspberry Pi, Jetson, x86 Linux, Intel and Apple Silicon Macs (macOS 13+), and Windows. macOS PyTorch setup requires Python 3.10-3.12 on Intel or Python 3.10-3.13 on Apple Silicon. On Apple Silicon, auto optimization can use TFLite with Python 3.10-3.12; other Mac setups use ONNX. Current Mac inference uses the CPU.
 
 ## License
 

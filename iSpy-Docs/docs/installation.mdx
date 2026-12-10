@@ -22,6 +22,12 @@ These are platform paths, not a guarantee that every board revision, OS image, c
 
 Python package installation is also possible on Windows and macOS, but acceleration and camera support depend on the packages available for that operating system. The `Image/install.sh` script and board provisioner are Linux shell scripts, not Windows installers. The recommended deployment target is an Orange Pi 5 family board with a compatible Rockchip NPU stack when you need the RKNN backend. Other machines may use a different backend or CPU inference.
 
+### macOS
+
+iSpy supports both Intel (`x86_64`) and Apple Silicon (`arm64`) Macs for development and CPU inference. Use macOS 13 Ventura or newer: the current RobotPy native wheels used by the app target macOS 13. The setup command can provision the PyTorch baseline on Intel with Python 3.10-3.12 and on Apple Silicon with Python 3.10-3.13. Python 3.12 is the most broadly compatible choice across the two architectures.
+
+For optimization, iSpy can build TFLite models on Apple Silicon with Python 3.10-3.12; on Intel Macs and Apple Silicon with Python 3.13, automatic optimization uses ONNX instead. These formats use CPU inference on macOS in the current setup; automatic Apple GPU/Neural Engine inference is not supported. Core ML `.mlpackage` runtime inference is not supported by the standard YOLO runtime. Camera access depends on macOS permissions and the camera's driver, so verify the camera in iSpy before relying on it in a match.
+
 ## Prerequisites
 
 For a normal setup, the basics are:

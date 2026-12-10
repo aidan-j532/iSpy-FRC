@@ -455,7 +455,7 @@ The model-backed pipelines share a set of settings. They can appear inside `visi
 
 `optimize` runs in the background. The `.pt` model keeps serving until the converted artifact is ready, so a conversion does not block boot. If the runtime package for the requested backend is missing, the build or the load fails and the pipeline logs the reason. A file extension alone does not make an accelerator work.
 
-The target format list is per pipeline. Object detection and depth estimation expose `auto` and `onnx`; for object detection, `optimize` itself is the format choice, so the separate target-format dropdown was removed from its settings page. YOLO-World exposes `auto`, `onnx`, `rknn`, `tflite`, `openvino`, `engine`, `coreml`, `hailo`, and `qnn`. Whether a format actually runs depends on the installed packages and the hardware present.
+The target format list is per pipeline. Object detection and depth estimation expose `auto` and `onnx`; for object detection, `optimize` itself is the format choice, so the separate target-format dropdown was removed from its settings page. YOLO-World exposes `auto`, `onnx`, `rknn`, `tflite`, `openvino`, `engine`, `hailo`, and `qnn`. Core ML artifacts are not loadable by the YOLO runtime. Whether a format actually runs depends on the installed packages and the hardware present.
 
 Legacy aliases still load: `auto_opt` maps to `optimize`, and `quantized` maps to `quantize`.
 

@@ -409,8 +409,8 @@ def detect_test_plan() -> dict:
         else:
             print(
                 "  [skip] TFLite: Ultralytics' LiteRT exporter only runs on "
-                "Linux x86_64 and macOS - this box can run a cached .tflite "
-                "but cannot convert a .pt to one"
+                "Linux x86_64 or macOS arm64 with Python 3.10-3.12 - this "
+                "box can run a cached .tflite but cannot convert a .pt to one"
             )
     if not has_rockchip_npu():
         plan["pt_cpu"] = ("pt", "cpu", [(None, "CPU")])

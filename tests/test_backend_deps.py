@@ -107,13 +107,38 @@ class TorchSelectionTests(unittest.TestCase):
             bd.resolve_backend("pytorch", platform).mode, "unsupported"
         )
 
-    def test_macos_x86_is_unsupported(self):
+    def test_macos_intel_uses_cpu_torch_for_supported_python(self):
+        for python_tag in ("cp310", "cp311", "cp312"):
+            with self.subTest(python_tag=python_tag):
+                platform = bd.PlatformInfo(
+                    system="Darwin", machine="x86_64", python_tag=python_tag
+                )
+                resolution = bd.resolve_backend("pytorch", platform)
+
+                self.assertEqual(resolution.mode, "install")
+                self.assertEqual(
+                    resolution.packages[0].index_url, bd.TORCH_CPU_INDEX
+                )
+
+    def test_macos_intel_rejects_python_without_a_torch_wheel(self):
         platform = bd.PlatformInfo(
-            system="Darwin", machine="x86_64", python_tag="cp312"
+            system="Darwin", machine="x86_64", python_tag="cp313"
         )
-        self.assertEqual(
-            bd.resolve_backend("pytorch", platform).mode, "unsupported"
+
+        resolution = bd.resolve_backend("pytorch", platform)
+
+        self.assertEqual(resolution.mode, "unsupported")
+        self.assertIn("Python 3.10-3.12", resolution.reason)
+
+    def test_macos_apple_silicon_rejects_python_without_a_torch_wheel(self):
+        platform = bd.PlatformInfo(
+            system="Darwin", machine="aarch64", python_tag="cp314"
         )
+
+        resolution = bd.resolve_backend("pytorch", platform)
+
+        self.assertEqual(resolution.mode, "unsupported")
+        self.assertIn("Python 3.10-3.13", resolution.reason)
 
 
 class OnnxRuntimeSelectionTests(unittest.TestCase):
