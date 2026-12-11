@@ -336,13 +336,14 @@ class CameraBase:
             return
         is_windows = platform.system() == "Windows"
         is_linux = platform.system() == "Linux"
+        requested_fps = getattr(self, "requested_capture_fps", 30)
+        native_fps = None
 
         if is_windows:
             requested_fourcc = cv2.VideoWriter_fourcc(*"MJPG")
             cap.set(cv2.CAP_PROP_FOURCC, requested_fourcc)
             cap.set(cv2.CAP_PROP_FRAME_WIDTH, self._cap_w)
             cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self._cap_h)
-            cap.set(cv2.CAP_PROP_FPS, getattr(self, "requested_capture_fps", 30))
 
             actual_fourcc = int(cap.get(cv2.CAP_PROP_FOURCC))
             if actual_fourcc != requested_fourcc:
@@ -357,22 +358,64 @@ class CameraBase:
             cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
             cap.set(cv2.CAP_PROP_FRAME_WIDTH, self._cap_w)
             cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self._cap_h)
-            cap.set(cv2.CAP_PROP_FPS, getattr(self, "requested_capture_fps", 30))
         else:
             cap.set(cv2.CAP_PROP_FRAME_WIDTH, self._cap_w)
             cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self._cap_h)
-            if platform.system() == "Darwin" and getattr(self, "requested_capture_fps", 30) > 30:
+            if platform.system() == "Darwin":
                 try:
                     from iSpy.vision.Cameras.capture_rate import configure_macos_rate
-                    configure_macos_rate(self.source, int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)), self.requested_capture_fps)
-                except Exception as exc:
-                    self.logger.warning("Native %s FPS selection failed; retaining camera fallback: %s", self.requested_capture_fps, exc)
-            cap.set(cv2.CAP_PROP_FPS, getattr(self, "requested_capture_fps", 30))
 
-        accepted = float(cap.get(cv2.CAP_PROP_FPS))
+                    native_fps = configure_macos_rate(
+                        self.source,
+                        int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)),
+                        int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)),
+                        requested_fps,
+                    )
+                except Exception as exc:
+                    self.logger.warning(
+                        "Native %s FPS selection failed; trying the camera fallback: %s",
+                        requested_fps,
+                        exc,
+                    )
+
+        if native_fps:
+            accepted = float(native_fps)
+        else:
+            previous_fps = float(cap.get(cv2.CAP_PROP_FPS))
+            request_accepted = cap.set(cv2.CAP_PROP_FPS, requested_fps)
+            accepted = float(cap.get(cv2.CAP_PROP_FPS))
+            if not request_accepted:
+                if previous_fps > 0:
+                    cap.set(cv2.CAP_PROP_FPS, previous_fps)
+                    accepted = float(cap.get(cv2.CAP_PROP_FPS)) or previous_fps
+                else:
+                    accepted = 0.0
+                self.logger.warning(
+                    "Camera %s could not confirm the requested %s FPS; keeping its default mode.",
+                    self.source,
+                    requested_fps,
+                )
+            elif accepted <= 0:
+                self.logger.warning(
+                    "Camera %s did not report its negotiated FPS; measured delivery will be used.",
+                    self.source,
+                )
+
         self.negotiated_capture_fps = accepted if accepted > 0 else None
-        if accepted > 0 and accepted + 1 < getattr(self, "requested_capture_fps", 30):
-            self.logger.warning("Camera %s: requested %s FPS but camera accepted %.1f FPS.", self.source, self.requested_capture_fps, accepted)
+        if accepted > 0 and accepted + 1 < requested_fps:
+            self.logger.warning(
+                "Camera %s: requested %s FPS but camera accepted %.1f FPS.",
+                self.source,
+                requested_fps,
+                accepted,
+            )
+        elif accepted > requested_fps + 1:
+            self.logger.warning(
+                "Camera %s: requested %s FPS but driver reports %.1f FPS.",
+                self.source,
+                requested_fps,
+                accepted,
+            )
 
         self._apply_capture_controls(cap, allow_reopen=False)
         

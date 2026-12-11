@@ -115,7 +115,7 @@ ispy-boot
 ## Camera and runtime controls
 
 - **Settings → Performance** offers ONNX CPU thread tuning (`0` keeps automatic selection) and Auto, CPU, or Apple CoreML backends. CoreML uses ONNX Runtime's execution provider with CPU fallback; its availability and active provider chain are shown in Settings. Restart iSpy after changing these settings.
-- **Cameras → Edit → Capture** offers 30, 60, and 100 FPS requests. The camera must support the requested rate at its capture resolution. Camera cards and Health distinguish requested, negotiated, and measured capture FPS; the processing-loop FPS is a separate measurement. High-FPS capture also raises the preview delivery limit, subject to encoding and processing throughput.
+- **Cameras → Edit → Capture** lets you request 1–240 FPS. When supported camera modes can be listed, iSpy selects the highest supported rate at or below your request; otherwise it asks the driver and falls back to the camera's default mode if the request is rejected. Camera cards and Health distinguish requested, negotiated, and measured capture FPS; the processing-loop FPS is separate. High-FPS capture also raises the preview delivery limit, subject to encoding and processing throughput.
 - Click a camera preview to open **Image tuning**. **Object label size** scales the class name and confidence from 0.5× to 4×, applies live, and is saved per camera.
 - **Restart iSpy** is available at the bottom of the sidebar. It reloads saved settings, and the reconnect overlay and video feeds recover automatically when the app returns.
 - Uncalibrated cameras can display 2D detections; field-position output remains withheld until calibration is ready.
