@@ -2,7 +2,6 @@ import numpy as np
 from iSpy.plugins.bases import TrackerBase
 from iSpy.algorithms.CustomDBScan import CustomDBScan
 
-
 class PathPlanner(TrackerBase):
     plugin_name = "path_planner"
 
@@ -39,7 +38,7 @@ class PathPlanner(TrackerBase):
     def get_cluster_positions(self):
         return self.cluster_positions
 
-    def update(self, detections, robot_x, robot_y, robot_yaw, robot_z: float = 0.0):
+    def update(self, detections, *args, **kwargs):
         self.cluster_positions, self.noise_positions = self._dbscan(detections)
         return self.cluster_positions
 
@@ -48,6 +47,9 @@ class PathPlanner(TrackerBase):
             return [], []
 
         points = np.array([d.get_position() for d in detections])
+
+        if len(points) < self.min_samples:
+            return list(detections), []
 
         dbscan = CustomDBScan(points, eps=self.epsilon, samples=self.min_samples)
         labels = dbscan.get_dbscan()

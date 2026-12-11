@@ -3,6 +3,12 @@
 import logging
 import tempfile
 import unittest
+try:
+    import torch  # noqa: F401
+
+    _HAS_TORCH = True
+except ImportError:
+    _HAS_TORCH = False
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -306,6 +312,7 @@ class OptimizedActiveTests(unittest.TestCase):
         self.assertFalse(cam.quantize)
 
 
+@unittest.skipUnless(_HAS_TORCH, "torch is not installed")
 class BootLoadTests(unittest.TestCase):
     _PT = "YoloModels/pytorch/_boot_test_pose.pt"
     _ARTIFACT = "YoloModels/rknn/_boot_test_pose.rknn"
@@ -340,7 +347,6 @@ class BootLoadTests(unittest.TestCase):
                 "x": 0,
                 "y": 0,
                 "grayscale": False,
-                "subsystem": "bench",
                 "calibration": {
                     "distance": 1.0,
                     "game_piece_size": 1.0,
@@ -367,6 +373,11 @@ class BootLoadTests(unittest.TestCase):
             ),
         ):
             cam = ObjectDetectionPipeline(cam_cfg, config)
+            # Device 99 does not exist, so the pipeline starts CamReader/PreProc
+            # threads that keep retrying. They would outlive this test and
+            # mutate the process-global _open_worker_live counter used by
+            # CameraOpenBoundedTests, making those assertions order-dependent.
+            self.addCleanup(cam.destroy)
             return cam
 
     def test_prefers_existing_artifact_over_stale_file_path(self):

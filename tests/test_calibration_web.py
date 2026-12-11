@@ -89,6 +89,48 @@ def _pose_camera_setup(num_kpts=17, intrinsics=False):
 
 
 class CalibrationWebTests(unittest.TestCase):
+    def test_calibration_get_exposes_mode_aware_sections_and_mount(self):
+        tmp = Path(tempfile.mkdtemp()) / "config.json"
+        cfg = iSpyConfig(file_path=str(tmp))
+        cfg.config["app_mode"] = False
+        entry = {
+            "name": "cam_0",
+            "source": 0,
+            "x": 0.0,
+            "y": 12.0,
+            "height": 48.0,
+            "yaw": 0.0,
+            "pitch": 20.0,
+            "pipeline": {
+                "name": "object_detection",
+                "settings": {
+                    "z_mode": "ground_plane",
+                    "object_heights": [{"class_name": "cone", "height_in": 24}],
+                    "object_sizes": [{"class_name": "cone", "size_in": 24}],
+                },
+            },
+        }
+        cfg.config["camera_configs"] = {"cam_0": entry}
+        mod = CamerasModule({"config": cfg, "vision_instance": _FakeVision()})
+        app = flask.Flask(__name__)
+        mod.register_routes(app)
+        client = app.test_client()
+
+        data = client.get("/api/cameras/calibration/cam_0").get_json()
+        self.assertEqual(data["sections"], ["charuco", "ground_plane"])
+        self.assertEqual(data["z_mode"], "ground_plane")
+        self.assertEqual(data["settings"]["object_heights"][0]["height_in"], 24)
+        self.assertEqual(data["settings"]["object_sizes"][0]["size_in"], 24)
+        # frc publishes +X forward / +Y left; native is +X right / +Y forward
+        self.assertAlmostEqual(data["native_mount"]["x"], -12.0)
+        self.assertAlmostEqual(data["native_mount"]["y"], 0.0)
+        self.assertAlmostEqual(data["native_mount"]["height"], 48.0)
+        self.assertIn("frame", data)
+
+        entry["pipeline"]["settings"]["z_mode"] = "size_based"
+        data = client.get("/api/cameras/calibration/cam_0").get_json()
+        self.assertEqual(data["sections"], ["charuco", "focal"])
+
     def _setup(self):
         tmp = Path(tempfile.mkdtemp()) / "config.json"
         cfg = iSpyConfig(file_path=str(tmp))

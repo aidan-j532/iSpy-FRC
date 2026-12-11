@@ -33,6 +33,17 @@ test('a healthy tracker clears an overlay raised by another tracker', () => {
   expect(s.body.classList.contains('connection-lost')).toBe(false);
 });
 
+test('a healthy tracker does not hide a supervisor outage overlay', () => {
+  const s = setup(() => new Promise(() => {}));
+  s.window.connLost('iSpy is restarting', 'Waiting for the supervisor...', 'supervisor');
+  const tracker = s.window.connTracker();
+  tracker.fail(); tracker.fail();
+  tracker.ok();
+  expect(s.body.classList.contains('connection-lost')).toBe(true);
+  s.window.connOk('supervisor');
+  expect(s.body.classList.contains('connection-lost')).toBe(false);
+});
+
 test('server recovery clears the overlay and reconnects video without page activity', async () => {
   const s = setup(async () => response({runtime_id: 'running', restarting: false}));
   s.window.connLost();

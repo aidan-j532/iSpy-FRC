@@ -2,6 +2,7 @@
 {% block title %}Models - iSpy{% endblock %}
 {% block content %}
 <h1>Model Manager</h1>
+<p class="page-subtitle">Uploaded models, active selection, and optimization status.</p>
 
 <div class="card">
   <div class="model-upload">
@@ -20,12 +21,21 @@
   </div>
 </div>
 
-<!-- This is the new spot I added for benchmarking results via web UI-->
+
 <div class="card" id="benchmark-card" style="display:none;">
   <h3>Hardware Benchmarks</h3>
   <div id="benchmark-list"></div>
   <div class="text-dim text-sm" id="benchmark-ts"></div>
 </div>
+
+<style>
+  .model-name-link {
+    background: transparent; border: 0; padding: 0; margin: 0;
+    color: var(--text); font: inherit; font-weight: 500; cursor: pointer;
+    text-align: left; border-bottom: 1px dashed transparent;
+  }
+  .model-name-link:hover { color: var(--accent-strong); border-bottom-color: var(--accent); }
+</style>
 
 <table id="models-table">
   <thead><tr><th>Name</th><th>Task</th><th>Classes</th><th>Input</th><th>Size</th><th style="text-align:right">Actions</th></tr></thead>
@@ -42,7 +52,7 @@
     <p class="modal-warning">This action cannot be undone. You will need to re-upload the file.</p>
     <div class="modal-actions">
       <button onclick="closeDeleteModal()">Cancel</button>
-      <button class="btn-danger" onclick="goToStep2()">Continue</button>
+      <button class="btn-outline" onclick="goToStep2()">Continue</button>
     </div>
   </div>
 </div>
@@ -55,7 +65,7 @@
     <p class="modal-danger-text">This will permanently delete the model file and its metadata sidecar.</p>
     <div class="modal-actions">
       <button class="btn-secondary" onclick="closeDeleteModalStep2()">Cancel</button>
-      <button class="btn-danger" onclick="confirmDelete()" id="confirm-del-btn" disabled>Delete Permanently</button>
+      <button class="btn-outline" onclick="confirmDelete()" id="confirm-del-btn" disabled>Delete Permanently</button>
     </div>
   </div>
 </div>
@@ -63,27 +73,22 @@
 <script>
 let pendingDelete = null;
 
-const EMPTY_MODEL_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path><polyline points="3.27 6.96 12 12.01 20.73 6.96"></polyline><line x1="12" y1="22.08" x2="12" y2="12"></line></svg>';
-
-async function selectModel(name) {
-  if (!confirm(`Switch to "${name}"? Updates every camera currently using a selectable model. Restart iSpy to apply.`)) return;
-  try {
-    const resp = await fetch('/api/models/select', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({ file_path: `YoloModels/pytorch/${name}` }),
-    });
-    const data = await resp.json();
-    if (resp.ok) {
-      showToast(`${name} selected (${data.cameras.length} camera${data.cameras.length !== 1 ? 's' : ''}) - restart to apply`, 'success');
-    } else {
-      showToast(data.error || 'Select failed', 'error');
-    }
-  } catch (e) {
-    showToast('Select failed: ' + e.message, 'error');
-  }
-  loadModels();
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, c => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[c]));
 }
+
+function openModelMetadata(button) {
+  const name = button.dataset.model || '';
+  window.open(
+    `/api/models/${encodeURIComponent(name)}/metadata`,
+    '_blank',
+    'noopener'
+  );
+}
+
+const EMPTY_MODEL_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path><polyline points="3.27 6.96 12 12.01 20.73 6.96"></polyline><line x1="12" y1="22.08" x2="12" y2="12"></line></svg>';
 
 async function loadBenchmarks() {
   try {
@@ -91,7 +96,7 @@ async function loadBenchmarks() {
     if (!data.available) return;
     const best = data.best || {};
     const rows = Object.entries(best).map(([model, r]) =>
-      `<div class="det-item"><span class="det-class">${model}</span><span class="det-count">${r.backend}: ${r.fps} FPS</span></div>`
+      `<div class="det-item"><span class="det-class">${model}</span><span class="det-count">${r.backend} / batch ${r.batch_size || 1} / ${r.mode || 'serial'} / ${r.fps} FPS</span></div>`
     ).join('');
     document.getElementById('benchmark-list').innerHTML = rows || '<div class="empty-state">No results yet</div>';
     document.getElementById('benchmark-ts').textContent = data.timestamp ? `Last run: ${data.timestamp}` : '';
@@ -114,24 +119,30 @@ async function loadModels() {
     tbody.innerHTML = `<tr><td colspan="6" class="empty-state has-icon">${EMPTY_MODEL_ICON}No models found. Upload a .pt file to get started.</td></tr>`;
     return;
   }
-  tbody.innerHTML = data.models.map(m => `
+  tbody.innerHTML = data.models.map(m => {
+    const name = escapeHtml(m.name);
+    return `
     <tr>
       <td>
-        ${m.name}
+        <button type="button"
+          class="model-name-link"
+          data-model="${name}"
+          title="${m.has_metadata ? 'Open ' + escapeHtml(m.metadata_name || 'metadata') : 'Generate and open metadata'}"
+          onclick="openModelMetadata(this)">${name}</button>
         ${m.active ? '<span class="badge-ok">ACTIVE</span>' : ''}
       </td>
-      <td>${m.task}</td>
+      <td>${escapeHtml(m.task)}</td>
       <td>${m.nc ?? '-'}</td>
       <td>${m.input_size ? m.input_size.join('x') : '-'}</td>
       <td>${m.size_mb} MB</td>
       <td style="text-align:right;">
         ${m.active
           ? '<span class="text-dim text-sm">in use</span>'
-          : `<button class="btn btn-ok btn-sm" onclick="selectModel('${m.name}')" title="Switch to this model">Use</button>
-             <button class="btn btn-bad btn-sm" onclick="openDeleteModal('${m.name}')" title="Delete model">Delete</button>`
+          : `<button class="btn btn-outline btn-sm" data-model="${name}" onclick="openDeleteModal(this.dataset.model)" title="Delete model">Delete</button>`
         }
       </td>
-    </tr>`).join('');
+    </tr>`;
+  }).join('');
 }
 
 function resetUploadUI() {

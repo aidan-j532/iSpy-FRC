@@ -1,0 +1,101 @@
+---
+title: First Launch and Basic Setup
+author: iSpy FRC
+sidebar_position: 3
+---
+
+# First Launch and Basic Setup
+
+This is the path that gets a fresh install to a working camera setup with the least friction.
+
+The goal of this first pass is just to prove the whole camera path works. Resist the urge to tune thresholds, convert models, and enable every plugin before you have a stable image and one sensible result.
+
+If you are setting up a robot coprocessor, first follow [Device-Specific Setup](./device-setup) for your board and accelerator. The in-app guided tour explains the dashboard after it is running; this page covers the actual first-run steps.
+
+## 1. Install the project
+
+Install the Python package using [Installation and Setup](./installation). For development, a virtual environment is a good fit. Keep the terminal in the project root so iSpy creates and reads its `Config/`, model, log, and recording folders in the expected place.
+
+## 2. Run fresh setup once
+
+From the repository root, run:
+
+```bash
+ispy setup
+```
+
+`ispy setup` creates fresh generated state, downloads the default model files, writes the initial config, and may detect a connected camera. It is destructive: it can replace existing configuration, models, outputs, and dataset state. Use it only for a new checkout or when you intentionally want a fresh setup; back up anything you need first. Do not run it to restart iSpy. First setup needs internet access to download the default models. If no camera is detected, you can add it in the web UI.
+
+## 3. Start iSpy
+
+After fresh setup completes, start the camera pipelines and web UI:
+
+```bash
+ispy start
+```
+
+This starts the supervisor and vision process using the config in the project directory. Keep it running while using the dashboard. Stop it with `Ctrl+C` when running in a terminal. `ispy-run` starts the vision loop directly without the supervisor; use `ispy start` for normal operation.
+
+## 4. Open the web UI
+
+The web app listens on port 5000 and is reachable on the local network. On the same computer, open:
+
+```text
+http://localhost:5000
+```
+
+From another device on the same network, replace `localhost` with the iSpy machine's IP address, for example `http://10.0.0.25:5000`. The board also sends a UDP discovery announcement on port `37429`; this helps discovery tools find it but is not needed to open the dashboard.
+
+## 5. Configure the first camera
+
+Open **Cameras**. If setup detected a camera, it should appear as a camera card. Otherwise choose **+ Add Camera** and select an available device. Use **Edit** on the card to check its camera type, source, capture settings, pipeline, and model.
+
+For object detection, select the `object_detection` pipeline and a model. First confirm that frames arrive and boxes/labels look right; tune settings only after that. The [Cameras and Models](./cameras-and-models) page explains sources, model files, and backends.
+
+Use **Calibrate** for the lens or object calibration supported by the selected pipeline. Measure the camera's mounting height, offsets, and angles separately, then enter them in **Edit**. See [Camera Calibration](./calibration). If the UI says a saved camera change needs a restart, restart iSpy to apply it.
+
+## 6. Check that the pipeline is alive
+
+Check the health page or these endpoints:
+
+- `http://localhost:5000/health` for a quick health response
+- `http://localhost:5000/health-page` for the dashboard view
+- `http://localhost:5000/api/health` for detailed JSON status
+- `Outputs/log.txt` for startup and runtime messages
+
+The Cameras page should show an active frame for a working source. A green health state only tells you the runtime is responding; confirm detections and robot output separately.
+
+For a detector, check the boxes and class names on a known target before worrying about robot coordinates. Then put the target at a known location and compare the reported position with what the robot code sees. Those are separate checks: calibration cannot make a false detection correct, and a correct box does not guarantee correct geometry.
+
+## Example of a basic local setup
+
+After installing and activating the virtual environment as described in [Installation and Setup](./installation), run these commands from the repository root for a new setup:
+
+```bash
+ispy setup
+ispy start
+```
+
+The first command is destructive and should only be used for a new setup. For later runs, use `ispy start`. Open `http://localhost:5000` on that computer or use its LAN IP from another device.
+
+## What to do if the board is already set up
+
+If you installed iSpy as a systemd service, check or restart it with:
+
+```bash
+sudo journalctl -u iSpy -f
+sudo systemctl restart iSpy
+sudo systemctl stop iSpy
+```
+
+These commands apply to a systemd deployment, not a Windows development environment. See [CLI and Commands](./cli-reference) for the service status command and additional details.
+
+## A few setup habits that save time
+
+- **Change one thing at a time.** Confirm the live image, then the pipeline result, then calibration, then robot output. If several of these change together, it is hard to tell which change helped.
+- **Write down the physical setup.** Record which camera is which, its lens/resolution, and its mounting offsets. Camera profiles and USB device names can move between ports or reboots.
+- **Restart when asked.** Pipeline/model changes are assembled at runtime startup; saving the config does not necessarily rebuild a camera that is already running.
+- **Do not rerun `ispy setup` to restart.** It replaces generated state. For routine restarts, use `ispy start` or your configured systemd service.
+- **Do the final check on the robot network.** A laptop on home Wi-Fi can show detections while the roboRIO address is unreachable.
+
+Once the first camera works, the next useful pages are [Camera and Model Setup](./cameras-and-models), [Camera Calibration](./calibration), and [Web UI and Networking](./web-ui-and-networking). If something does not line up, follow the steps in [Troubleshooting](./troubleshooting) from image to detections to output.

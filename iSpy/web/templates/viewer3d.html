@@ -83,12 +83,6 @@ block head %}
     font-family: var(--mono);
     font-size: 0.8rem;
   }
-  .scale-hint {
-    font-size: 0.72rem;
-    color: var(--text-muted);
-    line-height: 1.5;
-    margin-top: 2px;
-  }
   #scale-reset {
     margin-top: auto;
   }
@@ -127,8 +121,8 @@ block head %}
     cursor: pointer;
   }
   .obj-row.selected td {
-    background: rgba(76, 139, 245, 0.22);
-    outline: 1px solid #4c8bf5;
+    background: rgba(227, 82, 5, 0.14);
+    outline: 1px solid var(--accent);
   }
   .empty-row-note {
     color: var(--text-dim);
@@ -171,7 +165,15 @@ block head %}
 <div class="viewer-layout">
   <div id="scene-container"></div>
   <div class="viewer-panel">
-    <div class="panel-title">View Scale</div>
+    <div class="panel-title">
+      View Scale<button
+        type="button"
+        class="help-tip"
+        id="scale-help"
+        data-help="Scale detections per axis. Set a negative value to flip an axis."
+        aria-label="More information"
+      >?</button>
+    </div>
     <div class="scale-row">
       <span class="axis axis-x">X</span>
       <input
@@ -229,9 +231,14 @@ block head %}
         aria-label="Z scale value"
       />
     </div>
-    <div class="scale-hint">
-      Scale detections per axis. Set a negative value to flip an axis.
-    </div>
+    <button
+      type="button"
+      class="btn"
+      id="auto-scale"
+      title="Fit the camera to visible detections and overlays without changing axis scales"
+    >
+      Auto Scale
+    </button>
     <button type="button" class="btn" id="scale-reset">Reset Scale</button>
   </div>
 </div>
@@ -242,9 +249,9 @@ block head %}
       <thead>
         <tr>
           <th>ID</th>
-          <th>X</th>
-          <th>Y</th>
-          <th>Z</th>
+          <th id="th-x">X</th>
+          <th id="th-y">Y</th>
+          <th id="th-z">Z</th>
           <th>Pitch</th>
           <th>Yaw</th>
           <th>Roll</th>
@@ -271,21 +278,48 @@ block head %}
   import { LineSegments2 } from "three/addons/lines/LineSegments2.js";
   import { LineMaterial } from "three/addons/lines/LineMaterial.js";
   import { LineSegmentsGeometry } from "three/addons/lines/LineSegmentsGeometry.js";
-  import { robotToViewer, robotToViewerQuat } from "robotpose";
+  import {
+    robotToViewer,
+    robotToViewerCameraQuat,
+    robotToViewerQuat,
+  } from "robotpose";
+
+  // Unit-pack viewer settings (Units/*.json -> viewer). The server deep-merges
+  // these over built-in defaults, so every key is always present.
+  const VIEWER_CONFIG = {{ viewer_config | tojson }};
+  const AXIS_MAP = VIEWER_CONFIG.robot_to_viewer;
+  const VIEWER_BOUNDS = VIEWER_CONFIG.bounds_viewer;
+  const CAMERA_CONFIG = VIEWER_CONFIG.camera;
+  const OUTPUT_LABEL = VIEWER_CONFIG.output_label;
+  const FOG_DENSITY = VIEWER_CONFIG.fog_density;
+  const AXES_SIZE = VIEWER_CONFIG.axes_size;
+
+  for (const axis of ["x", "y", "z"]) {
+    document.getElementById(`th-${axis}`).textContent =
+      `${axis.toUpperCase()} (${OUTPUT_LABEL})`;
+  }
+  const scaleHelp = document.getElementById("scale-help");
+  if (scaleHelp) {
+    scaleHelp.setAttribute(
+      "data-help",
+      `Scale detections per axis (${OUTPUT_LABEL}). ` +
+        "Set a negative value to flip an axis.",
+    );
+  }
 
   const container = document.getElementById("scene-container");
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x0a0a0f);
-  scene.fog = new THREE.FogExp2(0x0a0a0f, 0.04);
+  scene.fog = new THREE.FogExp2(0x0a0a0f, FOG_DENSITY);
 
   const camera = new THREE.PerspectiveCamera(
-    60,
+    CAMERA_CONFIG.fov,
     container.clientWidth / container.clientHeight,
-    0.1,
-    200,
+    CAMERA_CONFIG.near,
+    CAMERA_CONFIG.far,
   );
-  camera.position.set(9, 9, 9);
-  camera.lookAt(0, 0, 0);
+  camera.position.set(...CAMERA_CONFIG.position);
+  camera.lookAt(...CAMERA_CONFIG.target);
 
   const renderer = new THREE.WebGLRenderer({ antialias: true });
   renderer.setPixelRatio(window.devicePixelRatio);
@@ -296,7 +330,7 @@ block head %}
   const controls = new OrbitControls(camera, renderer.domElement);
   controls.enableDamping = true;
   controls.dampingFactor = 0.08;
-  controls.target.set(0, 0, 0);
+  controls.target.set(...CAMERA_CONFIG.target);
   controls.update();
 
   const ambientLight = new THREE.AmbientLight(0xffffff, 0.5);
@@ -305,7 +339,7 @@ block head %}
   dirLight.position.set(5, 10, 5);
   dirLight.castShadow = true;
   scene.add(dirLight);
-  const hemiLight = new THREE.HemisphereLight(0x4c8bf5, 0x111318, 0.3);
+  const hemiLight = new THREE.HemisphereLight(0xe35205, 0x111318, 0.3);
   scene.add(hemiLight);
 
   // WebGL caps LineBasicMaterial linewidth at 1px on most platforms, which makes
@@ -322,8 +356,8 @@ block head %}
     for (const m of fatMats) m.resolution.set(r.width, r.height);
   }
 
-  const GRID_EXTENT = 20;
-  const GRID_DIVS = 80;
+  const GRID_EXTENT = VIEWER_CONFIG.grid.extent;
+  const GRID_DIVS = VIEWER_CONFIG.grid.divisions;
 
   function buildFatGrid(centerColor, gridColor, linewidth) {
     const positions = [];
@@ -423,7 +457,7 @@ block head %}
     });
     return g;
   }
-  const axesHelper = solidAxes(8);
+  const axesHelper = solidAxes(AXES_SIZE);
   scene.add(axesHelper);
 
   // detections and overlays live in this group so the per-axis scale controls
@@ -441,23 +475,55 @@ block head %}
   window.toggleLightBg = function () {
     lightBg = document.getElementById("light-bg").checked;
     if (lightBg) {
-      scene.background = new THREE.Color(0xf0f0f0);
+      scene.background = new THREE.Color(0xffffff);
       scene.fog = null;
       setGridColors(0x888888, 0xcccccc);
-      container.style.background = "#f0f0f0";
+      container.style.background = "#ffffff";
     } else {
       scene.background = new THREE.Color(0x0a0a0f);
-      scene.fog = new THREE.FogExp2(0x0a0a0f, 0.04);
+      scene.fog = new THREE.FogExp2(0x0a0a0f, FOG_DENSITY);
       setGridColors(0x2a2e38, 0x1a1d24);
       container.style.background = "#0a0a0f";
     }
   };
 
+  const BOUND_CENTER = {
+    x: (VIEWER_BOUNDS.x.min + VIEWER_BOUNDS.x.max) / 2,
+    y: (VIEWER_BOUNDS.y.min + VIEWER_BOUNDS.y.max) / 2,
+    z: (VIEWER_BOUNDS.z.min + VIEWER_BOUNDS.z.max) / 2,
+  };
+  const BOUND_SPAN = Math.max(
+    VIEWER_BOUNDS.x.max - VIEWER_BOUNDS.x.min,
+    VIEWER_BOUNDS.y.max - VIEWER_BOUNDS.y.min,
+    VIEWER_BOUNDS.z.max - VIEWER_BOUNDS.z.min,
+    1,
+  );
   const PRESETS = {
-    default: { pos: [9, 9, 9], target: [0, 0, 0] },
-    top: { pos: [0, 22, 0.01], target: [0, 0, 0] },
-    front: { pos: [0, 2, 18], target: [0, 0, 0] },
-    side: { pos: [18, 2, 0], target: [0, 0, 0] },
+    default: { pos: CAMERA_CONFIG.position, target: CAMERA_CONFIG.target },
+    top: {
+      pos: [
+        BOUND_CENTER.x,
+        BOUND_CENTER.y + BOUND_SPAN * 1.25,
+        BOUND_CENTER.z + BOUND_SPAN * 0.001,
+      ],
+      target: [BOUND_CENTER.x, BOUND_CENTER.y, BOUND_CENTER.z],
+    },
+    front: {
+      pos: [
+        BOUND_CENTER.x,
+        BOUND_CENTER.y + BOUND_SPAN * 0.1,
+        VIEWER_BOUNDS.z.max + BOUND_SPAN * 0.9,
+      ],
+      target: [BOUND_CENTER.x, BOUND_CENTER.y, BOUND_CENTER.z],
+    },
+    side: {
+      pos: [
+        VIEWER_BOUNDS.x.max + BOUND_SPAN * 0.9,
+        BOUND_CENTER.y + BOUND_SPAN * 0.1,
+        BOUND_CENTER.z,
+      ],
+      target: [BOUND_CENTER.x, BOUND_CENTER.y, BOUND_CENTER.z],
+    },
   };
   window.setViewPreset = function () {
     const p =
@@ -467,16 +533,36 @@ block head %}
     controls.update();
   };
 
-  const GRID_UNIT = 0.25;
-  const CUBE_SIZE = 0.25;
-  const DOT_RADIUS = 0.05;
-  const BOX_COLOR = 0x4c8bf5;
+  const GRID_UNIT = VIEWER_CONFIG.grid.marker_size;
+  const MIN_MARKER_SIZE = Math.max(0.001, GRID_UNIT * 0.08);
+  // The historical viewer was designed around a 0.25-unit marker.  Scaling
+  // the plugin overlay defaults by the pack's marker size keeps them
+  // proportionate when the pack publishes inches instead of meters.
+  const UNIT_SCALE = GRID_UNIT / 0.25;
+  const CUBE_SIZE = GRID_UNIT;
+  const DOT_RADIUS = Math.max(MIN_MARKER_SIZE, GRID_UNIT * 0.2);
+  const OVERLAY_BOX_SIZE = GRID_UNIT * 2;
+  const OVERLAY_SPHERE_RADIUS = GRID_UNIT;
+  const CAMERA_FRUSTUM_DEPTH = GRID_UNIT * 4;
+  const CAMERA_POINT_RADIUS = Math.max(MIN_MARKER_SIZE, GRID_UNIT * 0.24);
+  const ROBOT_DEFAULTS = {
+    width: 0.76 * UNIT_SCALE,
+    height: 0.3 * UNIT_SCALE,
+    depth: 0.69 * UNIT_SCALE,
+  };
+  const BOX_COLOR = 0xe35205;
 
   function disposeMesh(obj) {
     if (obj.geometry) obj.geometry.dispose();
     if (obj.material) {
-      if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
-      else obj.material.dispose();
+      const materials = Array.isArray(obj.material)
+        ? obj.material
+        : [obj.material];
+      for (const mat of materials) {
+        const index = fatMats.indexOf(mat);
+        if (index !== -1) fatMats.splice(index, 1);
+        mat.dispose();
+      }
     }
     if (obj.children) {
       for (const c of obj.children.slice()) disposeMesh(c);
@@ -497,7 +583,7 @@ block head %}
   }
 
   function toViewer(px, py, pz) {
-    const [x, y, z] = robotToViewer(px, py, pz);
+    const [x, y, z] = robotToViewer(px, py, pz, AXIS_MAP);
     return new THREE.Vector3(x, y, z);
   }
 
@@ -517,24 +603,27 @@ block head %}
 
   function updateCubeMarker(mesh, o) {
     mesh.position.copy(toViewer(o.x, o.y, o.z));
-    // Object roll/pitch/yaw are robot-frame (R = Rz(yaw)*Ry(pitch)*Rx(roll), the
+    // Object roll/pitch/yaw are in the published frame (R = Rz(yaw)*Ry(pitch)*Rx(roll), the
     // order _matrix_to_euler decodes), so move them into the viewer frame as a
     // quaternion. A frame-swapped euler folds tilted objects into the wrong plane.
     mesh.quaternion.set(
-      ...robotToViewerQuat(o.roll || 0, o.pitch || 0, o.yaw || 0),
+      ...robotToViewerQuat(o.roll || 0, o.pitch || 0, o.yaw || 0, AXIS_MAP),
     );
     const wire = mesh.children.find(
       (c) => c.isLineSegments || c.isLineSegments2,
     );
     if (wire) {
-      wire.material.color.setHex(selectedId === o.id ? 0x2eff9e : 0xffffff);
+      wire.material.color.setHex(selectedId === o.id ? 0xff8a4c : 0xffffff);
       wire.material.opacity = selectedId === o.id ? 0.9 : 0.3;
     }
   }
 
   function makePlanarMarker(o) {
     const g = new THREE.Group();
-    const size = Math.max(0.02, (o.vis_meta && o.vis_meta.size) || GRID_UNIT);
+    const size = Math.max(
+      MIN_MARKER_SIZE,
+      (o.vis_meta && o.vis_meta.size) || GRID_UNIT,
+    );
     const planeGeo = new THREE.PlaneGeometry(size, size);
     const planeMat = new THREE.MeshStandardMaterial({
       color: 0xffaa00,
@@ -555,13 +644,16 @@ block head %}
     // same convention as updateCubeMarker: eulers are robot-frame ZYX, applied
     // as a quaternion so the tag tilts the way it actually tilts on the field
     g.quaternion.set(
-      ...robotToViewerQuat(o.roll || 0, o.pitch || 0, o.yaw || 0),
+      ...robotToViewerQuat(o.roll || 0, o.pitch || 0, o.yaw || 0, AXIS_MAP),
     );
-    const size = Math.max(0.02, (o.vis_meta && o.vis_meta.size) || GRID_UNIT);
+    const size = Math.max(
+      MIN_MARKER_SIZE,
+      (o.vis_meta && o.vis_meta.size) || GRID_UNIT,
+    );
     g.scale.setScalar(size / (g.userData.planarSize || size));
     const wire = g.children.find((c) => c.isLineSegments || c.isLineSegments2);
     if (wire) {
-      wire.material.color.setHex(selectedId === o.id ? 0x2eff9e : 0xffffff);
+      wire.material.color.setHex(selectedId === o.id ? 0xff8a4c : 0xffffff);
       wire.material.opacity = selectedId === o.id ? 0.9 : 0.5;
     }
   }
@@ -680,8 +772,17 @@ block head %}
 
   function parseColor(hex, fallback) {
     if (!hex) return fallback;
+    if (typeof hex === "number") {
+      return Number.isFinite(hex) ? hex : fallback;
+    }
+    if (typeof hex !== "string") return fallback;
     try {
-      return parseInt(hex.replace("#", ""), 16);
+      let digits = hex.replace(/^#/, "");
+      if (digits.length === 3) {
+        digits = digits.split("").map((c) => c + c).join("");
+      }
+      const value = parseInt(digits, 16);
+      return Number.isFinite(value) ? value : fallback;
     } catch {
       return fallback;
     }
@@ -691,11 +792,11 @@ block head %}
     box: {
       create(o) {
         const d = o.data || {};
-        const w = d.width || 0.5,
-          h = d.height || 0.5,
-          dep = d.depth || 0.5;
+        const w = d.width || OVERLAY_BOX_SIZE,
+          h = d.height || OVERLAY_BOX_SIZE,
+          dep = d.depth || OVERLAY_BOX_SIZE;
         const geo = new THREE.BoxGeometry(w, h, dep);
-        const col = parseColor(o.color, 0x4c8bf5);
+        const col = parseColor(o.color, 0xe35205);
         const mat = new THREE.MeshStandardMaterial({
           color: col,
           transparent: true,
@@ -710,7 +811,7 @@ block head %}
       update(mesh, o) {
         mesh.position.copy(toViewer(o.x || 0, o.y || 0, o.z || 0));
         mesh.quaternion.set(
-          ...robotToViewerQuat(o.roll || 0, o.pitch || 0, o.yaw || 0),
+          ...robotToViewerQuat(o.roll || 0, o.pitch || 0, o.yaw || 0, AXIS_MAP),
         );
       },
     },
@@ -718,9 +819,9 @@ block head %}
     sphere: {
       create(o) {
         const d = o.data || {};
-        const r = d.radius || 0.25;
+        const r = d.radius || OVERLAY_SPHERE_RADIUS;
         const geo = new THREE.SphereGeometry(r, 20, 20);
-        const col = parseColor(o.color, 0x4caf50);
+        const col = parseColor(o.color, 0xe35205);
         const mat = new THREE.MeshStandardMaterial({
           color: col,
           transparent: true,
@@ -733,59 +834,158 @@ block head %}
       update(mesh, o) {
         mesh.position.copy(toViewer(o.x || 0, o.y || 0, o.z || 0));
         mesh.quaternion.set(
-          ...robotToViewerQuat(o.roll || 0, o.pitch || 0, o.yaw || 0),
+          ...robotToViewerQuat(o.roll || 0, o.pitch || 0, o.yaw || 0, AXIS_MAP),
         );
       },
     },
 
+    // A connected path through a list of published-frame points. Used by
+    // predictive trackers such as FutureSeer to draw where a track is going.
+    polyline: {
+      create(o) {
+        const d = o.data || {};
+        const geo = new LineSegmentsGeometry();
+        const mat = trackFat(
+          new LineMaterial({
+            color: parseColor(o.color, 0x38bdf8),
+            transparent: true,
+            opacity: d.opacity == null ? 0.85 : d.opacity,
+            linewidth: d.width || 3,
+          }),
+        );
+        const mesh = new LineSegments2(geo, mat);
+        mesh.frustumCulled = false;
+        mesh.userData.pointKey = null;
+        this.update(mesh, o);
+        return mesh;
+      },
+      update(mesh, o) {
+        const d = o.data || {};
+        const source = d.points || [];
+        const positions = [];
+        for (let i = 0; i < source.length - 1; i++) {
+          const a = toViewer(source[i][0], source[i][1], source[i][2]);
+          const b = toViewer(
+            source[i + 1][0],
+            source[i + 1][1],
+            source[i + 1][2],
+          );
+          positions.push(a.x, a.y, a.z, b.x, b.y, b.z);
+        }
+        const key = positions.join(",");
+        if (mesh.userData.pointKey !== key) {
+          const geo = new LineSegmentsGeometry();
+          if (positions.length >= 6) geo.setPositions(positions);
+          mesh.geometry.dispose();
+          mesh.geometry = geo;
+          mesh.userData.pointKey = key;
+        }
+        const color = parseColor(o.color, 0x38bdf8);
+        if (mesh.material.color.getHex() !== color) {
+          mesh.material.color.setHex(color);
+        }
+        const width = d.width || 3;
+        if (mesh.material.linewidth !== width) {
+          mesh.material.linewidth = width;
+        }
+        const opacity = d.opacity == null ? 0.85 : d.opacity;
+        if (mesh.material.opacity !== opacity) {
+          mesh.material.opacity = opacity;
+        }
+      },
+    },
+
     camera: {
+      _buildFov(g, fov) {
+        // remove old frustum lines
+        const old = g.userData.frustum;
+        if (old) {
+          g.remove(old);
+          if (old.geometry) old.geometry.dispose();
+          if (old.material) old.material.dispose();
+        }
+        const d = CAMERA_FRUSTUM_DEPTH;
+        const half = Math.tan(((fov || 60) * Math.PI) / 180 / 2) * d;
+        const w = half;
+        const h = half * 0.75;
+        const corners = [
+          [-w, -h, d],
+          [w, -h, d],
+          [w, h, d],
+          [-w, h, d],
+        ];
+        const positions = [];
+        for (const c of corners) positions.push(0, 0, 0, c[0], c[1], c[2]);
+        for (let i = 0; i < 4; i++) {
+          const a = corners[i];
+          const b = corners[(i + 1) % 4];
+          positions.push(a[0], a[1], a[2], b[0], b[1], b[2]);
+        }
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute(
+          "position",
+          new THREE.Float32BufferAttribute(positions, 3),
+        );
+        const mat = new THREE.LineBasicMaterial({
+          color: 0xffaa00,
+          transparent: true,
+          opacity: 0.8,
+        });
+        const lines = new THREE.LineSegments(geo, mat);
+        g.add(lines);
+        g.userData.frustum = lines;
+        g.userData.fov = fov;
+      },
       create(o) {
         const g = new THREE.Group();
-        // body: small rectangular camera box, LONG along +Z (look direction),
-        // narrow side to side - like a Limelight/Lifecam body.
-        const bw = 0.15,
-          bh = 0.13,
-          bd = 0.28;
-        const bodyGeo = new THREE.BoxGeometry(bw, bh, bd);
-        const bodyMat = new THREE.MeshStandardMaterial({
-          color: 0x232732,
-          roughness: 0.55,
-          metalness: 0.35,
-        });
-        const body = new THREE.Mesh(bodyGeo, bodyMat);
-        body.castShadow = true;
-        body.add(
-          makeFatEdges(new THREE.EdgesGeometry(bodyGeo), 0xffffff, 0.55, 1.5),
+        // camera is just a point
+        const point = new THREE.Mesh(
+          new THREE.SphereGeometry(CAMERA_POINT_RADIUS, 12, 12),
+          new THREE.MeshBasicMaterial({ color: 0xffaa00 }),
         );
-        g.add(body);
-        // lens barrel on the front face (+Z)
-        const barrelGeo = new THREE.CylinderGeometry(0.045, 0.05, 0.05, 20);
-        const barrelMat = new THREE.MeshStandardMaterial({
-          color: 0x0d0f13,
-          roughness: 0.3,
-          metalness: 0.6,
-        });
-        const barrel = new THREE.Mesh(barrelGeo, barrelMat);
-        barrel.rotation.x = Math.PI / 2;
-        barrel.position.z = bd / 2 + 0.025;
-        g.add(barrel);
-        const glassGeo = new THREE.CircleGeometry(0.037, 24);
-        const glassMat = new THREE.MeshStandardMaterial({
-          color: 0xffffff,
-          emissive: 0xffffff,
-          emissiveIntensity: 0.35,
-          roughness: 0.15,
-          side: THREE.DoubleSide,
-        });
-        const glass = new THREE.Mesh(glassGeo, glassMat);
-        glass.position.z = bd / 2 + 0.055;
-        g.add(glass);
+        g.add(point);
+        this._buildFov(g, (o.data && o.data.fov) || 60);
+        this.update(g, o);
         return g;
       },
       update(g, o) {
         g.position.copy(toViewer(o.x || 0, o.y || 0, o.z || 0));
         g.quaternion.set(
-          ...robotToViewerQuat(o.roll || 0, o.pitch || 0, o.yaw || 0),
+          ...robotToViewerCameraQuat(
+            o.roll || 0,
+            o.pitch || 0,
+            o.yaw || 0,
+            AXIS_MAP,
+            VIEWER_CONFIG.frame.published_from_native,
+          ),
+        );
+        const fov = (o.data && o.data.fov) || 60;
+        if (g.userData.fov !== fov) this._buildFov(g, fov);
+      },
+    },
+
+    robot: {
+      create(o) {
+        const g = new THREE.Group();
+        const d = o.data || {};
+        const w = d.width || ROBOT_DEFAULTS.width;
+        const h = d.height || ROBOT_DEFAULTS.height;
+        const dep = d.depth || ROBOT_DEFAULTS.depth;
+        const geo = new THREE.BoxGeometry(w, h, dep);
+        const edges = new THREE.EdgesGeometry(geo);
+        const mat = new THREE.LineBasicMaterial({
+          color: parseColor(o.color, 0xe35205),
+          transparent: true,
+          opacity: 0.9,
+        });
+        const wire = new THREE.LineSegments(edges, mat);
+        g.add(wire);
+        return g;
+      },
+      update(g, o) {
+        g.position.copy(toViewer(o.x || 0, o.y || 0, o.z || 0));
+        g.quaternion.set(
+          ...robotToViewerQuat(o.roll || 0, o.pitch || 0, o.yaw || 0, AXIS_MAP),
         );
       },
     },
@@ -799,7 +999,7 @@ block head %}
       update(g, o) {
         g.position.copy(toViewer(o.x || 0, o.y || 0, o.z || 0));
         g.quaternion.set(
-          ...robotToViewerQuat(o.roll || 0, o.pitch || 0, o.yaw || 0),
+          ...robotToViewerQuat(o.roll || 0, o.pitch || 0, o.yaw || 0, AXIS_MAP),
         );
         const children = (o.data && o.data.children) || [];
         syncOverlayChildren(g, children);
@@ -893,7 +1093,7 @@ block head %}
     for (const o of overlays) {
       if (!o.id) continue;
       const label = o.label || o.type;
-      rows += `<tr class="obj-row" style="color:#4c8bf5"><td>${o.id}</td><td>${(o.x || 0).toFixed(2)}</td><td>${(o.y || 0).toFixed(2)}</td><td>${(o.z || 0).toFixed(2)}</td><td>-</td><td>${(((o.yaw || 0) * 180) / Math.PI).toFixed(1)}&deg;</td><td>-</td><td>${label}</td></tr>`;
+      rows += `<tr class="obj-row" style="color:var(--accent-strong)"><td>${o.id}</td><td>${(o.x || 0).toFixed(2)}</td><td>${(o.y || 0).toFixed(2)}</td><td>${(o.z || 0).toFixed(2)}</td><td>-</td><td>${(((o.yaw || 0) * 180) / Math.PI).toFixed(1)}&deg;</td><td>-</td><td>${label}</td></tr>`;
     }
     tbody.innerHTML =
       rows || '<tr><td colspan="8" class="empty-state">No detections</td></tr>';
@@ -922,11 +1122,11 @@ block head %}
     selectRowById(Number(id));
   });
 
-  const SCALE_MIN = -10;
-  const SCALE_MAX = 10;
+  const AXIS_SCALE = VIEWER_CONFIG.scale;
 
   function setAxisScale(axis, value) {
-    const v = Math.min(SCALE_MAX, Math.max(SCALE_MIN, value));
+    const cfg = AXIS_SCALE[axis];
+    const v = Math.min(cfg.max, Math.max(cfg.min, value));
     worldGroup.scale[axis] = v;
     const range = document.getElementById(`scale-${axis}-range`);
     const num = document.getElementById(`scale-${axis}-value`);
@@ -934,21 +1134,72 @@ block head %}
     num.value = v;
   }
 
+  function autoScaleView() {
+    worldGroup.updateMatrixWorld(true);
+    const bounds = new THREE.Box3();
+    for (const child of worldGroup.children) {
+      if (child.visible) bounds.expandByObject(child);
+    }
+
+    if (bounds.isEmpty()) {
+      controls.target.set(...CAMERA_CONFIG.target);
+      camera.position.set(...CAMERA_CONFIG.position);
+      camera.near = CAMERA_CONFIG.near;
+      camera.far = CAMERA_CONFIG.far;
+      camera.updateProjectionMatrix();
+      controls.update();
+      return;
+    }
+
+    const sphere = bounds.getBoundingSphere(new THREE.Sphere());
+    const aspect = Math.max(
+      renderer.domElement.clientWidth / Math.max(renderer.domElement.clientHeight, 1),
+      0.01,
+    );
+    const verticalFov = THREE.MathUtils.degToRad(camera.fov);
+    const horizontalFov = 2 * Math.atan(Math.tan(verticalFov / 2) * aspect);
+    const limitingFov = Math.max(0.01, Math.min(verticalFov, horizontalFov));
+    const radius = Math.max(sphere.radius, 0.01);
+    const distance = (radius / Math.sin(limitingFov / 2)) * 1.15;
+    const direction = camera.position.clone().sub(controls.target);
+    if (direction.lengthSq() < 1e-8) direction.set(1, 1, 1);
+    direction.normalize();
+
+    controls.target.copy(sphere.center);
+    camera.position.copy(sphere.center).addScaledVector(direction, distance);
+    camera.near = Math.max(0.001, distance - radius * 1.5);
+    camera.far = Math.max(CAMERA_CONFIG.far, distance + radius * 2);
+    camera.updateProjectionMatrix();
+    controls.update();
+  }
+
   function bindScale(axis) {
+    const cfg = AXIS_SCALE[axis];
     const range = document.getElementById(`scale-${axis}-range`);
     const num = document.getElementById(`scale-${axis}-value`);
+    for (const input of [range, num]) {
+      input.min = cfg.min;
+      input.max = cfg.max;
+      input.step = cfg.step;
+    }
+    range.value = cfg.default;
+    num.value = cfg.default;
+    worldGroup.scale[axis] = cfg.default;
     range.addEventListener("input", () =>
       setAxisScale(axis, parseFloat(range.value)),
     );
     num.addEventListener("change", () => {
       const v = parseFloat(num.value);
-      setAxisScale(axis, isFinite(v) ? v : 1);
+      setAxisScale(axis, isFinite(v) ? v : cfg.default);
     });
   }
 
   ["x", "y", "z"].forEach(bindScale);
+  document
+    .getElementById("auto-scale")
+    .addEventListener("click", autoScaleView);
   document.getElementById("scale-reset").addEventListener("click", () => {
-    ["x", "y", "z"].forEach((a) => setAxisScale(a, 1));
+    ["x", "y", "z"].forEach((a) => setAxisScale(a, AXIS_SCALE[a].default));
   });
 
   async function poll() {
@@ -970,7 +1221,7 @@ block head %}
       renderTable(objects, overlays);
     } catch (_) {}
   }
-  setInterval(poll, 200);
+  ispyPoll(poll, 200);
 
   window.addEventListener("resize", () => {
     camera.aspect = container.clientWidth / container.clientHeight;

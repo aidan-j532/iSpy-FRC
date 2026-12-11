@@ -5,11 +5,12 @@
 {% endblock %}
 {% block content %}
 <h1>System Health</h1>
+<p class="page-subtitle">Runtime, camera, plugin, and add-on health for the vision loop.</p>
 <div id="health-banner" class="vision-banner"></div>
 
 <div class="grid stats-grid">
   <div class="card stat-card"><div class="stat-label">FPS</div><div class="stat-value skeleton" id="h-fps">--</div></div>
-  <div class="card stat-card"><div class="stat-label">Vision</div><div class="stat-value skeleton" id="h-vis">--<span class="stat-unit">ms</span></div></div>
+  <div class="card stat-card"><div class="stat-label">Inference</div><div class="stat-value skeleton" id="h-vis">--<span class="stat-unit">ms</span></div></div>
   <div class="card stat-card"><div class="stat-label">Detections</div><div class="stat-value skeleton" id="h-det">--</div></div>
   <div class="card stat-card"><div class="stat-label">Loop stale</div><div class="stat-value skeleton" id="h-stale">--<span class="stat-unit">s</span></div></div>
   <div class="card stat-card"><div class="stat-label">Loop count</div><div class="stat-value skeleton" id="h-loops">--</div></div>
@@ -82,6 +83,12 @@ function advanceHealthCycle(ah) {
   }
 }
 
+function withPerformance(data) {
+  const ah = (data.addon_health || []).slice();
+  if (data.performance) ah.unshift(data.performance);
+  return ah;
+}
+
 function renderHealthTable(ah) {
   const el = document.getElementById('h-addon-health');
   if (!ah.length) {
@@ -140,17 +147,17 @@ async function refresh() {
           <span class="cam-meta">${c.frame_age_ms != null ? c.frame_age_ms + 'ms' : '--'}</span>
         </div>`).join('');
 
-    renderHealthTable(data.addon_health || []);
+    renderHealthTable(withPerformance(data));
 
     const plugins = data.plugins || [];
     document.getElementById('h-plugins').innerHTML = plugins.length === 0
       ? '<div class="empty-state">No plugins loaded</div>'
       : plugins.map(p => `
-        <div class="plugin-item" style="display:flex;align-items:center;gap:8px;padding:10px 12px;margin-bottom:6px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--bg-surface);">
+        <div class="plugin-item plugin-row">
           <span class="${statusDot(p.status)}"></span>
           <strong>${p.name}</strong>
           ${typeBadge(p.type)}
-          <span style="margin-left:auto;color:var(--text-dim);font-size:0.85rem;">${p.status}</span>
+          <span class="plugin-status">${p.status}</span>
         </div>`).join('');
   } catch (e) {
     console.error('Health refresh failed', e);
@@ -161,16 +168,14 @@ async function refresh() {
 async function refreshAddonStatus() {
   try {
     const data = await fetch('/api/health').then(r => r.json());
-    const ah = data.addon_health || [];
+    const ah = withPerformance(data);
     advanceHealthCycle(ah);
     renderHealthTable(ah);
   } catch (e) {
     console.error('Health status refresh failed', e);
   }
 }
-setInterval(refresh, 500);
-setInterval(refreshAddonStatus, 5000);
-refresh();
-refreshAddonStatus();
+ispyPoll(refresh, 500);
+ispyPoll(refreshAddonStatus, 5000);
 </script>
 {% endblock %}

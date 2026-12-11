@@ -1,6 +1,8 @@
 import json
 import logging
+import os
 import math
+import shlex
 import shutil
 import threading
 from pathlib import Path
@@ -8,6 +10,8 @@ from pathlib import Path
 import cv2
 from flask import Response, jsonify, render_template, request, send_file
 
+from iSpy import units as unit_packs
+from iSpy.config.iSpyConfig import unit_to_output
 from iSpy.core.rollback import (
     _LEGACY_SESSION,
     _PINNED_FILE,
@@ -20,15 +24,12 @@ from iSpy.core.rollback import (
     _sanitize_cam,
     _session_size,
     read_sidecar,
+    read_sidecar_header,
 )
 from iSpy.web.Backend.WebModule import WebModule
 
 logger = logging.getLogger(__name__)
 
-# a scrub through a segment asks for the same frames over and over, and an MJPG
-# avi is cheap to decode but not free - so both the open capture and the encoded
-# jpegs are held. everything here is process-wide and guarded by one lock.
-# reentrant because _encoded calls _capture_for while the caller holds it
 _CAPS = {}
 _FRAMES = {}
 _FRAME_ORDER = []
@@ -36,10 +37,11 @@ _CAPS_LOCK = threading.RLock()
 _MAX_CAPS = 4
 _MAX_FRAMES = 48
 
+_SEGMENT_FRAMES = {}
+_MAX_CACHED_SEGMENTS = 512
+
 _JPEG_QUALITY = 85
 
-# the rollback block is the recorder's, so the settings form is derived from its
-# own schema - the UI can never drift from what the recorder accepts
 _NUMERIC_SETTINGS = {
     "fps": float,
     "max_queue": int,
@@ -50,7 +52,6 @@ _NUMERIC_SETTINGS = {
 _TEXT_SETTINGS = ("data_dir",)
 _BOOL_SETTINGS = ("enabled",)
 
-# sanity floors, so a typo in the form cannot wedge the recorder
 _MINIMUMS = {
     "fps": 0.5,
     "max_queue": 1,
@@ -59,10 +60,39 @@ _MINIMUMS = {
     "max_total_mb": 1,
 }
 
-
 def _mb(num_bytes) -> float:
     return round(float(num_bytes or 0) / (1024 * 1024), 2)
 
+def _segment_sidecar(seg):
+    for path in seg["files"]:
+        if path.suffix.lower() == ".json":
+            return path
+    return None
+
+def _segment_frames(seg) -> int:
+    path = _segment_sidecar(seg)
+    if path is None:
+        return 0
+    try:
+        stat = path.stat()
+    except OSError:
+        return 0
+
+    key = str(path)
+    cached = _SEGMENT_FRAMES.get(key)
+    if cached is not None and (cached[0], cached[1]) == (stat.st_mtime_ns, stat.st_size):
+        return cached[2]
+
+    count = len(read_sidecar(path).get("records") or [])
+    if len(_SEGMENT_FRAMES) >= _MAX_CACHED_SEGMENTS:
+        for stale in [k for k in _SEGMENT_FRAMES if not Path(k).exists()]:
+            _SEGMENT_FRAMES.pop(stale, None)
+    _SEGMENT_FRAMES[key] = (stat.st_mtime_ns, stat.st_size, count)
+    return count
+
+def _segment_header(seg) -> dict:
+    path = _segment_sidecar(seg)
+    return read_sidecar_header(path) if path is not None else {}
 
 def _capture_for(path: Path):
     with _CAPS_LOCK:
@@ -70,20 +100,16 @@ def _capture_for(path: Path):
         if cap is not None:
             return cap
         while len(_CAPS) >= _MAX_CAPS:
-            _, old = _CAPS.popitem()
+            oldest = next(iter(_CAPS))
             try:
-                old.release()
+                _CAPS.pop(oldest).release()
             except Exception:
                 pass
         cap = cv2.VideoCapture(str(path))
         _CAPS[str(path)] = cap
         return cap
 
-
 def _release_tree(root: Path) -> None:
-    # windows will not unlink a file that is still open, so any cached capture
-    # for a segment inside this tree has to be closed before a delete. without
-    # this, deleting the session you are previewing silently fails
     prefix = str(root)
     with _CAPS_LOCK:
         for key in [k for k in _CAPS if k.startswith(prefix)]:
@@ -96,7 +122,6 @@ def _release_tree(root: Path) -> None:
             if key in _FRAME_ORDER:
                 _FRAME_ORDER.remove(key)
 
-
 def _encoded(path: Path, index: int):
     key = (str(path), int(index))
     hit = _FRAMES.get(key)
@@ -106,9 +131,6 @@ def _encoded(path: Path, index: int):
     cap = _capture_for(path)
     if cap is None or not cap.isOpened():
         return None
-    # a seek past the end, or a segment whose writer died mid-file, just means
-    # the frame is not there. do not fall back to frame 0 - that would silently
-    # show the wrong picture on a scrub
     if not cap.set(cv2.CAP_PROP_POS_FRAMES, int(index)):
         return None
     ok, frame = cap.read()
@@ -127,11 +149,7 @@ def _encoded(path: Path, index: int):
         _FRAMES.pop(_FRAME_ORDER.pop(0), None)
     return payload
 
-
 def _trim_pose(pose) -> dict:
-    # jsonify emits a bare NaN token, which is not valid JSON - res.json() then
-    # throws in the browser and the whole segment loads with an empty timeline.
-    # the EKF pose path can produce NaN, so every number is coerced here
     if not isinstance(pose, dict):
         return {}
 
@@ -144,10 +162,7 @@ def _trim_pose(pose) -> dict:
 
     return {"x": _f("x"), "y": _f("y"), "heading": _f("heading")}
 
-
 def _trim_detection(det: dict) -> dict:
-    # only what the player draws - the full record carries keypoints and rays
-    # that would bloat every scrub request
     def _f(k, default=0.0):
         try:
             v = det.get(k, default)
@@ -171,7 +186,6 @@ def _trim_detection(det: dict) -> dict:
         "vis_type": str(det.get("vis_type", "generic")),
     }
 
-
 class RollbackModule(WebModule):
     plugin_name = "rollback"
 
@@ -179,29 +193,27 @@ class RollbackModule(WebModule):
         super().__init__(context)
         self.logger = logging.getLogger(__name__)
         self._last_retention = None
-        # session.json is written once when a session opens and never changes
-        # after, so one read per session per process is enough
         self._session_meta_cache = {}
 
     def _session_meta(self, session) -> dict:
         key = session["name"]
-        if key in self._session_meta_cache:
-            return self._session_meta_cache[key]
+        path = session["path"] / _SESSION_FILE
         try:
-            raw = json.loads(
-                (session["path"] / _SESSION_FILE).read_text(encoding="utf-8")
-            )
+            stamp = path.stat().st_mtime_ns
+        except OSError:
+            stamp = None
+        hit = self._session_meta_cache.get(key)
+        if hit and hit[0] == stamp:
+            return hit[1]
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
             meta = raw if isinstance(raw, dict) else {}
         except (OSError, ValueError):
             meta = {}
-        self._session_meta_cache[key] = meta
+        self._session_meta_cache[key] = (stamp, meta)
         return meta
 
-    # lookups
-
     def _recorder(self):
-        # the live RollBack instance lives in vision.utilities, not in the web
-        # app, so live counters have to be asked for rather than held here
         vision = self.context.get("vision_instance")
         if vision is None:
             return None
@@ -219,8 +231,6 @@ class RollbackModule(WebModule):
         return Path(block.get("data_dir") or RollBack.config_schema()["data_dir"]["default"])
 
     def _find_session(self, name: str):
-        # resolved through _iter_sessions rather than joined from the URL, so a
-        # crafted name can never walk out of data_dir
         for session in _iter_sessions(self._data_dir()):
             if session["name"] == name:
                 return session
@@ -243,8 +253,6 @@ class RollbackModule(WebModule):
         for path in videos:
             if path.stem == wanted:
                 return path
-        # a legacy flat segment has one file and no cam list - the recorded
-        # camera name is unknown, so serve it under its own filename
         if len(videos) == 1 and not seg["cams"]:
             return videos[0]
         return None
@@ -253,28 +261,22 @@ class RollbackModule(WebModule):
         for path in seg["files"]:
             if path.suffix.lower() != ".json":
                 continue
-            # crash tolerant: a sidecar cut off mid-write still lists, and
-            # still plays back everything it managed to write
             return read_sidecar(path)
         return {}
 
     def _segment_payload(self, seg) -> dict:
-        sidecar = self._read_sidecar(seg)
-        records = sidecar.get("records")
-        records = records if isinstance(records, list) else []
+        header = _segment_header(seg)
+        frames = _segment_frames(seg)
         cams = seg["cams"] or [
             p.stem.split("_")[-1] for p in seg["files"] if p.suffix.lower() in _READ_EXTS
         ]
         return {
             "stem": seg["stem"],
             "cams": cams,
-            "frames": len(records),
-            "started": sidecar.get("started"),
-            "fps": sidecar.get("fps"),
-            "has_sidecar": bool(records),
-            # the open segment has no avi index yet and a cached capture never
-            # sees the frames still being appended, so the player must not offer
-            # it as scrubbable
+            "frames": frames,
+            "started": header.get("started"),
+            "fps": header.get("fps"),
+            "has_sidecar": bool(frames),
             "recording": seg["stem"] == self._open_stem(),
             "size_mb": _mb(sum(_file_size(p) for p in seg["files"])),
             "clips": [
@@ -286,14 +288,10 @@ class RollbackModule(WebModule):
         }
 
     def _open_stem(self):
-        # the segment the live recorder is writing to, if there is one. only the
-        # recorder knows which file is still open
         recorder = self._recorder()
         if recorder is None or not getattr(recorder, "_started", False):
             return None
         return getattr(recorder, "_stem", None)
-
-    # routes
 
     def register_routes(self, flask_app):
         flask_app.add_url_rule(
@@ -350,12 +348,7 @@ class RollbackModule(WebModule):
             self._delete,
             methods=["POST"],
         )
-        flask_app.add_url_rule(
-            "/api/rollback/<session_name>/replay",
-            "api_rollback_replay",
-            self._replay_command,
-            methods=["GET"],
-        )
+
         flask_app.add_url_rule(
             "/api/rollback/<session_name>/segment/<stem>",
             "api_rollback_segment",
@@ -374,8 +367,12 @@ class RollbackModule(WebModule):
             self._clip,
             methods=["GET"],
         )
-
-    # status and settings
+        flask_app.add_url_rule(
+            "/api/rollback/<session_name>/replay",
+            "api_rollback_replay",
+            self._replay_command,
+            methods=["GET"],
+        )
 
     def _status(self):
         data_dir = self._data_dir()
@@ -385,6 +382,10 @@ class RollbackModule(WebModule):
 
         recorder = self._recorder()
         config = self.context.get("config")
+        vision = self.context.get("vision_instance")
+        replay_mode = os.environ.get("ISPY_REPLAY_MODE") == "1" or bool(
+            getattr(vision, "replay_mode", False)
+        )
         block = config.get("rollback", {}) if config is not None else {}
         block = block if isinstance(block, dict) else {}
         max_total = float(block.get("max_total_mb", 2048) or 2048) * 1024 * 1024
@@ -413,11 +414,10 @@ class RollbackModule(WebModule):
             free = None
 
         return jsonify(
-            enabled=bool(block.get("enabled", True)),
+            enabled=bool(getattr(recorder, "_enabled", block.get("enabled", True))),
+            performance_off=bool(getattr(recorder, "_disabled_by_profile", False)),
+            replay_mode=replay_mode,
             recording=recording,
-            replay_mode=bool(
-                getattr(self.context.get("vision_instance"), "replay_mode", False)
-            ),
             data_dir=str(data_dir),
             session=session,
             counters=counters,
@@ -433,6 +433,26 @@ class RollbackModule(WebModule):
             if getattr(recorder, "_queue", None) is not None
             else 0,
         )
+
+    def _replay_command(self, session_name):
+        session = self._find_session(session_name)
+        if session is None:
+            return jsonify(error="Session not found"), 404
+        segments = _iter_segments(session["path"])
+        cameras = []
+        for segment in segments:
+            for camera in self._segment_cams(segment):
+                if camera not in cameras:
+                    cameras.append(camera)
+        camera = request.args.get("cam", "").strip()
+        if camera and camera not in cameras:
+            return jsonify(error="Camera not found in session"), 404
+        if not camera and cameras:
+            camera = cameras[0]
+        args = ["ispy-boot", "--replay", str(session["path"])]
+        if camera:
+            args.extend(["--replay-cam", camera])
+        return jsonify(command=" ".join(shlex.quote(arg) for arg in args))
 
     def _settings_get(self):
         config = self.context.get("config")
@@ -501,14 +521,9 @@ class RollbackModule(WebModule):
             payload["rejected"] = rejected
         return jsonify(payload)
 
-    # sessions
-
     def _session_row(self, session) -> dict:
         path = session["path"]
         started = session.get("started")
-        # the cameras, version and unit all live in session.json - reading them
-        # from there is what kept _session_row from having to parse every
-        # sidecar in the session just to label the row
         meta = self._session_meta(session)
         segments = _iter_segments(path)
         return {
@@ -521,10 +536,7 @@ class RollbackModule(WebModule):
             "unit": meta.get("unit", "frc"),
             "cameras": sorted(meta.get("cameras", {}) or {}),
             "segments": len(segments),
-            "frames": sum(
-                len(self._read_sidecar(seg).get("records") or [])
-                for seg in segments
-            ),
+            "frames": sum(_segment_frames(seg) for seg in segments),
             "size_mb": _mb(_session_size(session)),
         }
 
@@ -544,9 +556,6 @@ class RollbackModule(WebModule):
         return jsonify(session=row)
 
     def _prune(self):
-        # the same oldest-unpinned-first walk the recorder does when it opens a
-        # segment, but run on demand from the tab. the recorder keeps its own
-        # copy so its rotation path stays independent of the web app
         data_dir = self._data_dir()
         config = self.context.get("config")
         block = config.get("rollback", {}) if config is not None else {}
@@ -565,7 +574,6 @@ class RollbackModule(WebModule):
                 break
             if session["name"] == active or session["pinned"]:
                 continue
-            # same as the delete endpoint: an open capture would block the rmtree
             _release_tree(session["path"])
             if not _delete_session(session):
                 continue
@@ -619,29 +627,12 @@ class RollbackModule(WebModule):
         active = session_name == getattr(recorder, "_session_name", None)
         if active:
             return jsonify(error="That is the session being recorded right now"), 400
-        # the player may be holding this session's segments open right now
         _release_tree(session["path"])
         if not _delete_session(session):
             return jsonify(error="Could not delete the session"), 500
         self._session_meta_cache.pop(session_name, None)
         self.logger.info("Deleted session %s from the web UI", session_name)
         return jsonify(success=True)
-
-    def _replay_command(self, session_name):
-        # replay has to be a separate process: it swaps the camera stack for a
-        # recording. starting one in here would hand the live robot a video
-        # feed, which is exactly what the replay guards exist to prevent
-        session = self._find_session(session_name)
-        if session is None:
-            return jsonify(error="Session not found"), 404
-        path = session["path"]
-        return jsonify(
-            success=True,
-            path=str(path),
-            command=f'ispy-boot --replay "{path}"',
-        )
-
-    # playback
 
     def _segment(self, session_name, stem):
         session = self._find_session(session_name)
@@ -674,22 +665,63 @@ class RollbackModule(WebModule):
                         )
                         if trimmed is not None
                     ],
-                    "p": _trim_pose(rec.get("robot_pose")),
+                    "p": _trim_pose(rec.get("reference_pose")),
                 }
             )
 
-        row = self._session_row(session)
+        meta = self._session_meta(session)
         return jsonify(
             segment=self._segment_payload(seg),
             timeline=timeline,
-            cameras=row["cameras"],
+            cameras=sorted(meta.get("cameras", {}) or {}),
             camera_meta=(self._camera_meta(session) or {}),
-            unit=row["unit"],
+            unit=meta.get("unit", "frc"),
         )
 
     def _camera_meta(self, session) -> dict:
-        cams = self._session_meta(session).get("cameras")
-        return cams if isinstance(cams, dict) else {}
+        meta = self._session_meta(session)
+        cams = meta.get("cameras")
+        if not isinstance(cams, dict):
+            return {}
+        unit = meta.get("unit", "frc")
+        out = {}
+        for name, cfg in cams.items():
+            if not isinstance(cfg, dict):
+                continue
+            entry = dict(cfg)
+            try:
+                native_x, native_y, native_h = (
+                    unit_packs.native_point_from_published_input(
+                        (
+                            float(entry.get("x") or 0),
+                            float(entry.get("y") or 0),
+                            float(entry.get("height") or 0),
+                        ),
+                        unit,
+                    )
+                )
+                scale = unit_packs.inches_to_output(unit)
+                entry["x"], entry["y"], entry["height"] = (
+                    native_x * scale,
+                    native_y * scale,
+                    native_h * scale,
+                )
+            except (TypeError, ValueError):
+                for key in ("x", "y", "height"):
+                    try:
+                        entry[key] = unit_to_output(float(entry.get(key) or 0), unit)
+                    except (TypeError, ValueError):
+                        entry[key] = 0.0
+            try:
+                entry["yaw"], entry["pitch"] = unit_packs.native_camera_angles(
+                    unit,
+                    float(entry.get("yaw") or 0),
+                    float(entry.get("pitch") or 0),
+                )
+            except (TypeError, ValueError):
+                pass
+            out[name] = entry
+        return out
 
     def _resolve_video(self, session_name, stem, cam):
         session = self._find_session(session_name)
@@ -727,9 +759,9 @@ class RollbackModule(WebModule):
             return err
         return send_file(str(path), as_attachment=True, download_name=path.name)
 
-
 def _file_size(path: Path) -> int:
     try:
         return path.stat().st_size
     except OSError:
         return 0
+
