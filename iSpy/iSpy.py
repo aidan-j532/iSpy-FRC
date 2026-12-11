@@ -57,6 +57,7 @@ class iSpy:
         self.cameras = cameras
 
         self.shutdown_event = threading.Event()
+        self.restart_requested = False
         self.pause_event = threading.Event()
         self._replay_compare = None
         os.makedirs("Outputs", exist_ok=True)
@@ -307,6 +308,10 @@ class iSpy:
             "reload_camera was removed - camera settings require a vision "
             "restart to take effect."
         )
+
+    def request_restart(self):
+        self.restart_requested = True
+        self._handle_shutdown()
 
     def _handle_shutdown(self):
         if self.shutdown_event.is_set():

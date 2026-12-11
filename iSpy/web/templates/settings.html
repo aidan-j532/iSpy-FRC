@@ -82,6 +82,22 @@ block content %}
 
   <div class="settings-section">
     <h3>Performance</h3>
+    <div class="form-row">
+      <span class="form-label">ONNX backend</span>
+      <select class="form-input" data-key="onnx_backend" data-restart="true">
+        <option value="auto">Automatic</option>
+        <option value="cpu">CPU</option>
+        <option value="coreml">Apple CoreML + CPU fallback</option>
+      </select>
+      <span class="restart-badge" style="display:none">restart required</span>
+    </div>
+    <div class="form-row">
+      <span class="form-label">ONNX CPU threads</span>
+      <input class="form-input" type="number" data-key="onnx_cpu_threads" data-restart="true" min="0" max="256" step="1" placeholder="0" />
+      <span class="restart-badge" style="display:none">restart required</span>
+    </div>
+    <p class="text-dim text-sm">0 = automatic. A positive number sets CPU threads per ONNX camera model, including CPU fallback when CoreML is selected. Save, then use Restart iSpy in the sidebar. CoreML may take longer on its first start, and some operations may still run on CPU.</p>
+    <p id="onnx-runtime-status" class="text-dim text-sm" role="status"></p>
 
     <div class="form-row">
       <span
@@ -937,6 +953,22 @@ block content %}
     }
   }
 
+  async function loadOnnxRuntime() {
+    const target = document.getElementById('onnx-runtime-status');
+    try {
+      const response = await fetch('/api/settings/onnx', {cache: 'no-store'});
+      if (!response.ok) throw new Error('Unavailable');
+      const status = await response.json();
+      const names = {CoreMLExecutionProvider: 'CoreML', CPUExecutionProvider: 'CPU'};
+      const sessions = status.sessions.map(session => `${session.name}: ${session.providers.map(p => names[p] || p).join(' → ')} · ${session.cpu_threads} CPU threads`);
+      target.textContent = sessions.length ? `Active runtime — ${sessions.join('; ')}` : 'No ONNX camera model is active.';
+      if (!status.available_providers.includes('CoreMLExecutionProvider')) target.textContent += ' CoreML is unavailable in the installed runtime; selecting it will use CPU.';
+    } catch (_) {
+      target.textContent = 'Runtime status unavailable.';
+    }
+  }
+  loadOnnxRuntime();
+  window.addEventListener('ispy:reconnected', loadOnnxRuntime);
   load();
   loadAbout();
 </script>

@@ -113,6 +113,11 @@ class VisionPipeline(Camera, VisionBase):
         except Exception:
             pass
 
+        try:
+            rate = self.capture_fps_status()
+            metrics.append({"label": "Capture FPS", "value": f"{rate['measured_capture_fps']} / {rate['requested_capture_fps']} requested"})
+        except (AttributeError, TypeError):
+            pass
         return {
             "color": color,
             "state": status,

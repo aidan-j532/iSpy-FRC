@@ -88,6 +88,7 @@ _SETTING_ALIASES = {"quantized": "quantize", "auto_opt": "optimize"}
 # image tuning knobs (sliders in the camera lightbox). these live on the cam
 # entry like the other capture keys; the live Camera applies them immediately
 _TUNING_KEYS = (
+    "label_text_scale",
     "brightness",
     "contrast",
     "saturation",
@@ -98,6 +99,7 @@ _TUNING_KEYS = (
     "gain",
 )
 _TUNING_DEFAULTS = {
+    "label_text_scale": 1.0,
     "brightness": 0,
     "contrast": 0,
     "saturation": 0,
@@ -1015,14 +1017,23 @@ class CamerasModule(WebModule):
                 cleaned[k] = data[k]
         if not cleaned:
             return jsonify(error="No tuning values provided"), 400
+        if "label_text_scale" in cleaned and cleaned["label_text_scale"] is not None:
+            from iSpy.vision.label_style import label_text_scale
+            try:
+                cleaned["label_text_scale"] = label_text_scale(cleaned["label_text_scale"])
+            except ValueError as exc:
+                return jsonify(error=str(exc)), 400
+        previous = self._tuning_values(entry)
+        cleaned = {key: value for key, value in cleaned.items() if value is None or value != previous.get(key)}
         for k, v in cleaned.items():
             if v is None:
                 entry.pop(k, None)
             else:
                 entry[k] = v
         config = self.context["config"]
-        config.set("camera_configs", cams)
-        config.save()
+        if cleaned:
+            config.set("camera_configs", cams)
+            config.save()
         cam = self._live_cam_for(key, cam_name)
         if cam is not None and hasattr(cam, "set_image_adjustments"):
             try:
@@ -1854,6 +1865,12 @@ class CamerasModule(WebModule):
 
     def _add_camera(self):
         data = request.get_json(force=True) or {}
+        if "capture_fps" in data:
+            from iSpy.vision.Cameras.capture_rate import capture_rate
+            try:
+                data["capture_fps"] = capture_rate(data["capture_fps"])
+            except ValueError as exc:
+                return jsonify(error=str(exc)), 400
         name = data.get("name")
         device_id = data.get("device_id")
         source = data.get("source")
@@ -1970,6 +1987,12 @@ class CamerasModule(WebModule):
 
     def _update_camera(self, cam_name):
         data = request.get_json(force=True) or {}
+        if "capture_fps" in data:
+            from iSpy.vision.Cameras.capture_rate import capture_rate
+            try:
+                data["capture_fps"] = capture_rate(data["capture_fps"])
+            except ValueError as exc:
+                return jsonify(error=str(exc)), 400
         config = self.context["config"]
         cams, entry_key, entry = self._find_camera_entry(cam_name)
         if entry is None:
@@ -2126,6 +2149,8 @@ class CamerasModule(WebModule):
                     else "object_detection"
                 )
                 inst = self.live_cameras.get(n)
+                if inst is not None and hasattr(inst, "capture_fps_status"):
+                    payload.update(inst.capture_fps_status())
                 if inst is not None and hasattr(inst, "is_ready"):
                     try:
                         ready, _ = inst.is_ready()
@@ -2242,7 +2267,9 @@ class CamerasModule(WebModule):
         )
 
     def _generate(self, camera_name):
-        target_interval = 1.0 / 20
+        from iSpy.vision.Cameras.capture_rate import preview_rate
+        _, _, entry = self._find_camera_entry(camera_name)
+        target_interval = 1.0 / preview_rate(entry)
         last_frame_time = time.monotonic()
         try:
             while True:

@@ -13,6 +13,8 @@ _RESTART_REQUIRED_KEYS = {
     "camera_configs",
     "device",
     "num_gpus",
+    "onnx_cpu_threads",
+    "onnx_backend",
 }
 
 
@@ -31,6 +33,7 @@ class SettingsModule(WebModule):
     plugin_name = "settings"
 
     def register_routes(self, flask_app):
+        flask_app.add_url_rule("/api/settings/onnx", "api_settings_onnx", self._onnx_runtime)
         flask_app.add_url_rule(
             "/settings", "settings_page", lambda: render_template("settings.html")
         )
@@ -77,6 +80,24 @@ class SettingsModule(WebModule):
             "/api/settings/import", "api_settings_import", self._import, methods=["POST"]
         )
 
+    def _onnx_runtime(self):
+        import os
+        import onnxruntime as ort
+
+        sessions = []
+        for camera in self.context.get("cameras", []):
+            model = getattr(camera, "model", None)
+            if getattr(model, "model_type", None) == "onnx":
+                session = model.model
+                sessions.append({
+                    "name": camera.config.get("name", str(camera.source)),
+                    "providers": session.get_providers(),
+                    "cpu_threads": session.get_session_options().intra_op_num_threads,
+                })
+        response = jsonify(available_providers=ort.get_available_providers(), cpu_count=os.cpu_count(), sessions=sessions)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
     def _export(self):
         config = self.context["config"]
         export_data = copy.deepcopy(config.config)
@@ -91,6 +112,9 @@ class SettingsModule(WebModule):
             if not isinstance(data, dict) or "camera_configs" not in data:
                 return jsonify(error="Not an iSpy config export (missing camera_configs)"), 400
             config = self.context["config"]
+            from iSpy.vision.onnx_options import validate_onnx_settings
+
+            validate_onnx_settings({**config.config, **data})
             config._update_config(data)
             config.save()
             return jsonify(success=True, config=config.config)
@@ -169,6 +193,9 @@ class SettingsModule(WebModule):
             config = self.context["config"]
 
             config_data = data.get("config", data)
+            from iSpy.vision.onnx_options import validate_onnx_settings
+
+            validate_onnx_settings({**config.config, **config_data})
             frontend_restart_keys = set(data.get("restart_keys", []))
 
             old_config = copy.deepcopy(config.config)

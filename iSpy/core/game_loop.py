@@ -59,6 +59,11 @@ def main(config=None):
         config = iSpyConfig(str(config_path))
     vision = iSpy(config)
     vision.run()
+    if vision.restart_requested is True:
+        logging.shutdown()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os.execv(sys.executable, [sys.executable, "-m", "iSpy.core.game_loop"])
 
 
 if __name__ == "__main__":

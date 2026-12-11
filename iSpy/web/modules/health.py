@@ -77,6 +77,7 @@ class HealthModule(WebModule):
                         "source": str(getattr(cam, "source", "?")),
                         "ok": ok,
                         "frame_age_ms": round(age * 1000, 1),
+                        **(cam.capture_fps_status() if hasattr(cam, "capture_fps_status") else {}),
                     }
                 )
                 all_ok = all_ok and ok

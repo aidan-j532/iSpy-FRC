@@ -363,7 +363,7 @@ const camModal = {
 
 const COMMON_SECTIONS = [
   { title: 'Mount & Location', fields: ['x', 'y', 'height', 'yaw', 'pitch'] },
-  { title: 'Capture', fields: ['subsystem', 'grayscale', 'exposure_time', 'gain', 'fps_cap'] },
+  { title: 'Capture', fields: ['subsystem', 'grayscale', 'capture_fps', 'exposure_time', 'gain', 'fps_cap'] },
 ];
 
 const _UNIT_LABELS = { inch:'in', inches:'in', foot:'ft', feet:'ft', meter:'m', meters:'m', centimeter:'cm', centimeters:'cm', frc:'in' };
@@ -400,6 +400,7 @@ const COMMON_FIELDS = {
   exposure_time: { label: 'Exposure', type: 'number', step: 1, unit: '\u00b5s', nullable: true, help: 'Fixed exposure in microseconds. Leave empty for the camera default.' },
   gain: { label: 'Gain', type: 'number', step: 1, nullable: true, help: 'Fixed sensor gain. Leave empty for the camera default.' },
   fps_cap: { label: 'FPS cap', type: 'number', step: 1, nullable: true, help: 'Hard cap on capture framerate. Leave empty for uncapped.' },
+  capture_fps: { label: 'Capture FPS', type: 'select', options: ['30', '60', '100'], default: '30', help: 'Request 30, 60, or 100 FPS capture and preview. High-speed USB cameras must support the selected rate at their capture resolution. Delivered FPS is shown on the camera card and Health page. Restart to apply.' },
 };
 
 function humanizePipelineName(name) {
@@ -1025,7 +1026,6 @@ function renderSourceSection(cameraType) {
       const field = buildField('device', COMMON_FIELDS.device, 'common');
       newRow.appendChild(field);
       newRow.dataset.fieldKey = 'device';
-      populateDevices().then(() => initSettingsFlow());
     }
   } else if (cameraType === 'tello') {
     // Text input for Tello UDP source
@@ -1040,6 +1040,9 @@ function renderSourceSection(cameraType) {
     }
   }
   holder.insertBefore(newRow, camTypeRow.nextElementSibling);
+  if (cameraType === 'opencv' && camModal.mode === 'add') {
+    populateDevices().then(() => initSettingsFlow());
+  }
 
   // tello_* keys were in COMMON_FIELDS and saved top-level but never rendered, so
   // the defaults werent editable from the ui. re-render drops it so the stepped flow stays sane
@@ -1345,6 +1348,7 @@ function fillCommonValues() {
   setFieldValue('exposure_time', src.exposure_time);
   setFieldValue('gain', src.gain);
   setFieldValue('fps_cap', src.fps_cap);
+  setFieldValue('capture_fps', src.capture_fps ?? 30);
   if (camModal.mode === 'edit') {
     setFieldValue('source', src.source ?? '');
     setFieldValue('name', src.name ?? '');
@@ -1404,6 +1408,7 @@ async function submitCameraModal() {
     if (v != null) payload[k] = v;
   });
   payload.grayscale = !!readField('grayscale');
+  payload.capture_fps = Number(readField('capture_fps') || 30);
   ['exposure_time', 'gain', 'fps_cap'].forEach(k => {
     const v = readField(k);
     payload[k] = (v === '' || v == null) ? null : Number(v);
@@ -1717,7 +1722,10 @@ function updateCameraFooter(card, cam) {
     if (footer) footer.remove();
     return;
   }
-  const status = cam.status ?? 'unknown';
+  let status = cam.status ?? 'unknown';
+  if (cam.measured_capture_fps != null) {
+    status += ` · ${cam.measured_capture_fps} FPS captured (${cam.requested_capture_fps} requested)`;
+  }
   if (!footer) {
     footer = document.createElement('div');
     footer.className = 'camera-footer';
@@ -1883,6 +1891,7 @@ function exitLightboxMax() {
 
 // camera image tuning - applies to the live feed and autosaves
 const TUNING_FIELDS = {
+  label_text_scale: { label: 'Object label size', type: 'slider', min: 0.5, max: 4, step: 0.1, default: 1.0, unit: '×', help: 'Size of the object name and confidence text. 1× is the default; applies live and saves for this camera.' },
   brightness: { label: 'Brightness', type: 'slider', min: -100, max: 100, step: 1, default: 0, help: 'Additive brightness offset.' },
   contrast: { label: 'Contrast', type: 'slider', min: -100, max: 100, step: 1, default: 0, help: 'Multiplicative contrast.' },
   saturation: { label: 'Saturation', type: 'slider', min: -100, max: 100, step: 1, default: 0, help: 'Color saturation boost / drain.' },

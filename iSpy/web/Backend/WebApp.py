@@ -1,6 +1,10 @@
 import logging
+import os
+import threading
+import uuid
 from pathlib import Path
-from flask import Flask, jsonify, render_template
+from flask import Flask, jsonify, render_template, request
+from werkzeug.serving import make_server
 
 from iSpy import __version__
 from iSpy.web.modules.dashboard import DashboardModule
@@ -34,6 +38,10 @@ class iSpyWebApp:
     def __init__(self, cameras, config):
         self.logger = logging.getLogger(__name__)
         self.config = config
+        self._runtime_id = uuid.uuid4().hex
+        self._restart_lock = threading.Lock()
+        self._restart_pending = False
+        self._server = None
 
         self.flask_app = Flask(
             __name__,
@@ -52,6 +60,8 @@ class iSpyWebApp:
         }
 
         self.context = context
+        self.flask_app.add_url_rule("/api/runtime", "runtime", self._runtime)
+        self.flask_app.add_url_rule("/api/restart", "restart", self._restart, methods=["POST"])
 
         self.modules: dict[str, WebModule] = {
             "cameras": CamerasModule(context),
@@ -86,6 +96,30 @@ class iSpyWebApp:
             "/api/version", "api_version", lambda: jsonify(version=_get_version())
         )
 
+    def _runtime(self):
+        response = jsonify(runtime_id=self._runtime_id, restarting=self._restart_pending)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    def _restart(self):
+        # JSON plus same-origin validation prevents a foreign page from
+        # triggering a local restart through a form or cross-origin fetch.
+        origin = request.headers.get("Origin")
+        if not request.is_json or (origin and origin.rstrip("/") != request.host_url.rstrip("/")):
+            return jsonify(error="Restart requires a same-origin JSON request"), 403
+        vision = self.context.get("vision_instance")
+        if vision is None:
+            return jsonify(error="iSpy is still starting"), 503
+        if vision.replay_mode:
+            return jsonify(error="Stop replay before restarting iSpy"), 409
+        with self._restart_lock:
+            if not self._restart_pending:
+                self._restart_pending = True
+                timer = threading.Timer(0.75, vision.request_restart)
+                timer.daemon = True
+                timer.start()
+        return jsonify(success=True, runtime_id=self._runtime_id, restarting=True), 202
+
     def update(self, frame_data: dict):
         for name, mod in self.modules.items():
             try:
@@ -107,7 +141,16 @@ class iSpyWebApp:
 
     def run(self, host="0.0.0.0", port=5000):
         self.start()
-        self.flask_app.run(host=host, port=port, threaded=True)
+        host = os.environ.get("ISPY_WEB_HOST", host)
+        port = int(os.environ.get("ISPY_WEB_PORT", port))
+        server = make_server(host, port, self.flask_app, threaded=True)
+        server.socket.set_inheritable(False)
+        self._server = server
+        try:
+            server.serve_forever()
+        finally:
+            server.server_close()
+            self._server = None
 
     def start(self):
         for name, mod in self.modules.items():
@@ -123,6 +166,9 @@ class iSpyWebApp:
                 mod.stop()
             except Exception:
                 self.logger.exception("Error stopping web module")
+        if self._server is not None:
+            self._server.shutdown()
+            self._server.server_close()
 
 
 def create_app(cameras, config) -> iSpyWebApp:
