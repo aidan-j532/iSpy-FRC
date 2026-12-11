@@ -1,0 +1,38 @@
+{
+  "lockfileVersion": 2,
+  "configVersion": 1,
+  "workspaces": {
+    "": {
+      "dependencies": {
+        "@webviewjs/webview": "0.6.0",
+      },
+    },
+  },
+  "packages": {
+    "@webviewjs/webview": ["@webviewjs/webview@0.6.0", "", { "optionalDependencies": { "@webviewjs/webview-android-arm-eabi": "0.6.0", "@webviewjs/webview-android-arm64": "0.6.0", "@webviewjs/webview-darwin-arm64": "0.6.0", "@webviewjs/webview-darwin-x64": "0.6.0", "@webviewjs/webview-freebsd-x64": "0.6.0", "@webviewjs/webview-linux-arm-gnueabihf": "0.6.0", "@webviewjs/webview-linux-arm64-gnu": "0.6.0", "@webviewjs/webview-linux-ia32-gnu": "0.6.0", "@webviewjs/webview-linux-x64-gnu": "0.6.0", "@webviewjs/webview-win32-arm64-msvc": "0.6.0", "@webviewjs/webview-win32-ia32-msvc": "0.6.0", "@webviewjs/webview-win32-x64-msvc": "0.6.0" }, "bin": { "webview": "cli/index.mjs", "webviewjs": "cli/index.mjs" } }, "sha512-W3FAOz5UP8tuvPG5N58JcqX9NB3rcAGHpS9g3+qxpzvLFlueypu+XfLhBB9hXEgzRR8D6zMVier1TDuPWs6oZg=="],
+
+    "@webviewjs/webview-android-arm-eabi": ["@webviewjs/webview-android-arm-eabi@0.6.0", "", { "os": "android", "cpu": "arm" }, "sha512-woP0b8Ol4u2lxgPrmihvDbOfVEJtL2wW92zSOcOAWnwiQg+FYhsnfeIIkrgMnfpMYh+eOsrf/0XXtuVThzkfog=="],
+
+    "@webviewjs/webview-android-arm64": ["@webviewjs/webview-android-arm64@0.6.0", "", { "os": "android", "cpu": "arm64" }, "sha512-s1h75PLT1v0LeOdOVqLBVMFgpxhxGd+7dMHjk1EtrK0yWINFONDGAz/aS3p3nST1caG2Wh40Osn219bjELWCaw=="],
+
+    "@webviewjs/webview-darwin-arm64": ["@webviewjs/webview-darwin-arm64@0.6.0", "", { "os": "darwin", "cpu": "arm64" }, "sha512-rIzW/ie38uLGPCVbdY6I7VDE8dr00EB6lqEcGRHeSc1mOl92tABGJTkcSyqNb+yW3OuvBwvH/eWRJwjDrg4zFw=="],
+
+    "@webviewjs/webview-darwin-x64": ["@webviewjs/webview-darwin-x64@0.6.0", "", { "os": "darwin", "cpu": "x64" }, "sha512-4Bh3aKQfik7AZhK8TKGNkMQTpCUvVTKVqWGKkq9vQyl6HQP0q5+iW+LJT1Wlehpad9MNvaW/9VfXwyWDlq9HvQ=="],
+
+    "@webviewjs/webview-freebsd-x64": ["@webviewjs/webview-freebsd-x64@0.6.0", "", { "os": "freebsd", "cpu": "x64" }, "sha512-ehTXfKsVSV7FjsM8I3kLqYfIiZ8AOvzJh1ozmDo8TWUPPe1qivUAgTAQXoQxG1oCs4rYwBIUAJ+YbsL8/KqRGQ=="],
+
+    "@webviewjs/webview-linux-arm-gnueabihf": ["@webviewjs/webview-linux-arm-gnueabihf@0.6.0", "", { "os": "linux", "cpu": "arm" }, "sha512-M1TgXTTRzqcsFf6G/c1lrJ1ZalFSOAjUegHpVZNqaoWSx3daLEdjwsn8ULHtjJbIbr2dGWH2mrQsA689ViyVEQ=="],
+
+    "@webviewjs/webview-linux-arm64-gnu": ["@webviewjs/webview-linux-arm64-gnu@0.6.0", "", { "os": "linux", "cpu": "arm64", "libc": "glibc" }, "sha512-iFNqgjyexw32/ayc8vrE98BrBi2Iml+dpkvcPXcGlWVhCOr+p007BlWH9eyiNzPtwFxGPBh3u0LCmKxUStHBtw=="],
+
+    "@webviewjs/webview-linux-ia32-gnu": ["@webviewjs/webview-linux-ia32-gnu@0.6.0", "", { "os": "linux", "cpu": "ia32", "libc": "glibc" }, "sha512-U0LFmUrSBj5LUpeYKZ/UxILEHlVH9Fwvs9TYw9GfLL1fDlp9towO99JwqmNcePDew+JyQRzrB7WISYA2kw0A0Q=="],
+
+    "@webviewjs/webview-linux-x64-gnu": ["@webviewjs/webview-linux-x64-gnu@0.6.0", "", { "os": "linux", "cpu": "x64", "libc": "glibc" }, "sha512-ZDBjIpE1nJcrGQFrRos1WchqNsFsuuOOToagFGNpj0iBbLlPSiEDICUBTkHbLN/05568dutbaGvGT1bGmbn3Tg=="],
+
+    "@webviewjs/webview-win32-arm64-msvc": ["@webviewjs/webview-win32-arm64-msvc@0.6.0", "", { "os": "win32", "cpu": "arm64" }, "sha512-Yw1sTMkxn/zD0VZ/FGEzSjzGHyXPJK/FtlPb4+20tMVH24uzScyu3Pkl1YmiSALS2BU9d6Fyy4SvVdgopBvyfA=="],
+
+    "@webviewjs/webview-win32-ia32-msvc": ["@webviewjs/webview-win32-ia32-msvc@0.6.0", "", { "os": "win32", "cpu": "ia32" }, "sha512-eyV+pGIys62KhLM9xuqutGITSd2c/fzK0k4sA6E67jKSYuAoayqlNBgFJi0PxFe211Lvg1ue64/y666JbtZx5w=="],
+
+    "@webviewjs/webview-win32-x64-msvc": ["@webviewjs/webview-win32-x64-msvc@0.6.0", "", { "os": "win32", "cpu": "x64" }, "sha512-dXfAgWU1h3JQ3hRccYRfFal3X3k1JmYXorqojYBs9dw9hsUfIHCIdpDAeSBJce9gIFdHwliJuxrEJSHLS2WoCw=="],
+  }
+}
