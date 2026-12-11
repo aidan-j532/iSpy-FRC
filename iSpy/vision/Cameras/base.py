@@ -107,6 +107,7 @@ class CameraBase:
         self.label_text_scale = label_text_scale(camera_config.get("label_text_scale", 1.0))
 
         self.source = camera_config["source"]
+        self._device_id = camera_config.get("device_id")
 
         self._is_url_source = isinstance(self.source, str) and "://" in self.source
 
@@ -239,6 +240,15 @@ class CameraBase:
 
     def _open_capture_bounded(self, backend):
         global _open_worker_live
+        if platform.system() == "Darwin" and getattr(self, "_device_id", None):
+            from iSpy.vision.Cameras._discovery import _macos_camera_devices
+
+            devices = _macos_camera_devices()
+            selected = next((device for device in devices
+                             if device.get("device_id") == self._device_id), None)
+            if selected is None:
+                raise ValueError("The selected camera is disconnected; waiting for its hardware ID.")
+            self.source = int(selected["path"])
         if self.stopped:
             raise CameraOpenTimeout(
                 f"Camera {self.source}: stopping - aborting open with backend {backend}"
@@ -324,7 +334,7 @@ class CameraBase:
             try:
                 if cap.grab():
                     ok, frame = cap.retrieve()
-                    if ok and frame is not None and frame.max() >= 1:
+                    if ok and frame is not None and frame.size > 0:
                         return True
             except Exception:
                 pass
@@ -659,8 +669,7 @@ class CameraBase:
                 self.logger.info("Camera %s: frame reads recovered.", self.source)
             consecutive_failures = 0
 
-            if frame.max() < 1:
-                self.logger.debug("Solid-black frame skipped.")
+            if frame is None or frame.size == 0:
                 time.sleep(0.05)  # Don't starve CPU
                 continue
 

@@ -1,0 +1,5 @@
+{
+  "dependencies": {
+    "@webviewjs/webview": "0.6.0"
+  }
+}
