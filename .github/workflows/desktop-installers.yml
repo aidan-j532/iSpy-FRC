@@ -1,0 +1,88 @@
+name: Desktop installers
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+  push:
+    paths:
+      - 'desktop/**'
+      - 'iSpy/**'
+      - 'pyproject.toml'
+      - 'LICENSE'
+      - 'THIRD_PARTY_LICENSES.md'
+      - '.github/workflows/desktop-installers.yml'
+  pull_request:
+    paths:
+      - 'desktop/**'
+      - 'iSpy/**'
+      - 'pyproject.toml'
+      - 'LICENSE'
+      - 'THIRD_PARTY_LICENSES.md'
+      - '.github/workflows/desktop-installers.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-installers-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'release' }}
+
+jobs:
+  build:
+    name: Build Windows EXE and Apple Silicon DMG
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: '1.4.5'
+      - name: Install launcher dependencies
+        run: bun install --cwd desktop --frozen-lockfile
+      - name: Build both installers
+        run: bun desktop/build.ts
+      - name: Verify launcher and packaged assets
+        run: |
+          export PATH="$PWD/desktop/build/uv-aarch64-apple-darwin/uv-aarch64-apple-darwin:$PATH"
+          bun test ./desktop/core.test.ts ./desktop/runtime.test.ts ./desktop/environment.test.ts ./tests/connection.test.ts
+          codesign --verify --deep --strict 'desktop/build/dmg/iSpy FRC.app'
+          hdiutil verify desktop/build/outputs/iSpy-FRC-macOS-Apple-Silicon.dmg
+          'desktop/build/dmg/iSpy FRC.app/Contents/MacOS/iSpy' --self-test --data-dir "$RUNNER_TEMP/ispy-self-test"
+      - name: Save installers for download
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: desktop-installers
+          path: |
+            desktop/build/outputs/iSpy-FRC-Windows-x64.exe
+            desktop/build/outputs/iSpy-FRC-macOS-Apple-Silicon.dmg
+            desktop/build/outputs/checksums.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  attach-to-release:
+    name: Attach installers to published release
+    if: github.event_name == 'release'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: desktop-installers
+          path: installers
+      - name: Upload release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          gh release upload "$RELEASE_TAG" \
+            installers/iSpy-FRC-Windows-x64.exe \
+            installers/iSpy-FRC-macOS-Apple-Silicon.dmg \
+            installers/checksums.json --clobber
