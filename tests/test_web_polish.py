@@ -372,6 +372,30 @@ class TestAboutSidebarEntry(unittest.TestCase):
         )
 
 
+class TestSidebarDarkModeSwitch(unittest.TestCase):
+    BASE = read("base.html")
+    SETTINGS = read("settings.html")
+    CSS = (STATIC / "css" / "design.css").read_text(encoding="utf-8")
+
+    def test_switch_sits_between_last_link_and_footer(self):
+        toggle = self.BASE.index('class="sidebar-theme"')
+        self.assertGreater(toggle, self.BASE.index(">Support (Pre-Alpha)</a"))
+        self.assertLess(toggle, self.BASE.index('<div class="sidebar-footer">'))
+        self.assertIn('id="theme-toggle"', self.BASE)
+        self.assertIn('role="switch"', self.BASE)
+        self.assertIn(">Dark mode<", self.BASE)
+        # margin-top: auto is what pins it to the bottom of the sidebar.
+        self.assertIn("padding: 8px 10px; margin-top: auto;", self.CSS)
+
+    def test_switch_uses_shared_theme_api(self):
+        self.assertIn('window.ispyTheme.set(toggle.checked ? "dark" : "light")', self.BASE)
+        self.assertIn('document.addEventListener("ispy:theme", sync)', self.BASE)
+
+    def test_settings_page_no_longer_has_its_own_switch(self):
+        self.assertNotIn('id="theme-toggle"', self.SETTINGS)
+        self.assertNotIn("<h3>Appearance</h3>", self.SETTINGS)
+
+
 class TestAnimatedWaitingDots(unittest.TestCase):
     BASE = read("base.html")
     SETTINGS = read("settings.html")

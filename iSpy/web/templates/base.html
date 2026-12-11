@@ -858,6 +858,23 @@
         >
         {% endif %}
         </div>
+        <label class="sidebar-theme" title="Dark mode">
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.7"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg
+          ><span class="sidebar-theme-label">Dark mode</span>
+          <span class="switch">
+            <input type="checkbox" id="theme-toggle" role="switch" aria-label="Dark mode" />
+            <span class="slider"></span>
+          </span>
+        </label>
         <div class="sidebar-footer">
           <span>iSpy</span>
           <span class="footer-version" id="ispy-version"></span>
@@ -939,6 +956,22 @@
             a.classList.add("active");
           }
         });
+      })();
+
+      (function () {
+        const toggle = document.getElementById("theme-toggle");
+        if (!toggle) return;
+        // Read the applied attribute so the switch also follows changes made
+        // in another tab (ispyTheme re-applies on the storage event).
+        const sync = () => {
+          toggle.checked =
+            document.documentElement.getAttribute("data-theme") === "dark";
+        };
+        toggle.addEventListener("change", () => {
+          window.ispyTheme.set(toggle.checked ? "dark" : "light");
+        });
+        document.addEventListener("ispy:theme", sync);
+        sync();
       })();
 
 
