@@ -7,6 +7,7 @@ import logging
 import threading
 from pathlib import Path
 from flask import jsonify, render_template, Response
+from iSpy.core import performance
 from iSpy.web.Backend.WebModule import WebModule
 
 try:
@@ -18,9 +19,6 @@ except ImportError:
 
 logger = logging.getLogger(__name__)
 
-#: camera-name tokens that say nothing useful about which pipeline owns an
-#: accelerator ("default_cam", "Camera 0", "video0", ...) - hidden from the
-#: System card's hardware rows instead of cluttering them.
 _GENERIC_CAMERA_TOKENS = (
     "default",
     "camera",
@@ -31,6 +29,7 @@ _GENERIC_CAMERA_TOKENS = (
     "unnamed",
 )
 
+_RESOLUTION_CACHE_S = 5.0
 
 def _generic_camera_name(name: str) -> bool:
     n = str(name or "").strip().lower()
@@ -50,31 +49,18 @@ def _generic_camera_name(name: str) -> bool:
         for token in _GENERIC_CAMERA_TOKENS
     )
 
-
-#: hardware types with a real utilization reader, rendered as System-card rows.
-#: Types without one are skipped entirely - a forever "--" row is worse than
-#: no row (CPU load already lives on the top-level System card; TPU has no
-#: portable read).
 _HARDWARE_WITH_LOAD_READER = ("npu", "gpu")
 
-#: highest value that can still be a genuine 0-100 utilization percentage.
-#: Anything above it is a raw busy-clock counter from rknpu's devfreq node,
-#: which must never be clamped into a fake 100%.
 _NPU_PERCENT_MAX = 100
 
-#: comma-separated override for where to read NPU load from, so users can
-#: point the dashboard at a custom source without code changes.
 NPU_LOAD_PATHS_ENV = "ISPY_NPU_LOAD_PATHS"
 
-#: glob patterns covering the devfreq/debugfs layouts different RKNPU boards
-#: ship with (device name varies: fdab0000.npu, fdbb0000.npu, rknpu, ...).
 _NPU_LOAD_GLOBS = (
     "/sys/kernel/debug/rknpu/load",
     "/sys/class/devfreq/*npu*/load",
     "/sys/devices/platform/*npu*/devfreq/*/load",
 )
 
-#: literal fallbacks for distros where the platform path isn't glob-visible.
 _NPU_LOAD_FALLBACKS = (
     "/sys/devices/platform/fdab0000.npu/devfreq/fdab0000.npu/load",
     "/sys/class/devfreq/fdab0000.npu/load",
@@ -83,7 +69,6 @@ _NPU_LOAD_FALLBACKS = (
 )
 
 _CORE_LOAD_RE = re.compile(r"Core\s*(\d+)\s*:\s*(\d+)\s*%")
-
 
 def _parse_npu_percent(text: str) -> int | None:
     text = (text or "").strip()
@@ -106,7 +91,6 @@ def _parse_npu_percent(text: str) -> int | None:
         return value
     return None
 
-
 def _npu_load_candidates() -> list[str]:
     override = os.environ.get(NPU_LOAD_PATHS_ENV, "").strip()
     if override:
@@ -123,7 +107,6 @@ def _npu_load_candidates() -> list[str]:
             seen.add(fallback)
             paths.append(fallback)
     return paths
-
 
 class DashboardModule(WebModule):
     plugin_name = "dashboard"
@@ -150,6 +133,9 @@ class DashboardModule(WebModule):
         self._sse_lock = threading.Lock()
         self._sse_clients: list = []
         self._npu_load_cache: tuple[float, list[int] | None] | None = None
+        self._resolution_cache: dict[str, tuple[float, str | None]] = {}
+        self._system_cache: tuple[float, dict] | None = None
+        self._thermal_info: dict | None = None
 
     def register_routes(self, flask_app):
         flask_app.add_url_rule(
@@ -158,6 +144,10 @@ class DashboardModule(WebModule):
         flask_app.add_url_rule("/api/status", "api_status", self._api_status)
         flask_app.add_url_rule("/api/system", "api_system", self._api_system)
         flask_app.add_url_rule("/api/events", "api_events", self._sse_stream)
+
+    def has_viewers(self, now: float = 0.0) -> bool:
+        with self._sse_lock:
+            return bool(self._sse_clients)
 
     def update(self, frame_data: dict):
         tick = {
@@ -181,6 +171,10 @@ class DashboardModule(WebModule):
             if not self._model_info:
                 self._refresh_model_info_unlocked()
 
+        profile = performance.get_profile()
+        if profile.skip_web_without_viewers and not self.has_viewers():
+            return
+
         vision_running = (
             (time.perf_counter() - self._vision_last_tick) < 5.0
             if self._vision_last_tick
@@ -202,7 +196,6 @@ class DashboardModule(WebModule):
             config = self.context.get("config")
             if not config:
                 return
-            # models are per-camera now - just report the first model-backed cam's
             from iSpy.config.iSpyConfig import get_pipeline_settings
 
             cams = config.get("camera_configs", {})
@@ -241,6 +234,63 @@ class DashboardModule(WebModule):
             }
 
     def _get_system_metrics(self) -> dict:
+        cache_s = performance.get_profile().system_metrics_cache_s
+        now = time.monotonic()
+        if cache_s > 0 and self._system_cache is not None:
+            cached_at, cached = self._system_cache
+            if now - cached_at < cache_s:
+                return cached
+        data = self._collect_system_metrics()
+        self._system_cache = (now, data)
+        return data
+
+    def _get_thermal_info(self) -> dict:
+        if getattr(self, "_thermal_info", None) is None:
+            try:
+                from iSpy.config.deviceInfo import get_thermal_profile
+
+                self._thermal_info = get_thermal_profile()
+            except Exception:
+                logger.debug("Could not read thermal profile", exc_info=True)
+                self._thermal_info = {
+                    "device": "Unknown",
+                    "source": "neutral",
+                    "thermal_fps": 15.0,
+                    "load_temp_c": 65.0,
+                    "throttle_temp_c": 85.0,
+                }
+        return self._thermal_info
+
+    def _thermal_metrics(self, temperature_unit: str, display_temp) -> dict:
+        info = self._get_thermal_info()
+        try:
+            baseline_c = float(info.get("load_temp_c", 65.0))
+        except (TypeError, ValueError):
+            baseline_c = 65.0
+        if temperature_unit == "fahrenheit":
+            baseline = round(baseline_c * 9 / 5 + 32, 1)
+        else:
+            baseline = round(baseline_c, 1)
+        delta = None
+        if display_temp is not None:
+            delta = round(float(display_temp) - baseline, 1)
+        try:
+            thermal_fps = round(float(info.get("thermal_fps", 0.0)), 1)
+        except (TypeError, ValueError):
+            thermal_fps = 0.0
+        return {
+            "device": info.get("device") or "Unknown",
+            "thermal_fps": thermal_fps,
+            "thermal_source": info.get("source") or "neutral",
+            "temperature_baseline": baseline,
+            "temperature_baseline_c": round(baseline_c, 1),
+            "temperature_delta": delta,
+        }
+
+    def _collect_system_metrics(self) -> dict:
+        config = self.context.get("config") or {}
+        temperature_unit = config.get("temperature_unit", "celsius")
+
         if not PSUTIL_AVAILABLE:
             return {
                 "cpu_percent": None,
@@ -248,6 +298,9 @@ class DashboardModule(WebModule):
                 "memory_used_mb": None,
                 "memory_total_mb": None,
                 "temperature": None,
+                "temperature_unit": temperature_unit,
+                "temperature_warning": config.get("temperature_warning", 80),
+                **self._thermal_metrics(temperature_unit, None),
                 "hardware": self._get_hardware(),
             }
 
@@ -279,9 +332,6 @@ class DashboardModule(WebModule):
         except Exception:
             pass
 
-        config = self.context.get("config") or {}
-        temperature_unit = config.get("temperature_unit", "celsius")
-
         display_temp = temp
         display_warning = config.get("temperature_warning", 80)
 
@@ -297,7 +347,9 @@ class DashboardModule(WebModule):
             "memory_used_mb": mem_used,
             "memory_total_mb": mem_total,
             "temperature": display_temp,
+            "temperature_unit": temperature_unit,
             "temperature_warning": display_warning,
+            **self._thermal_metrics(temperature_unit, display_temp),
             "hardware": self._get_hardware(),
         }
         
@@ -385,8 +437,6 @@ class DashboardModule(WebModule):
             value = _parse_npu_percent(raw)
             if value is None:
                 continue
-            # Prefer the per-core debugfs average over devfreq aggregate
-            # readings when both exist - it's the accurate one.
             if _CORE_LOAD_RE.search(raw):
                 core_average = value
             else:
@@ -401,6 +451,29 @@ class DashboardModule(WebModule):
         self._npu_load_cache = (now, result)
         return result
 
+    def _camera_resolution(self, cam, name: str) -> str | None:
+        now = time.monotonic()
+        cached = self._resolution_cache.get(name)
+        if cached is not None and now - cached[0] < _RESOLUTION_CACHE_S:
+            return cached[1]
+
+        resolution = None
+        try:
+            frame = None
+            lock = getattr(cam, "frame_lock", None)
+            if lock is not None:
+                with lock:
+                    frame = getattr(cam, "frame", None)
+            else:
+                frame = getattr(cam, "frame", None)
+            if frame is not None:
+                h, w = frame.shape[:2]
+                resolution = f"{w}x{h}"
+        except Exception:
+            resolution = None
+        self._resolution_cache[name] = (now, resolution)
+        return resolution
+
     def _get_camera_status(self) -> list[dict]:
         cameras = self.context.get("cameras") or []
         cam_status = []
@@ -412,24 +485,13 @@ class DashboardModule(WebModule):
                     if hasattr(cam, "config")
                     else str(cam.source)
                 )
-                resolution = None
-                try:
-                    frame = cam.get_frame() if hasattr(cam, "get_frame") else None
-                    if frame is not None:
-                        import numpy as np
-
-                        if isinstance(frame, np.ndarray):
-                            h, w = frame.shape[:2]
-                            resolution = f"{w}x{h}"
-                except Exception:
-                    pass
                 cam_status.append(
                     {
                         "name": name,
                         "ok": age < 1.0,
                         "stale": 1.0 <= age < 3.0,
                         "frame_age_ms": round(age * 1000, 1),
-                        "resolution": resolution,
+                        "resolution": self._camera_resolution(cam, name),
                     }
                 )
             except Exception:

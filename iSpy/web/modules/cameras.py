@@ -1,11 +1,10 @@
+import atexit
 import base64
 import copy
-import glob
 import json
 import logging
 import os
 import re
-import subprocess
 import threading
 from pathlib import Path
 import cv2
@@ -13,10 +12,12 @@ import time
 from flask import Response, jsonify, render_template, request, send_file
 import numpy as np
 from iSpy.web.Backend.WebModule import WebModule
+from iSpy.core import performance
 from iSpy.web.Backend.save_store import read, write
 from iSpy.web.Backend.PluginStatus import _build_vision_pipeline_payloads
 from iSpy.config.iSpyConfig import (
     _CAMERA_CORE_KEYS,
+    _LEGACY_CAMERA_KEYS,
     default_vision_model,
     is_model_backed_pipeline,
     get_pipeline_name,
@@ -48,45 +49,23 @@ COCO17_OBJECT_POINTS = [
 
 _STALE_EVICT_S = 10.0
 _FEED_TIMEOUT_S = 15.0
+_FEED_VIEWER_GRACE_S = 3.0
 
-# auto-capture loop: the wizard's live feed stores a board frame by itself once
-# it is complete enough and moved from every prior capture, and runs a rolling
-# solve for a live RMS readout - the user just keeps moving the board around in
-# front of the camera until they pause and calibrate intrinsics
 _AUTO_CAPTURE_MIN_SOLVE = 6
 _AUTO_COVERAGE_MIN = 0.6
 _AUTO_DIVERSITY_PX = 12.0
 
-# live calibration feed tuning: board detection is by far the most expensive
-# step, so it runs on a downscaled work copy (corners are mapped back to the
-# full-res pixel space the solve expects) and the served overlay feed is
-# capped in width so JPEG encode stays cheap. Detection runs at a higher res
-# than before (subpixel corner accuracy scales with detection resolution).
 _DETECT_MAX_DIM = 1280
 _FEED_MAX_DIM = 1280
-# overlay feeds hold their opening chunk until the detector's first tick (or
-# this deadline) so the first frame served is already annotated
 _CALIB_FEED_WARMUP_S = 1.5
-# the rolling solve is the other big periodic CPU spike - left unchecked it
-# re-runs a full bundle solve on every captured frame (every ~0.25-0.5s while
-# the board is being moved), which stutters the live feed. The native OpenCV
-# solver is ~30x faster than the scipy bundle, so the budget here is much
-# tighter than before: solve on a short cadence (RMS preview converges almost
-# as fast as captures accumulate) but still bound the number of frames.
 _AUTO_SOLVE_INTERVAL_S = 0.75
 _AUTO_SOLVE_MAX_CAPTURES = 10
-# how many captured-frame overlays to draw on each streamed frame (see
-# _draw_captured_overlays - captures never stop accumulating under auto capture)
 _MAX_OVERLAYS_DRAWN = 20
 
 logger = logging.getLogger(__name__)
 
-# legacy alias keys - dropped when the canonical key is present so old configs
-# dont carry dead twins around forever
 _SETTING_ALIASES = {"quantized": "quantize", "auto_opt": "optimize"}
 
-# image tuning knobs (sliders in the camera lightbox). these live on the cam
-# entry like the other capture keys; the live Camera applies them immediately
 _TUNING_KEYS = (
     "label_text_scale",
     "brightness",
@@ -110,13 +89,11 @@ _TUNING_DEFAULTS = {
     "gain": 200,
 }
 
-
 def _to_float(value, default: float = 0.0) -> float:
     try:
         return float(value)
     except (TypeError, ValueError):
         return default
-
 
 def _camera_calibrated(entry: dict) -> bool:
     if not isinstance(entry, dict):
@@ -128,7 +105,6 @@ def _camera_calibrated(entry: dict) -> bool:
         or _to_float(calib.get("fov")) > 0
     )
 
-
 def _decode_base64_frame(image_b64):
     if isinstance(image_b64, str) and image_b64.startswith("data:"):
         image_b64 = image_b64.split(",", 1)[-1]
@@ -138,7 +114,6 @@ def _decode_base64_frame(image_b64):
         return cv2.imdecode(arr, cv2.IMREAD_COLOR)
     except Exception:
         return None
-
 
 def _pipeline_schema_keys(pipeline_name: str) -> set:
     try:
@@ -154,7 +129,6 @@ def _pipeline_schema_keys(pipeline_name: str) -> set:
     except Exception:
         return set()
     return set(schema) | {"vision_model"}
-
 
 def _prune_stale_pipeline_settings(entry: dict) -> None:
     if not isinstance(entry, dict):
@@ -183,6 +157,70 @@ def _prune_stale_pipeline_settings(entry: dict) -> None:
         if alias in settings and canonical in settings:
             del settings[alias]
 
+def _pipeline_calibration_sections(entry: dict) -> list[str] | None:
+    """Calibration tabs for this camera's pipeline + current settings."""
+    try:
+        from iSpy.vision.pipelines import get_pipeline_classes
+
+        cls = get_pipeline_classes().get(get_pipeline_name(entry))
+        if cls is None:
+            return None
+        settings = get_pipeline_settings(entry) or {}
+        if hasattr(cls, "calibration_sections_for"):
+            return list(cls.calibration_sections_for(settings))
+        return list(getattr(cls, "calibration_sections", []))
+    except Exception:
+        return None
+
+
+def _calibration_view_data(entry: dict, config) -> dict:
+    """Mount + unit data the 3D ground-plane preview needs to draw geometry."""
+    from iSpy import units as unit_packs
+
+    unit = str(config.get("unit", "frc") or "frc")
+    mount = {
+        key: _to_float(entry.get(key))
+        for key in ("x", "y", "height", "yaw", "pitch")
+    }
+    try:
+        native_xyz = unit_packs.native_point_from_published_input(
+            (mount["x"], mount["y"], mount["height"]), unit
+        )
+        native_yaw, native_pitch = unit_packs.native_camera_angles(
+            unit, mount["yaw"], mount["pitch"]
+        )
+        native_mount = {
+            "x": native_xyz[0],
+            "y": native_xyz[1],
+            "height": native_xyz[2],
+            "yaw": native_yaw,
+            "pitch": native_pitch,
+        }
+    except Exception:
+        native_mount = dict(mount)
+    settings = dict(get_pipeline_settings(entry) or {})
+    settings.setdefault("z_mode", "ground_plane")
+    settings.setdefault("object_heights", [])
+    settings.setdefault("object_sizes", [])
+    return {
+        "settings": settings,
+        "z_mode": settings["z_mode"],
+        "mount": mount,
+        "native_mount": native_mount,
+        "unit": unit,
+        "input_unit": unit_packs.unit_input_label(unit),
+        "conversions": unit_packs.output_conversions(),
+        # enough of the unit pack for the browser to convert edited mount
+        # values into the native frame the 3D preview draws in
+        "frame": {
+            "axis": unit_packs.unit_axis(unit),
+            "matrix": unit_packs.frame_matrix(unit),
+            "input_scale": unit_packs.input_to_inches(unit),
+            "yaw_sign": unit_packs.unit_frame(unit)["camera_yaw_sign"],
+            "pitch_sign": unit_packs.unit_frame(unit)["camera_pitch_sign"],
+        },
+    }
+
 
 def _vision_model_target_format(settings: dict) -> str:
     fmt = str(settings.get("target_format") or "auto").strip().lower()
@@ -195,7 +233,6 @@ def _vision_model_target_format(settings: dict) -> str:
     except Exception:
         return "onnx"
 
-
 def _vision_model_rel_path(path) -> str:
     p = Path(str(path or ""))
     if p.is_absolute():
@@ -204,7 +241,6 @@ def _vision_model_rel_path(path) -> str:
         except ValueError:
             return str(p)
     return p.as_posix()
-
 
 def _resolve_vision_model_files(settings: dict) -> None:
     vm = settings.get("vision_model")
@@ -222,7 +258,6 @@ def _resolve_vision_model_files(settings: dict) -> None:
     vm["source_pt"] = pt_rel
     vm["file_path"] = artifact or pt_rel
 
-
 def _profile_pipeline_class(pipeline_name: str):
     try:
         from iSpy.vision.pipelines import get_pipeline_classes
@@ -234,11 +269,7 @@ def _profile_pipeline_class(pipeline_name: str):
         return None
     return cls
 
-
 def _save_model_profile(config, pipeline_name: str, settings: dict) -> None:
-    """Side effect of every camera add/edit: validated model-backed settings
-    become the camera's profile snapshot. Never saves a broken config, so the
-    Load Profile tab only ever offers settings that can actually run."""
     cls = _profile_pipeline_class(pipeline_name)
     if cls is None:
         return
@@ -254,254 +285,55 @@ def _save_model_profile(config, pipeline_name: str, settings: dict) -> None:
     except Exception:
         pass
 
-
-def _windows_cameras_from_registry():
-    devices = []
-    try:
-        import winreg
-    except ImportError:
-        return devices
-
-    class_key = r"SYSTEM\CurrentControlSet\Control\DeviceClasses\{e5323777-f976-4f5b-9b55-b94699c46e44}"
-    try:
-        key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, class_key)
-    except OSError:
-        return devices
-
-    try:
-        subkey_pos = 0
-        camera_index = 0
-        while True:
-            try:
-                iface = winreg.EnumKey(key, subkey_pos)
-            except OSError:
-                break
-            subkey_pos += 1
-            if "#{" not in iface:
-                continue
-            raw_hw = iface[: iface.find("#{")]
-            # USB cameras expose two UVC interfaces (MI_00 video, MI_01 metadata)
-            # - strip &MI_XX so they collapse to the same physical device
-            dedup_key = re.sub(r"&MI_\w+", "", raw_hw, flags=re.IGNORECASE)
-            devices.append(
-                {
-                    "index": camera_index,
-                    "name": _windows_camera_name(iface) or f"Camera {camera_index}",
-                    "hw_id": raw_hw,
-                    "dedup_key": dedup_key,
-                }
-            )
-            camera_index += 1
-    finally:
-        winreg.CloseKey(key)
-    return devices
-
-
-def _windows_camera_name(iface):
-    try:
-        import winreg
-    except ImportError:
-        return None
-
-    end = iface.find("#{")
-    if end == -1:
-        return None
-    body = iface[:end]
-    for prefix in ("##?#", "#?#"):
-        if body.startswith(prefix):
-            body = body[len(prefix) :]
-            break
-
-    def _read_name(enum_path):
-        try:
-            key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, enum_path)
-        except OSError:
-            return None
-        try:
-            for value in ("FriendlyName", "DriverDesc", "DeviceDesc"):
-                try:
-                    name, _ = winreg.QueryValueEx(key, value)
-                except OSError:
-                    continue
-                if not isinstance(name, str):
-                    continue
-                if name.startswith("@"):
-                    # "inf_path,%desc%;Friendly Name" -> drop the locator, keep the friendly part
-                    name = name.rsplit(";", 1)[-1] if ";" in name else ""
-                name = name.strip()
-                if name:
-                    return name
-        finally:
-            winreg.CloseKey(key)
-        return None
-
-    # Each # in the interface path maps to \ in the registry Enum path:
-    #   USB#VID_xxx&PID_yyy&MI_00#instance_id -> Enum\USB\VID_xxx&PID_yyy&MI_00\instance_id
-    parts = body.split("#")
-    if len(parts) < 3:
-        return None
-    enum_path = "SYSTEM\\CurrentControlSet\\Enum\\" + "\\".join(parts)
-    hw_id = "\\".join(parts[:2])
-
-    name = _read_name(enum_path)
-    if name and name.lower() not in _GENERIC_WINDOWS_NAMES:
-        return name
-
-    # generic iface name -> real one usually lives on the parent usb node, not the uvc iface
-    m = re.match(r"^USB\\(VID_\w+&PID_\w+)(?:&MI_\w+)?$", hw_id, re.IGNORECASE)
-    if m:
-        parent_hw = f"USB\\{m.group(1)}"
-        parent_root = f"SYSTEM\\CurrentControlSet\\Enum\\{parent_hw}"
-        try:
-            parent_key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, parent_root)
-        except OSError:
-            parent_key = None
-        if parent_key is not None:
-            try:
-                try:
-                    sub, _ = winreg.EnumKey(parent_key, 0)
-                except OSError:
-                    sub = None
-                if sub:
-                    parent_name = _read_name(f"{parent_root}\\{sub}")
-                    if parent_name:
-                        return parent_name
-            finally:
-                winreg.CloseKey(parent_key)
-    return name or None
-
-
-# names windows hands out when it has nothing better - treat as unknown and keep digging
-_GENERIC_WINDOWS_NAMES = {
-    "",
-    "usb video device",
-    "usb camera",
-    "camera",
-    "uvc camera",
-    "video capture device",
-    "usb2.0 camera",
+_MEDIA_SUFFIXES = {
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".bmp",
+    ".webp",
+    ".tif",
+    ".tiff",
+    ".avi",
+    ".mp4",
+    ".mov",
+    ".mkv",
 }
 
-# v4l2 capability bits (videodev2.h) - caps u32 lives at offset 84 in QUERYCAP
-_V4L2_CAP_VIDEO_CAPTURE = 0x00000001
-_V4L2_CAP_VIDEO_CAPTURE_MPLANE = 0x00001000
-_V4L2_CAP_VIDEO_M2M = 0x00004000
-_VIDIOC_QUERYCAP = 0x80685600
-
-
-def _v4l2_caps(video_path):
-    try:
-        import fcntl
-        import struct
-    except ImportError:
-        return 0
-    for mode in (os.O_RDWR, os.O_RDONLY):
-        try:
-            fd = os.open(video_path, mode | getattr(os, "O_NONBLOCK", 0))
-        except OSError:
-            continue
-        try:
-            buf = fcntl.ioctl(fd, _VIDIOC_QUERYCAP, b"\0" * 104)
-            return struct.unpack_from("<I", buf, 84)[0]
-        except OSError:
-            continue
-        finally:
-            os.close(fd)
-    return 0
-
-
-_LINUX_NON_CAMERA_KEYWORDS = {"codec", "encode", "decode", "radio", "loopback"}
-
-
-def _linux_is_known_non_camera(video_path):
-    name = _linux_sysfs_name(video_path)
-    if name:
-        lower = name.lower()
-        if any(kw in lower for kw in _LINUX_NON_CAMERA_KEYWORDS):
-            return True
-    # e.g. /dev/video-dec0, /dev/video-enc0 — the part after "video-" starts
-    # with a non-digit which real camera nodes never do
-    basename = os.path.basename(video_path).lower()
-    if (
-        basename.startswith("video-")
-        and len(basename) > 6
-        and not basename[6].isdigit()
+def _source_is_stream_or_file(source) -> bool:
+    text = str(source if source is not None else "").strip()
+    if not text:
+        return False
+    if text.lower().startswith(
+        ("rtsp://", "http://", "https://", "udp://", "tcp://")
     ):
         return True
-    return False
-
-
-def _linux_is_capture_node(video_path):
-    caps = _v4l2_caps(video_path)
-    if caps == 0:
-        return None
-    if caps & _V4L2_CAP_VIDEO_M2M:
-        # m2m codecs (bcm2835-codec-decode) claim the capture bit but aint cameras
+    if Path(text).suffix.lower() in _MEDIA_SUFFIXES:
+        return True
+    try:
+        return Path(text).expanduser().is_file()
+    except OSError:
         return False
-    return bool(caps & (_V4L2_CAP_VIDEO_CAPTURE | _V4L2_CAP_VIDEO_CAPTURE_MPLANE))
 
-
-def _linux_device_key(video_path):
-    m = re.search(r"/video(?P<num>\d+)$", video_path)
-    if not m:
-        return video_path
-    sysfs = f"/sys/class/video4linux/video{m.group('num')}/device"
+def _camera_source_available(config, source, device_id=None) -> bool:
+    if _source_is_stream_or_file(source):
+        return True
+    claimed = set()
+    for entry in (config.get("camera_configs", {}) or {}).values():
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("source") is not None:
+            claimed.add(str(entry.get("source")))
     try:
-        real = os.path.realpath(sysfs)
-    except OSError:
-        return None
-    suffix = f"video4linux/video{m.group('num')}"
-    if real.endswith(suffix):
-        real = real[: -len(suffix)]
-    return real
-
-
-def _linux_sysfs_name(video_path):
-    m = re.search(r"/video(\d+)$", video_path)
-    if not m:
-        return None
-    try:
-        with open(
-            f"/sys/class/video4linux/video{m.group(1)}/name",
-            encoding="utf-8",
-            errors="replace",
-        ) as f:
-            return f.read().strip() or None
-    except OSError:
-        return None
-
-
-def _linux_device_groups():
-    try:
-        result = subprocess.run(
-            ["v4l2-ctl", "--list-devices"],
-            capture_output=True,
-            text=True,
-            timeout=3,
-        )
+        devices = OpenCVCamera.discover(claimed_sources=claimed)
     except Exception:
-        result = None
-    if result is not None and result.returncode == 0:
-        groups = {}
-        current_name = None
-        for line in result.stdout.splitlines():
-            line = line.strip()
-            if not line:
-                current_name = None
-                continue
-            if line.endswith(":") and not line.lower().startswith("/dev/"):
-                current_name = line.rstrip(":")
-                continue
-            if line.startswith("/dev/video") and current_name:
-                groups.setdefault(current_name, []).append(line)
-        return [(name, nodes) for name, nodes in groups.items()]
-
-    groups = {}
-    for path in sorted(glob.glob("/dev/video*")):
-        key = _linux_device_key(path) or path
-        groups.setdefault(key, []).append(path)
-    return [(None, nodes) for nodes in groups.values()]
-
+        devices = []
+    source_text = str(source if source is not None else "").strip()
+    for device in devices:
+        if device_id and str(device.get("device_id") or "") == str(device_id):
+            return True
+        if str(device.get("path") or "").strip() == source_text:
+            return True
+    return False
 
 class CamerasModule(WebModule):
     plugin_name = "cameras"
@@ -523,19 +355,45 @@ class CamerasModule(WebModule):
         self._auto_discover_thread: threading.Thread | None = None
         self._sse_lock = threading.Lock()
         self._sse_clients: list = []
+        self._feed_seen: dict[str, float] = {}
+
+    def has_viewers(self, now: float = 0.0) -> bool:
+        now = now or time.monotonic()
+        if any(now - t < _FEED_VIEWER_GRACE_S for t in self._feed_seen.values()):
+            return True
+        with self._sse_lock:
+            return bool(self._sse_clients)
 
     def register_routes(self, flask_app):
         flask_app.add_url_rule(
-            "/cameras", "cameras_page", lambda: render_template("cameras.html")
+            "/cameras",
+            "cameras_page",
+            lambda: render_template(
+                "cameras.html",
+                editor_admin=bool(
+                    (self.context.get("config").get("admin"))
+                    if self.context.get("config") is not None
+                    else False
+                ),
+            ),
         )
         flask_app.add_url_rule("/api/cameras", "api_cameras", self._api_cameras)
         flask_app.add_url_rule(
             "/api/cameras/discover", "api_cameras_discover", self._discover
         )
         flask_app.add_url_rule(
+            "/api/cameras/preview", "api_cameras_preview", self._preview
+        )
+        flask_app.add_url_rule(
             "/api/cameras/sources", "api_cameras_sources", self._sources
         )
         flask_app.add_url_rule("/video/<camera_name>", "video_feed", self._video_feed)
+        flask_app.add_url_rule(
+            "/api/cameras/<cam_name>/snapshot",
+            "api_cameras_snapshot",
+            self._snapshot,
+            methods=["POST"],
+        )
         flask_app.add_url_rule(
             "/api/cameras/config",
             "api_cameras_config_add",
@@ -577,6 +435,30 @@ class CamerasModule(WebModule):
             "api_cameras_tuning_set",
             self._tuning_set,
             methods=["POST"],
+        )
+        flask_app.add_url_rule(
+            "/api/cameras/<cam_name>/actions/<action_id>",
+            "api_cameras_action",
+            self._camera_action,
+            methods=["POST"],
+        )
+        flask_app.add_url_rule(
+            "/api/cameras/<cam_name>/pipeline_settings",
+            "api_cameras_pipeline_settings_get",
+            self._pipeline_settings_get,
+            methods=["GET"],
+        )
+        flask_app.add_url_rule(
+            "/api/cameras/<cam_name>/pipeline_settings",
+            "api_cameras_pipeline_settings_set",
+            self._pipeline_settings_set,
+            methods=["POST"],
+        )
+        flask_app.add_url_rule(
+            "/api/cameras/<cam_name>/sample_hsv",
+            "api_cameras_sample_hsv",
+            self._sample_hsv,
+            methods=["GET"],
         )
         flask_app.add_url_rule(
             "/api/vision_pipelines", "api_vision_pipelines", self._vision_pipelines
@@ -816,7 +698,6 @@ class CamerasModule(WebModule):
         has_intrinsics = bool(calib.get("camera_matrix") and calib.get("dist_coeffs"))
         existing_pnp = vm.get("pnp") if isinstance(vm, dict) else None
 
-        # Auto-fill COCO17 defaults for shipped pose models
         default_object_points = None
         if num_kpts == 17 and not existing_pnp:
             fp = (vm or {}).get("file_path", "") or ""
@@ -926,6 +807,11 @@ class CamerasModule(WebModule):
         self.live_cameras = cam_by_name
         per_cam = frame_data.get("camera_frames")
         now = time.monotonic()
+        if (
+            performance.get_profile().skip_web_without_viewers
+            and not self.has_viewers(now)
+        ):
+            return
         with self.lock:
             if per_cam:
                 for name, f in per_cam.items():
@@ -973,10 +859,6 @@ class CamerasModule(WebModule):
     def _get_profile(self, device_id):
         profiles = read("camera_profiles", {})
         return jsonify(profile=profiles.get(device_id))
-
-    # ------------------------------------------------------------------
-    # Camera image tuning (live sliders in the lightbox)
-    # ------------------------------------------------------------------
 
     def _tuning_values(self, entry: dict) -> dict:
         values = dict(_TUNING_DEFAULTS)
@@ -1053,6 +935,168 @@ class CamerasModule(WebModule):
             applied=applied,
         )
 
+    def _persist_live_settings(self, key: str, inst) -> dict:
+        taker = getattr(inst, "take_pending_settings", None)
+        if not callable(taker):
+            return {}
+        try:
+            pending = taker() or {}
+        except Exception:
+            return {}
+        if not pending:
+            return {}
+        cams, _key, entry = self._find_camera_entry(key)
+        if entry is None:
+            return {}
+        settings = get_pipeline_settings(entry)
+        settings.update(pending)
+        config = self.context["config"]
+        config.set("camera_configs", cams)
+        config.save(quiet=True)
+        return pending
+
+    def _camera_action(self, cam_name, action_id):
+        _cams, key, entry = self._find_camera_entry(cam_name)
+        if entry is None:
+            return jsonify(error="Camera not found"), 404
+        inst = self._live_cam_for(key, cam_name)
+        if inst is None:
+            return jsonify(error="Camera is not live"), 404
+        get_actions = getattr(inst, "get_actions", None)
+        invoke = getattr(inst, "invoke_action", None)
+        if not callable(get_actions) or not callable(invoke):
+            return jsonify(error="Camera does not support actions"), 404
+        try:
+            declared = {
+                action.get("id")
+                for action in (get_actions() or [])
+                if isinstance(action, dict)
+            }
+        except Exception:
+            declared = set()
+        if action_id not in declared:
+            return jsonify(error=f"Unknown action '{action_id}'"), 404
+
+        data = request.get_json(silent=True) or {}
+        try:
+            result = invoke(action_id, data.get("value"))
+        except Exception as exc:
+            logger.exception("Camera action '%s' failed", action_id)
+            return jsonify(ok=False, error=str(exc)), 500
+
+        result = result or {"ok": False, "error": "no result"}
+        if result.get("ok"):
+            self._persist_live_settings(key, inst)
+        return jsonify(result)
+
+    def _pipeline_settings_get(self, cam_name):
+        _cams, key, entry = self._find_camera_entry(cam_name)
+        if entry is None:
+            return jsonify(error="Camera not found"), 404
+        from iSpy.vision.pipelines import get_pipeline_classes
+
+        pipeline_name = get_pipeline_name(entry)
+        cls = get_pipeline_classes().get(pipeline_name)
+        if cls is None:
+            return jsonify(error=f"Unknown pipeline '{pipeline_name}'"), 404
+        schema = cls.config_schema() or {}
+        stored = get_pipeline_settings(entry) or {}
+        settings = {
+            name: stored.get(name, defn.get("default"))
+            for name, defn in schema.items()
+        }
+        live = None
+        inst = self._live_cam_for(key, cam_name)
+        if inst is not None and hasattr(inst, "current_settings"):
+            try:
+                live = inst.current_settings()
+            except Exception:
+                live = None
+        return jsonify(
+            camera=key,
+            pipeline=pipeline_name,
+            live_tunable=bool(getattr(cls, "live_tunable", False)),
+            schema=schema,
+            settings=settings,
+            live=live,
+        )
+
+    def _pipeline_settings_set(self, cam_name):
+        data = request.get_json(force=True) or {}
+        cams, key, entry = self._find_camera_entry(cam_name)
+        if entry is None:
+            return jsonify(error="Camera not found"), 404
+        from iSpy.vision.pipelines import get_pipeline_classes
+
+        pipeline_name = get_pipeline_name(entry)
+        cls = get_pipeline_classes().get(pipeline_name)
+        if cls is None:
+            return jsonify(error=f"Unknown pipeline '{pipeline_name}'"), 404
+        schema = cls.config_schema() or {}
+        allowed = {name: value for name, value in data.items() if name in schema}
+        if not allowed:
+            return jsonify(error="No pipeline settings provided"), 400
+
+        config = self.context["config"]
+        inst = self._live_cam_for(key, cam_name)
+        if inst is not None and hasattr(inst, "update_settings"):
+            try:
+                applied = inst.update_settings(allowed) or {}
+            except Exception as exc:
+                return jsonify(error=f"Failed to apply settings: {exc}"), 500
+            if not applied:
+                return jsonify(error="No settings were applied"), 400
+            note = "Applied live."
+        else:
+            applied = allowed
+            note = "Saved to config. Restart vision to apply - camera is not live."
+
+        settings = get_pipeline_settings(entry)
+        for name, value in applied.items():
+            settings[name] = list(value) if isinstance(value, tuple) else value
+        config.set("camera_configs", cams)
+        config.save(quiet=True)
+        return jsonify(success=True, note=note, applied=applied)
+
+    def _sample_hsv(self, cam_name):
+        _cams, key, entry = self._find_camera_entry(cam_name)
+        if entry is None:
+            return jsonify(error="Camera not found"), 404
+        inst = self._live_cam_for(key, cam_name)
+        if inst is None:
+            return jsonify(error="Camera is not live"), 404
+        getter = getattr(inst, "get_raw_frame", None)
+        if not callable(getter):
+            return jsonify(error="Camera has no raw frame"), 404
+        try:
+            frame = getter()
+        except Exception as exc:
+            return jsonify(error=f"Could not read a frame: {exc}"), 500
+        if frame is None or getattr(frame, "size", 0) == 0:
+            return jsonify(error="No frame available"), 404
+        try:
+            x = float(request.args.get("x", 0))
+            y = float(request.args.get("y", 0))
+        except (TypeError, ValueError):
+            return jsonify(error="x and y must be numbers"), 400
+
+        frame_h, frame_w = frame.shape[:2]
+        disp_w = _to_float(request.args.get("w"), frame_w) or frame_w
+        disp_h = _to_float(request.args.get("h"), frame_h) or frame_h
+        px = int(round(x * frame_w / disp_w))
+        py = int(round(y * frame_h / disp_h))
+        px = min(max(px, 0), frame_w - 1)
+        py = min(max(py, 0), frame_h - 1)
+
+        patch = frame[max(0, py - 2) : min(frame_h, py + 3), max(0, px - 2) : min(frame_w, px + 3)]
+        if patch.size == 0:
+            return jsonify(error="Sample is outside the frame"), 400
+        hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
+        h = int(np.median(hsv[:, :, 0]))
+        s = int(np.median(hsv[:, :, 1]))
+        v = int(np.median(hsv[:, :, 2]))
+        return jsonify(x=px, y=py, w=frame_w, h=frame_h, hsv=[h, s, v])
+
     def _vision_pipelines(self):
         config = self.context["config"]
         return jsonify(
@@ -1060,8 +1104,6 @@ class CamerasModule(WebModule):
         )
 
     def _camera_schemas(self):
-        # Serve each camera-source's config_schema() straight from the backend
-        # so the frontend never hardcodes a second copy that can drift (BUG 5).
         from iSpy.vision.Cameras import get_camera_classes
 
         schemas = {}
@@ -1071,10 +1113,6 @@ class CamerasModule(WebModule):
             except Exception:
                 schemas[cam_type] = {}
         return jsonify(schemas=schemas)
-
-    # ------------------------------------------------------------------
-    # Model profiles (auto-saved pipeline settings, see _save_model_profile)
-    # ------------------------------------------------------------------
 
     def _model_profiles(self, pipeline):
         cls = _profile_pipeline_class(pipeline)
@@ -1119,10 +1157,6 @@ class CamerasModule(WebModule):
             return jsonify(error="Profile not found"), 404
         return jsonify(success=True)
 
-    # ------------------------------------------------------------------
-    # Camera calibration (web wizard)
-    # ------------------------------------------------------------------
-
     def _save_calibration(self, cam_name: str, calib_dict: dict):
         config = self.context["config"]
         cams, key, entry = self._find_camera_entry(cam_name)
@@ -1133,16 +1167,10 @@ class CamerasModule(WebModule):
         entry["calibration"] = merged
         config.set("camera_configs", cams)
         config.save()
-        # the running pipeline holds a snapshot of its camera config from
-        # vision start, so the config-only save above leaves it reporting
-        # "needs calibration" until a restart. poke the live copy so the
-        # status (and the detection gating) flip without one.
         self._push_calibration_live(key, merged)
         return merged
 
     def _live_camera_for(self, cam_key: str):
-        # live_cameras is keyed by display name, which can differ from the
-        # config key - match on the entry's name/source too
         cam = self.live_cameras.get(cam_key)
         if cam is not None:
             return cam
@@ -1174,10 +1202,13 @@ class CamerasModule(WebModule):
             return jsonify(error="Camera not found"), 404
         with self.calib_lock:
             session = self.calib_sessions.get(key) or {}
+        view = _calibration_view_data(entry, self.context["config"])
         return jsonify(
             camera=key,
             pipeline=get_pipeline_name(entry),
             calibration=entry.get("calibration") or {},
+            sections=_pipeline_calibration_sections(entry),
+            **view,
             charuco_captures=len(session.get("charuco_captures", [])),
             charuco_pattern=session.get(
                 "charuco_pattern", list(cam_calibration.DEFAULT_CHARUCO_PATTERN)
@@ -1214,8 +1245,6 @@ class CamerasModule(WebModule):
         entry["calibration"] = saved
         config.set("camera_configs", cams)
         config.save()
-        # same live-sync as the save path - a reset has to clear the running
-        # pipeline's snapshot too, or it keeps saying it's calibrated
         self._push_calibration_live(key, saved)
         return jsonify(success=True, calibration=saved)
 
@@ -1278,13 +1307,6 @@ class CamerasModule(WebModule):
         if cam is not None and hasattr(cam, "calibration_heartbeat"):
             cam.calibration_heartbeat()
         return jsonify(success=True)
-
-    # ------------------------------------------------------------------
-    # Auto capture: the live feed stores diverse board frames by itself and
-    # runs a rolling solve for a live RMS readout. It never stops or saves on
-    # its own - it keeps going until the user pauses, then the wizard's
-    # "Calibrate intrinsics" button saves over the captured frames.
-    # ------------------------------------------------------------------
 
     def _auto_set(self, cam_name):
         data = request.get_json(force=True) or {}
@@ -1368,6 +1390,12 @@ class CamerasModule(WebModule):
             session.setdefault("charuco_overlays", []).append(
                 (corners, ids, None, None, cam_calibration.random_overlay_color())
             )
+            # Keep memory bounded; only the most recent diverse captures matter.
+            if len(captures) > 200:
+                del captures[: len(captures) - 200]
+                overlays = session.get("charuco_overlays")
+                if isinstance(overlays, list) and len(overlays) > 200:
+                    del overlays[: len(overlays) - 200]
             session["charuco_pattern"] = list(pattern)
             session["auto_rms"] = None
             session["auto_state"] = "capturing"
@@ -1421,7 +1449,9 @@ class CamerasModule(WebModule):
                 kwargs["dictionary_id"] = dict_id
         if len(captures) < 3:
             return None
-        captures = captures[-_AUTO_SOLVE_MAX_CAPTURES:]
+        captures = cam_calibration.select_diverse_captures(
+            captures, _AUTO_SOLVE_MAX_CAPTURES, _AUTO_DIVERSITY_PX
+        )
         try:
             result = cam_calibration.calibrate_charuco(captures, pattern, **kwargs)
         except cv2.error as exc:
@@ -1484,9 +1514,6 @@ class CamerasModule(WebModule):
         with self.calib_lock:
             session = self.calib_sessions.get(key) or {}
             layers = session.get("charuco_overlays", [])
-            # captures accumulate for as long as auto capture is enabled, so
-            # cap what gets drawn per streamed frame - drawing every capture
-            # ever made would eventually starve the feed thread
             layers = list(layers[-_MAX_OVERLAYS_DRAWN:])
         if not layers:
             return frame
@@ -1497,7 +1524,17 @@ class CamerasModule(WebModule):
         )
         for layer in layers:
             corners, ids, mc, mi, color = layer
-            cam_calibration.draw_charuco_into(out, corners, ids, mc, mi, color=color)
+            pts = np.asarray(corners, dtype=np.float32).reshape(-1, 2)
+            if pts.size == 0:
+                continue
+            ptsf = pts.astype(np.float32)
+            # PhotonVision-style: oriented board outline plus filled centroid dots.
+            rect = cv2.minAreaRect(ptsf)
+            box = cv2.boxPoints(rect)
+            box = np.int32(box)
+            cv2.polylines(out, [box], True, color, 2)
+            cx, cy = pts.mean(axis=0)
+            cv2.circle(out, (int(round(float(cx))), int(round(float(cy)))), 4, color, -1)
         return out
 
     def _detect_workframe(self, frame, max_dim=_DETECT_MAX_DIM):
@@ -1568,9 +1605,6 @@ class CamerasModule(WebModule):
                             matched_pattern = cand
                             break
                     if not found:
-                        # nothing matched the session/requested layout - sweep
-                        # common layouts and dictionaries so a board printed
-                        # outside the defaults is still picked up live
                         afound, acorners, aids, amc, ami, _, apat, adict = (
                             cam_calibration.detect_charuco_auto(
                                 work,
@@ -1643,8 +1677,6 @@ class CamerasModule(WebModule):
             warmup_deadline = (
                 (time.monotonic() + _CALIB_FEED_WARMUP_S) if overlay == "charuco" else 0
             )
-            # hold chunks until the detector's first tick so the opening frame
-            # of an overlay feed is already annotated rather than raw
             while overlay == "charuco" and time.monotonic() < warmup_deadline:
                 with result_lock:
                     ready = latest["detect"] is not None
@@ -1678,9 +1710,6 @@ class CamerasModule(WebModule):
                     to_serve = self._draw_captured_overlays(
                         to_serve, cam_name, "charuco"
                     )
-                # overlay feeds are diagnostic - serve them capped in width so
-                # JPEG encode stays cheap. The plain feed (focal measurement)
-                # keeps full resolution: the UI reads the frame width from it.
                 serve_frame = to_serve
                 if overlay and _FEED_MAX_DIM:
                     w = to_serve.shape[1]
@@ -1717,9 +1746,6 @@ class CamerasModule(WebModule):
         preferred_pattern = session_pattern or tuple(
             cam_calibration.DEFAULT_CHARUCO_PATTERN
         )
-        # always sweep: a compatible-but-wrong grid can match the visible
-        # corners, so let the scan rank candidates instead of trusting the
-        # preferred layout blindly
         found, corners, ids, marker_corners, marker_ids, _, apat, adict = (
             cam_calibration.detect_charuco_auto(
                 frame,
@@ -1768,9 +1794,6 @@ class CamerasModule(WebModule):
             if frame is None:
                 return jsonify(error="Could not decode image"), 400
         else:
-            # no image posted - detect on the live camera's raw frame so the
-            # board detection runs on a clean frame instead of the overlaid
-            # one shown in the wizard feed
             cam = self.live_cameras.get(cam_name)
             if cam is None or not hasattr(cam, "get_raw_frame"):
                 return jsonify(error="Camera not live - start vision first"), 400
@@ -1838,6 +1861,10 @@ class CamerasModule(WebModule):
             return jsonify(
                 error=f"Need at least 3 captured ChArUco frames, have {len(captures)}"
             ), 400
+        # Use up to 100 of the most diverse captures for the final solve.
+        captures = cam_calibration.select_diverse_captures(
+            captures, 100, _AUTO_DIVERSITY_PX
+        )
         kwargs = {}
         if dict_id is not None:
             kwargs["dictionary_id"] = dict_id
@@ -1875,8 +1902,15 @@ class CamerasModule(WebModule):
         device_id = data.get("device_id")
         source = data.get("source")
         camera_type = data.get("camera_type", "opencv")
+        from iSpy.vision.Cameras import get_camera_classes
 
-        # Auto-fill source for Tello cameras
+        if (
+            not isinstance(camera_type, str)
+            or camera_type not in get_camera_classes()
+            or camera_type == "replay"
+        ):
+            return jsonify(error=f"Unsupported camera type '{camera_type}'"), 400
+
         if camera_type == "tello" and (source is None or source == ""):
             video_port = data.get("tello_video_port", 11111)
             source = f"udp://0.0.0.0:{video_port}"
@@ -1888,8 +1922,21 @@ class CamerasModule(WebModule):
         cams = dict(config.get("camera_configs", {}))
         if name in cams:
             return jsonify(error=f"Camera '{name}' already exists"), 409
+        if camera_type == "tello" and not bool(config.get("admin")):
+            return jsonify(
+                error="Tello EDU cameras require admin mode."
+            ), 403
+        if (
+            camera_type == "opencv"
+            and not _camera_source_available(config, source, device_id)
+        ):
+            return jsonify(
+                error=(
+                    f"Camera source '{source}' is not a detected device. "
+                    "Refresh devices and pick one from the list."
+                )
+            ), 400
 
-        # refuse to add a device already claimed by another configured cam
         if device_id:
             for existing in cams.values():
                 if existing.get("device_id") == device_id:
@@ -1905,9 +1952,6 @@ class CamerasModule(WebModule):
             pipeline_name = str(raw_pipeline or "object_detection")
             pipeline_settings = {}
 
-        # calibration is edited through the dedicated wizard, not the add/edit
-        # form anymore - when re-adding a device that was removed before,
-        # carry its last saved calibration over from the profile
         calibration = data.get("calibration")
         if not calibration and device_id:
             profile = (read("camera_profiles", {}) or {}).get(device_id)
@@ -1916,7 +1960,6 @@ class CamerasModule(WebModule):
             ):
                 calibration = profile["calibration"]
 
-        # Build cam_entry from ALL core keys provided in data
         cam_entry = {
             "name": name,
             "source": source,
@@ -1926,20 +1969,16 @@ class CamerasModule(WebModule):
             or {"distance": 0, "game_piece_size": 0, "size": 0, "fov": 0},
             "pipeline": {"name": pipeline_name, "settings": pipeline_settings},
         }
-        # Copy all _CAMERA_CORE_KEYS from data if present (explicitly provided)
         for k in _CAMERA_CORE_KEYS:
             if k in data and data[k] is not None:
                 cam_entry[k] = data[k]
 
-        # model-backed pipelines crash at construction without a vision_model
-        # block - accept the picker dict, a raw path, or let ensure_camera_entries_ready drop one in
         vm = data.get("vision_model")
         if isinstance(vm, dict) and vm.get("file_path"):
             pipeline_settings["vision_model"] = vm
         elif isinstance(vm, str) and vm:
             pipeline_settings["vision_model"] = {"file_path": vm, "source_pt": vm}
 
-        # Anything not in core keys goes to pipeline settings
         handled = _CAMERA_CORE_KEYS | {"pipeline", "vision_model", "camera_type"}
         for k, v in data.items():
             if k not in handled:
@@ -1953,8 +1992,6 @@ class CamerasModule(WebModule):
         ensure_camera_entries_ready({name: cam_entry})
         _prune_stale_pipeline_settings(cam_entry)
         cams[name] = cam_entry
-        # validated model settings are remembered as a profile so another
-        # camera can re-use them verbatim from the Load Profile tab
         _save_model_profile(config, pipeline_name, get_pipeline_settings(cam_entry))
         config.set("camera_configs", cams)
         config.save()
@@ -2009,6 +2046,8 @@ class CamerasModule(WebModule):
             new_entry["pipeline"] = pipeline_entry
 
         for key, value in data.items():
+            if key in _LEGACY_CAMERA_KEYS:
+                continue
             if value is None:
                 settings = pipeline_entry.get("settings", {})
                 if key in settings:
@@ -2039,8 +2078,6 @@ class CamerasModule(WebModule):
                 else:
                     new_entry[key] = value
                 continue
-            # everything else is a pipeline settings-field - route it into
-            # pipeline.settings so stale top-level keys cant reappear
             pipeline_entry.setdefault("settings", {})[key] = value
 
         new_name = str(new_entry.get("name") or "").strip()
@@ -2050,6 +2087,14 @@ class CamerasModule(WebModule):
             return jsonify(error="Camera source is required"), 400
         if new_name != entry_key and new_name in cams:
             return jsonify(error=f"Camera '{new_name}' already exists"), 409
+        if (
+            str(new_entry.get("camera_type") or "opencv") == "tello"
+            and str(entry.get("camera_type") or "opencv") != "tello"
+            and not bool(config.get("admin"))
+        ):
+            return jsonify(
+                error="Tello EDU cameras require admin mode."
+            ), 403
 
         pipeline_name = str(pipeline_entry.get("name") or "object_detection")
         try:
@@ -2060,8 +2105,6 @@ class CamerasModule(WebModule):
         except Exception:
             pass
 
-        # switching onto a model-backed pipeline needs a vision_model block
-        # or the new pipeline instance crashes at construction
         if is_model_backed_pipeline(pipeline_name) and not isinstance(
             pipeline_entry.get("settings", {}).get("vision_model"), dict
         ):
@@ -2069,8 +2112,6 @@ class CamerasModule(WebModule):
                 default_vision_model()
             )
 
-        # a model pick must move both source_pt and file_path together, or the
-        # camera keeps running the old model (stale artifact from a previous pick)
         if model_picked and is_model_backed_pipeline(pipeline_name):
             _resolve_vision_model_files(pipeline_entry.setdefault("settings", {}))
 
@@ -2083,10 +2124,19 @@ class CamerasModule(WebModule):
         config.set("camera_configs", cams)
         config.save()
 
-        # settings apply on the next vision start - never rebuild the running pipeline mid-run
+        warning = None
+        if (
+            str(new_entry.get("camera_type") or "opencv") == "tello"
+            and not bool(config.get("admin"))
+        ):
+            warning = (
+                "This existing Tello camera is preserved, but Tello cameras are "
+                "hidden in normal mode. Enable admin mode to add or change one."
+            )
         return jsonify(
             success=True,
             note="Settings saved - restart vision to apply.",
+            warning=warning,
             camera=new_entry,
         )
 
@@ -2165,17 +2215,19 @@ class CamerasModule(WebModule):
                     payload["ready"] = None
                     payload["status"] = None
                     payload["state"] = None
+                actions = []
+                if inst is not None:
+                    getter = getattr(inst, "get_actions", None)
+                    if callable(getter):
+                        try:
+                            actions = getter() or []
+                        except Exception:
+                            actions = []
+                payload["actions"] = actions
                 payload["streaming"] = True
                 cameras.append(payload)
 
-            # configured-but-idle cameras would otherwise vanish from the grid
-            # (they only ever appear while frames are flowing), which reads as
-            # "no cameras" on a machine whose camera is simply not streaming -
-            # list them so the page shows a card even before vision starts.
             for name, entry in configured.items():
-                # a camera streams under its display name, which can differ
-                # from the config key (name "Front Camera" under key "front") -
-                # don't list it twice (once live, once "Not streaming")
                 if name in streamed or (entry.get("name") and entry.get("name") in streamed):
                     continue
                 payload = {
@@ -2193,6 +2245,7 @@ class CamerasModule(WebModule):
                         if isinstance(entry, dict)
                         else "object_detection"
                     ),
+                    "actions": [],
                     "streaming": False,
                 }
                 cameras.append(payload)
@@ -2208,8 +2261,6 @@ class CamerasModule(WebModule):
                 self._discover_cache = devices
                 self._discover_cache_ts = now
 
-        # a discovered device is active when its device_id (or raw source if
-        # resolution failed) matches a configured cam
         config = self.context.get("config")
         configured_device_ids = set()
         configured_sources = set()
@@ -2234,26 +2285,139 @@ class CamerasModule(WebModule):
 
         return jsonify(devices=devices)
 
+    def _preview(self):
+        source = str(request.args.get("source") or "").strip()
+        device_id = str(request.args.get("device_id") or "").strip()
+        if not source:
+            return jsonify(error="Camera source is required"), 400
+
+        device = next(
+            (
+                item
+                for item in self._probe_devices()
+                if str(item.get("path", "")).strip() == source
+                and (
+                    not device_id
+                    or str(item.get("device_id") or "").strip() == device_id
+                )
+            ),
+            None,
+        )
+        if device is None:
+            return jsonify(error="Camera is no longer available for preview"), 404
+
+        config = self.context.get("config")
+        configured_cameras = (
+            (config.get("camera_configs") or {}).values() if config else ()
+        )
+        for cam_cfg in configured_cameras:
+            if not isinstance(cam_cfg, dict):
+                continue
+            configured_source = cam_cfg.get("source")
+            configured_device_id = cam_cfg.get("device_id")
+            if (
+                str(configured_source).strip() == source
+                or (
+                    device_id
+                    and str(configured_device_id or "").strip() == device_id
+                )
+            ):
+                return jsonify(error="Camera is already configured"), 409
+
+        def generate():
+            camera = None
+            try:
+                camera = OpenCVCamera(
+                    {
+                        "source": device.get("path"),
+                        "capture_fps": 15,
+                        "fps_cap": 15,
+                    },
+                    input_size=(640, 480),
+                )
+                if not camera.is_ready()[0]:
+                    logger.warning(
+                        "Could not start preview for discovered camera %s",
+                        source,
+                    )
+                    return
+
+                while True:
+                    frame = camera.get_raw_frame()
+                    if frame is None or frame.size == 0:
+                        time.sleep(0.05)
+                        continue
+                    ok, encoded = cv2.imencode(
+                        ".jpg",
+                        frame,
+                        [cv2.IMWRITE_JPEG_QUALITY, 75],
+                    )
+                    if not ok:
+                        continue
+                    yield (
+                        b"--frame\r\nContent-Type: image/jpeg\r\n\r\n"
+                        + encoded.tobytes()
+                        + b"\r\n"
+                    )
+                    time.sleep(1 / 15)
+            except GeneratorExit:
+                raise
+            except Exception:
+                logger.exception("Preview failed for discovered camera %s", source)
+            finally:
+                if camera is not None:
+                    camera.destroy()
+                    atexit.unregister(camera.destroy)
+
+        return Response(
+            generate(),
+            mimetype="multipart/x-mixed-replace; boundary=frame",
+            headers={"Cache-Control": "no-store"},
+        )
+
     def _sources(self):
         claimed = set()
+        claimed_device_ids = set()
         config = self.context.get("config")
         if config:
             for cam_cfg in config.get("camera_configs", {}).values():
+                device_id = cam_cfg.get("device_id")
+                if device_id:
+                    claimed_device_ids.add(str(device_id))
                 source = cam_cfg.get("source")
                 if source is not None:
                     claimed.add(str(source))
                 if source is None and cam_cfg.get("path") is not None:
                     claimed.add(str(cam_cfg.get("path")))
+                if (
+                    source is None
+                    and str(cam_cfg.get("camera_type") or "opencv") == "tello"
+                ):
+                    port = cam_cfg.get("tello_video_port", 11111)
+                    claimed.add(f"udp://0.0.0.0:{port}")
 
-        opencv_sources = OpenCVCamera.discover(claimed_sources=claimed)
-        tello_sources = TelloCamera.discover(claimed_sources=claimed)
+        from iSpy.vision.Cameras import get_camera_classes
 
-        return jsonify(
-            sources={
-                "opencv": opencv_sources,
-                "tello": tello_sources,
-            }
-        )
+        camera_classes = get_camera_classes()
+        sources = {
+            camera_type: []
+            for camera_type in camera_classes
+            if camera_type != "replay"
+        }
+        admin = bool(config.get("admin")) if config else False
+        for camera_type, camera_class in camera_classes.items():
+            if camera_type == "replay":
+                continue
+            if camera_type == "tello" and not admin:
+                continue
+            available = camera_class.get_available_sources(claimed_sources=claimed)
+            sources[camera_type] = [
+                source
+                for source in available
+                if not source.get("device_id")
+                or str(source["device_id"]) not in claimed_device_ids
+            ]
+        return jsonify(sources=sources)
 
     def _probe_devices(self):
         with self.lock:
@@ -2266,11 +2430,72 @@ class CamerasModule(WebModule):
             mimetype="multipart/x-mixed-replace; boundary=frame",
         )
 
+    def _snapshot(self, cam_name):
+        _cams, key, entry = self._find_camera_entry(cam_name)
+        if entry is None:
+            return jsonify(error="Camera not found"), 404
+
+        inst = self._live_cam_for(key, cam_name)
+        if inst is None:
+            return jsonify(error="Camera is not live"), 409
+
+        getter = getattr(inst, "get_raw_frame", None)
+        if not callable(getter):
+            return jsonify(error="Camera has no raw frame"), 404
+        try:
+            frame = getter()
+        except Exception as exc:
+            return jsonify(error=f"Could not read a frame: {exc}"), 500
+        if frame is None or getattr(frame, "size", 0) == 0:
+            return jsonify(error="No frame available"), 404
+
+        out_dir = Path.cwd() / "Outputs" / "SavedImages"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(key or cam_name)).strip("._-")
+        safe = safe or "camera"
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        unique = time.time_ns() % 1_000_000_000
+        path = out_dir / f"{safe}_{stamp}_{unique:09d}.jpg"
+        try:
+            written = cv2.imwrite(str(path), frame)
+        except Exception as exc:
+            return jsonify(error=f"Could not save frame: {exc}"), 500
+        if not written:
+            return jsonify(error=f"Could not write {path.name}"), 500
+
+        if request.args.get("download", "").strip().lower() in ("1", "true", "yes"):
+            try:
+                payload = path.read_bytes()
+            except OSError as exc:
+                return jsonify(error=f"Could not read saved frame: {exc}"), 500
+            return Response(
+                payload,
+                mimetype="image/jpeg",
+                headers={
+                    "Content-Disposition": f'attachment; filename="{path.name}"',
+                    "X-Snapshot-Filename": path.name,
+                },
+            )
+
+        return jsonify(
+            success=True,
+            filename=path.name,
+            path=str(path),
+            width=int(frame.shape[1]),
+            height=int(frame.shape[0]),
+        )
+
     def _generate(self, camera_name):
         from iSpy.vision.Cameras.capture_rate import preview_rate
+
         _, _, entry = self._find_camera_entry(camera_name)
-        target_interval = 1.0 / preview_rate(entry)
+        profile = performance.get_profile()
+        target_fps = min(preview_rate(entry), max(profile.mjpeg_fps, 0.1))
+        target_interval = 1.0 / target_fps
+        quality = int(profile.mjpeg_quality)
+        max_width = profile.mjpeg_max_width
         last_frame_time = time.monotonic()
+        self._feed_seen[camera_name] = time.monotonic()
         try:
             while True:
                 t0 = time.perf_counter()
@@ -2282,7 +2507,16 @@ class CamerasModule(WebModule):
                     time.sleep(0.05)
                     continue
                 last_frame_time = time.monotonic()
-                ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 70])
+                self._feed_seen[camera_name] = last_frame_time
+                if max_width and frame.shape[1] > max_width:
+                    scale = max_width / float(frame.shape[1])
+                    frame = cv2.resize(
+                        frame,
+                        (int(max_width), max(1, int(round(frame.shape[0] * scale)))),
+                    )
+                ok, buf = cv2.imencode(
+                    ".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, quality]
+                )
                 if not ok:
                     continue
                 yield (

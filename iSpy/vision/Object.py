@@ -5,7 +5,6 @@ import itertools
 
 _id_counter = itertools.count(1)
 
-
 class Object:
     def __init__(
         self,
@@ -25,6 +24,8 @@ class Object:
         depth_source: str = "monocular",
         vis_type: str = "generic",
         vis_meta: dict | None = None,
+        source_camera: str | None = None,
+        source_cameras: list | None = None,
     ):
         self.x = x
         self.y = y
@@ -36,11 +37,20 @@ class Object:
         self.name = name
         self.confidence = confidence
         self.keypoints_3d = keypoints_3d
-        self.ray_origin = ray_origin  # np.ndarray(3,) robot-frame, or None
+        self.ray_origin = ray_origin  # np.ndarray(3,) world/camera frame, or None
         self.ray_direction = ray_direction  # np.ndarray(3,) unit vector, or None
         self.depth_source = depth_source
+        cameras = []
+        if source_cameras:
+            cameras.extend(str(name) for name in source_cameras if str(name).strip())
+        if source_camera and str(source_camera) not in cameras:
+            cameras.insert(0, str(source_camera))
+        self.source_cameras = list(dict.fromkeys(cameras))
+        self.source_camera = str(source_camera) if source_camera else (
+            self.source_cameras[0] if self.source_cameras else None
+        )
+        self.frame = "field"
 
-        # vis_type -> renderer mapping (see VIS_RENDERERS in viewer3d.html)
         self.vis_type = vis_type
         self.vis_meta = vis_meta or {}
 
@@ -48,28 +58,6 @@ class Object:
         self.alive = 0
         self.destroyed = False
         self.alive_time = alive_time
-
-    def relative_to(
-        self,
-        robot_x: float,
-        robot_y: float,
-        robot_z: float = 0.0,
-        robot_roll: float = 0.0,
-        robot_pitch: float = 0.0,
-        robot_yaw: float = 0.0,
-    ):
-        # frame: +X right, +Y forward, +Z up; robot_yaw is +ve when the
-        # robot turned RIGHT (boresight rotated from +Y toward +X)
-        cos_y = math.cos(robot_yaw)
-        sin_y = math.sin(robot_yaw)
-        field_x = self.x * cos_y + self.y * sin_y
-        field_y = self.y * cos_y - self.x * sin_y
-        self.x = field_x + robot_x
-        self.y = field_y + robot_y
-        self.z = self.z + robot_z
-        self.yaw = (self.yaw + robot_yaw) % (2 * math.pi)
-        self.roll = (self.roll + robot_roll) % (2 * math.pi)
-        self.pitch = (self.pitch + robot_pitch) % (2 * math.pi)
 
     def get_position(self) -> np.ndarray:
         return np.array([self.x, self.y, self.z])
@@ -82,10 +70,6 @@ class Object:
 
     def reset_time(self):
         self.start_time = time.perf_counter()
-        # "restarting the age clock" must also mean "no longer destroyed":
-        # VoxelWorldPipeline reuses one Object forever, so after it gets aged
-        # out (destroyed -> filtered -> re-appended) nothing would ever clear
-        # these without the reset, leaving it permanently destroyed.
         self.alive = 0
         self.destroyed = False
 
@@ -103,8 +87,6 @@ class Object:
         if self.alive >= self.alive_time:
             self.destroyed = True
 
-    # universal output schema (see VisionPipeline.OUTPUT_SCHEMA)
-
     def to_dict(self) -> dict:
         return {
             "id": self.id,
@@ -119,6 +101,8 @@ class Object:
             "depth_source": self.depth_source,
             "vis_type": self.vis_type,
             "vis_meta": dict(self.vis_meta),
+            "source_camera": self.source_camera,
+            "source_cameras": list(self.source_cameras),
             "keypoints_3d": (
                 [[float(c) for c in kpt] for kpt in self.keypoints_3d]
                 if self.keypoints_3d is not None
@@ -152,6 +136,8 @@ class Object:
             depth_source=str(data.get("depth_source", "monocular")),
             vis_type=str(data.get("vis_type", "generic")),
             vis_meta=dict(data.get("vis_meta") or {}),
+            source_camera=data.get("source_camera"),
+            source_cameras=data.get("source_cameras"),
         )
         origin = data.get("ray_origin")
         direction = data.get("ray_direction")
@@ -174,3 +160,4 @@ class Object:
             f"  X: {self.x:.3f}  Y: {self.y:.3f}  Z: {self.z:.3f}"
             f"{rot}  Alive: {self.alive:.2f}s"
         )
+

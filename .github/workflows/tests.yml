@@ -43,12 +43,12 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e .
 
-      # torch is a build-time extra ([dev]/[optimizer]), not a runtime dep, but
-      # the suite needs it: the .pt fallback path in test_model_select calls
-      # ensure_torch_imported(), and the pickle-gadget tests in
-      # test_model_upload_security skip without it - that's security coverage
-      # worth keeping. CPU wheels only; the rest of [dev] (tensorflow, tensorrt,
-      # jupyter) isn't needed to run tests.
+      # torch is provisioned by iSpy.boot.backend_deps at runtime, not by the
+      # core install, but the suite needs it: the .pt fallback path in
+      # test_model_select calls ensure_torch_imported(), and the pickle-gadget
+      # tests in test_model_upload_security skip without it - that's security
+      # coverage worth keeping. CPU wheels only; the rest of [dev] (tensorflow,
+      # tensorrt, jupyter) isn't needed to run tests.
       - name: Install torch (CPU)
         run: pip install torch --index-url https://download.pytorch.org/whl/cpu
 
@@ -64,3 +64,43 @@ jobs:
 
       - name: Test connection recovery
         run: bun test tests/connection.test.ts
+
+  # macOS uses different camera backends (AVFoundation instead of DirectShow/
+  # MSMF/V4L2), launchd services, and sysctl hardware probes. Native coverage
+  # here catches platform branches that the Linux job cannot exercise.
+  pytest-macos:
+    runs-on: macos-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          # Same interpreter as the Linux job so dependency resolution stays
+          # comparable across platforms.
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install iSpy
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e .
+
+      # torch is not a core dependency; install the CPU wheel explicitly, as
+      # the Linux job does. The CPU index publishes macOS arm64 wheels too.
+      - name: Install torch (CPU)
+        run: pip install torch --index-url https://download.pytorch.org/whl/cpu
+
+      - name: Install pytest
+        run: pip install pytest
+
+      - name: Run tests
+        run: pytest -q -rs
+
+      # This is the suite `ispy-boot -f` runs through validate_system() before
+      # it lets a boot continue, so a failure here breaks first-run setup even
+      # when the standalone pytest suite passes.
+      - name: Run boot validation unit tests
+        run: python -m unittest iSpy.validations.unit_tests

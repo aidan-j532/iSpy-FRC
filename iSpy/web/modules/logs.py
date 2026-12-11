@@ -1,10 +1,10 @@
 import logging
+import os
 from pathlib import Path
 from flask import jsonify, render_template, request
 from iSpy.web.Backend.WebModule import WebModule
 
 logger = logging.getLogger(__name__)
-
 
 class LogsModule(WebModule):
     plugin_name = "logs"
@@ -33,10 +33,24 @@ class LogsModule(WebModule):
 
     @staticmethod
     def _efficient_tail(path: Path, n: int) -> list[str]:
+        if n <= 0:
+            return []
         try:
-            with open(path, "r", encoding="utf-8") as f:
-                all_lines = f.readlines()
-            return [line.rstrip("\n\r") for line in all_lines[-n:]]
+            chunk_size = 64 * 1024
+            with open(path, "rb") as f:
+                f.seek(0, os.SEEK_END)
+                pos = f.tell()
+                data = b""
+                while pos > 0 and data.count(b"\n") <= n:
+                    size = min(chunk_size, pos)
+                    pos -= size
+                    f.seek(pos)
+                    data = f.read(size) + data
+                if pos > 0:
+                    newline = data.find(b"\n")
+                    data = data[newline + 1 :] if newline != -1 else b""
+            text = data.decode("utf-8", errors="replace")
+            return text.splitlines()[-n:]
         except Exception as e:
             logger.error(f"Error reading log file: {e}")
             return []

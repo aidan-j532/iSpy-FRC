@@ -1,5 +1,6 @@
 import ast
 import functools
+import json
 import logging
 import os
 import re
@@ -9,6 +10,7 @@ from pathlib import Path
 from flask import jsonify, render_template, request
 
 import iSpy.plugins as _plugins_pkg
+from iSpy.core import network_policy
 from iSpy.plugins._loader import load_plugins
 from iSpy.plugins.bases import (
     FrameProcessorBase,
@@ -21,10 +23,8 @@ from iSpy.web.Backend.WebModule import WebModule
 
 logger = logging.getLogger(__name__)
 
-
 def _is_local_request() -> bool:
     return request.remote_addr in ("127.0.0.1", "::1", "localhost")
-
 
 def require_local_or_token(f):
     @wraps(f)
@@ -43,12 +43,8 @@ def require_local_or_token(f):
 
     return wrapper
 
-
 _PLUGIN_ROOT = Path(_plugins_pkg.__file__).resolve().parent
 
-# vision pipelines are imported directly + registered in a static dict
-# (iSpy/vision/pipelines/__init__.py), not scanned via load_plugins(). The
-# _TYPE_MAP entry below shows them in /addons as read-only built-ins.
 _TYPE_MAP = {
     "tracker": ("trackers", TrackerBase, "TrackerBase", "update"),
     "utility": ("utilities", UtilityBase, "UtilityBase", "update"),
@@ -69,25 +65,31 @@ _ADDON_TYPES_FROM_PTYPE = {
     "frame_processor": "frame_processors",
 }
 
-# core frame_data keys offered as NetworkTables publish sources; detections
-# keeps its special-case struct[] handling
 _CORE_PUBLISH_SOURCES = [
     {"source": "fps", "label": "fps"},
     {"source": "loop_s", "label": "loop_s"},
-    {"source": "vision_s", "label": "vision_s"},
+    {"source": "vision_s", "label": "Inference time"},
     {"source": "camera_lag_s", "label": "camera_lag_s"},
     {"source": "detection_count", "label": "detection_count"},
     {"source": "detections", "label": "detections (struct[])"},
-    {"source": "robot_pose.x", "label": "robot_pose.x"},
-    {"source": "robot_pose.y", "label": "robot_pose.y"},
-    {"source": "robot_pose.heading", "label": "robot_pose.heading"},
+    {"source": "reference_pose.x", "label": "reference_pose.x"},
+    {"source": "reference_pose.y", "label": "reference_pose.y"},
+    {"source": "reference_pose.heading", "label": "reference_pose.heading"},
 ]
-
 
 def _coerce_setting_value(value, defn: dict):
     if not isinstance(defn, dict):
         return value
     stype = defn.get("type")
+    if value is None and defn.get("nullable"):
+        return None
+    if (
+        isinstance(value, str)
+        and not value.strip()
+        and defn.get("nullable")
+        and stype in ("number", "model", "source", "browse")
+    ):
+        return None
     if stype == "number":
         if isinstance(value, bool):
             raise ValueError(f"'{defn.get('label', 'value')}' must be a number")
@@ -97,7 +99,6 @@ def _coerce_setting_value(value, defn: dict):
             raise ValueError(
                 f"'{defn.get('label', 'value')}' must be a number, got {value!r}"
             ) from None
-        # numbers stay ints when the JSON payload was an int
         return (
             int(num) if isinstance(value, int) and not isinstance(value, bool) else num
         )
@@ -107,6 +108,29 @@ def _coerce_setting_value(value, defn: dict):
         return bool(value)
     if stype == "text":
         return str(value)
+    if stype == "range":
+        label = defn.get("label", "value")
+        if not isinstance(value, (list, tuple)) or len(value) != 2:
+            raise ValueError(f"'{label}' must be a two number range")
+        lo_bound = defn.get("min", 0)
+        hi_bound = defn.get("max", 255)
+        nums = []
+        for part in value:
+            if isinstance(part, bool):
+                raise ValueError(f"'{label}' must contain numbers")
+            try:
+                nums.append(float(part))
+            except (TypeError, ValueError):
+                raise ValueError(
+                    f"'{label}' must contain numbers, got {part!r}"
+                ) from None
+        lo = min(max(nums[0], lo_bound), hi_bound)
+        hi = min(max(nums[1], lo_bound), hi_bound)
+        if lo > hi and not defn.get("wrap"):
+            raise ValueError(f"'{label}' low end must not be above the high end")
+        if isinstance(defn.get("step", 1), int):
+            return [int(round(lo)), int(round(hi))]
+        return [lo, hi]
     if stype == "list":
         if not isinstance(value, list):
             raise ValueError(f"'{defn.get('label', 'value')}' must be a list")
@@ -125,14 +149,10 @@ def _coerce_setting_value(value, defn: dict):
         return clean
     return value
 
-
 @functools.lru_cache(maxsize=3)
 def _build_vision_pipeline_payloads(admin=None):
     from iSpy.vision.pipelines import get_pipeline_classes
 
-    # Experimental pipelines that are only offered to admins.
-    # admin=True shows exactly these; admin=False hides them; admin=None (no
-    # admin setting, i.e. existing callers/tests) shows everything.
     _ADMIN_ONLY_PIPELINES = ("qr_code", "optical_flow")
 
     pipelines = []
@@ -145,8 +165,6 @@ def _build_vision_pipeline_payloads(admin=None):
     for name, cls in sorted(vision_classes.items()):
         if admin is not None:
             is_admin_pipeline = name in _ADMIN_ONLY_PIPELINES
-            if admin and not is_admin_pipeline:
-                continue
             if not admin and is_admin_pipeline:
                 continue
         try:
@@ -183,7 +201,6 @@ def _build_vision_pipeline_payloads(admin=None):
         pipelines.append(payload)
     return pipelines
 
-
 def _active_pipeline_names(config) -> set:
     names = set()
     try:
@@ -198,6 +215,80 @@ def _active_pipeline_names(config) -> set:
         logger.warning("Failed to read active camera pipelines")
     return names
 
+def _network_info(cls, settings_list: list[dict]) -> dict:
+    critical: list[str] = []
+    optional: list[str] = []
+    for settings in settings_list or [{}]:
+        try:
+            reqs = list(cls.network_requirements(settings or {}) or [])
+        except Exception:
+            reqs = []
+        for req in reqs:
+            bucket = critical if req.critical else optional
+            if req.reason not in bucket:
+                bucket.append(req.reason)
+    offline = network_policy.is_offline()
+    return {
+        "needs_internet": bool(critical or optional),
+        "critical": critical,
+        "optional": optional,
+        "skipped": offline and bool(critical),
+        "degraded": offline and not critical and bool(optional),
+    }
+
+def _pipeline_settings_list(config, name: str) -> list[dict]:
+    out: list[dict] = []
+    try:
+        for cam in (getattr(config, "camera_configs", None) or {}).values():
+            if cam.pipeline_name() == name:
+                out.append(dict(cam.pipeline_settings() or {}))
+    except Exception:
+        out = []
+    return out or [{}]
+
+_NETWORK_IMPORT_ROOTS = ("requests", "urllib", "httpx", "aiohttp")
+
+def _offline_declaration_warning(code: str) -> str | None:
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return None
+
+    imports_network = False
+    for node in ast.walk(tree):
+        names: list[str] = []
+        if isinstance(node, ast.Import):
+            names = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            names = [node.module or ""]
+        for full in names:
+            root = full.split(".")[0]
+            if root in _NETWORK_IMPORT_ROOTS or full.startswith("http."):
+                imports_network = True
+
+    if not imports_network:
+        return None
+
+    declares = False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef) and node.name == "network_requirements":
+            declares = True
+            break
+        if isinstance(node, ast.Assign):
+            if any(
+                isinstance(target, ast.Name) and target.id == "needs_internet"
+                for target in node.targets
+            ):
+                declares = True
+                break
+
+    if declares:
+        return None
+    return (
+        "This add-on imports network libraries but declares no offline "
+        "behavior - set needs_internet = True or implement "
+        "network_requirements() so offline mode can gate it."
+    )
 
 class PluginStatusModule(WebModule):
     plugin_name = "plugin_status"
@@ -206,7 +297,6 @@ class PluginStatusModule(WebModule):
         flask_app.add_url_rule(
             "/addons", "addons_page", lambda: render_template("addons.html")
         )
-        # Back-compat alias
         flask_app.add_url_rule(
             "/plugins", "plugins_page", lambda: render_template("addons.html")
         )
@@ -216,6 +306,33 @@ class PluginStatusModule(WebModule):
         )
         flask_app.add_url_rule(
             "/api/plugins/available", "api_plugins_available", self._available
+        )
+        flask_app.add_url_rule(
+            "/api/units", "api_units", self._units_list, methods=["GET"]
+        )
+        flask_app.add_url_rule(
+            "/api/units/select", "api_units_select", self._units_select, methods=["POST"]
+        )
+        flask_app.add_url_rule(
+            "/api/bundles", "api_bundles", self._bundles_list, methods=["GET"]
+        )
+        flask_app.add_url_rule(
+            "/api/bundles/apply", "api_bundles_apply", require_local_or_token(self._bundles_apply), methods=["POST"]
+        )
+        flask_app.add_url_rule(
+            "/api/bundles/upload", "api_bundles_upload", require_local_or_token(self._bundles_upload), methods=["POST"]
+        )
+        flask_app.add_url_rule(
+            "/api/bundles/write", "api_bundles_write", require_local_or_token(self._bundles_write), methods=["POST"]
+        )
+        flask_app.add_url_rule(
+            "/api/units/upload", "api_units_upload", require_local_or_token(self._units_upload), methods=["POST"]
+        )
+        flask_app.add_url_rule(
+            "/api/units/write", "api_units_write", require_local_or_token(self._units_write), methods=["POST"]
+        )
+        flask_app.add_url_rule(
+            "/api/network", "api_network", self._network
         )
         flask_app.add_url_rule(
             "/api/plugins/toggle", "api_plugins_toggle", self._toggle, methods=["POST"]
@@ -256,8 +373,6 @@ class PluginStatusModule(WebModule):
             self._publish_sources,
         )
 
-    # read
-
     def _status(self):
         vision = self.context.get("vision_instance")
         if not vision:
@@ -283,6 +398,169 @@ class PluginStatusModule(WebModule):
     def _vision_pipelines(self):
         return jsonify(pipelines=_build_vision_pipeline_payloads())
 
+    def _units_list(self):
+        try:
+            from iSpy.units import list_unit_packs
+            packs = list_unit_packs()
+        except Exception:
+            packs = []
+        config = self.context.get("config")
+        active = None
+        try:
+            active = config.get("unit") if config else None
+        except Exception:
+            active = None
+        return jsonify({"packs": packs, "active": active})
+
+    def _units_select(self):
+        data = request.get_json(silent=True) or {}
+        key = str(data.get("key", "")).strip()
+        if not key:
+            return jsonify(error="missing key"), 400
+        from iSpy.units import get_unit_pack
+
+        pack = get_unit_pack(key)
+        if pack is None:
+            return jsonify(error="unknown unit pack"), 404
+        config = self.context.get("config")
+        if config is None:
+            return jsonify(error="no config"), 500
+        try:
+            config.set("unit", pack["key"])
+            config.save()
+        except Exception as e:
+            return jsonify(error=str(e)), 500
+        return jsonify(success=True, key=pack["key"])
+
+    @staticmethod
+    def _unit_key(value: str) -> str:
+        key = re.sub(r"[^a-z0-9_-]+", "-", str(value or "").strip().lower())
+        return key.strip("-_")
+
+    def _save_unit_pack(self, data, filename: str = ""):
+        from iSpy.units import _UNITS_DIR, reload_packs, validate_unit_pack
+
+        errors = validate_unit_pack(data)
+        if errors:
+            return jsonify(error="; ".join(errors)), 400
+        key = self._unit_key(data.get("key") or Path(filename).stem)
+        if not key:
+            return jsonify(error="missing key"), 400
+        data = dict(data)
+        data["key"] = key
+        try:
+            _UNITS_DIR.mkdir(parents=True, exist_ok=True)
+            dest = _UNITS_DIR / f"{key}.json"
+            dest.write_text(json.dumps(data, indent=2), encoding="utf-8")
+            reload_packs()
+        except Exception as e:
+            return jsonify(error=str(e)), 500
+        return jsonify(success=True, key=key)
+
+    def _units_upload(self):
+        f = request.files.get("file")
+        if f is None:
+            return jsonify(error="no file"), 400
+        name = (f.filename or "").strip()
+        if not name.lower().endswith(".json"):
+            return jsonify(error="file must be .json"), 400
+        try:
+            raw = f.read()
+            data = json.loads(raw.decode("utf-8"))
+        except Exception as e:
+            return jsonify(error=f"invalid json: {e}"), 400
+        return self._save_unit_pack(data, name)
+
+    def _units_write(self):
+        data = request.get_json(silent=True) or {}
+        code = data.get("code", "")
+        filename = (data.get("filename") or "").strip()
+        try:
+            parsed = json.loads(code)
+        except Exception as e:
+            return jsonify(error=f"invalid json: {e}"), 400
+        return self._save_unit_pack(parsed, filename)
+
+    def _bundles_list(self):
+        try:
+            from iSpy.bundles import list_bundles
+            bundles = list_bundles()
+        except Exception:
+            bundles = []
+        return jsonify({"bundles": bundles})
+
+    def _bundles_apply(self):
+        data = request.get_json(silent=True) or {}
+        key = str(data.get("key", "")).strip()
+        if not key:
+            return jsonify(error="missing key"), 400
+        try:
+            from iSpy.bundles import get_bundle, apply_bundle
+            bundle = get_bundle(key)
+            if bundle is None:
+                return jsonify(error="unknown bundle"), 404
+            config = self.context.get("config")
+            if config is None:
+                return jsonify(error="no config"), 500
+            apply_bundle(config, bundle)
+            try:
+                config.save()
+            except Exception:
+                pass
+        except Exception as e:
+            return jsonify(error=str(e)), 500
+        return jsonify(success=True, key=key)
+
+    def _bundles_upload(self):
+        f = request.files.get("file")
+        if f is None:
+            return jsonify(error="no file"), 400
+        name = (f.filename or "").strip()
+        if not name.lower().endswith(".json"):
+            return jsonify(error="file must be .json"), 400
+        try:
+            raw = f.read()
+            data = json.loads(raw.decode("utf-8"))
+        except Exception as e:
+            return jsonify(error=f"invalid json: {e}"), 400
+        key = str(data.get("key") or Path(name).stem).strip()
+        if not key:
+            return jsonify(error="missing key"), 400
+        try:
+            from iSpy.bundles import _BUNDLES_DIR
+            _BUNDLES_DIR.mkdir(parents=True, exist_ok=True)
+            dest = _BUNDLES_DIR / f"{key}.json"
+            dest.write_text(json.dumps(data, indent=2), encoding="utf-8")
+            import iSpy.bundles as _b
+            _b.reload_bundles()
+        except Exception as e:
+            return jsonify(error=str(e)), 500
+        return jsonify(success=True, key=key)
+
+    def _bundles_write(self):
+        data = request.get_json(silent=True) or {}
+        code = data.get("code", "")
+        try:
+            parsed = json.loads(code)
+        except Exception as e:
+            return jsonify(error=f"invalid json: {e}"), 400
+        key = str(parsed.get("key") or "").strip()
+        if not key:
+            return jsonify(error="missing key"), 400
+        try:
+            from iSpy.bundles import _BUNDLES_DIR
+            _BUNDLES_DIR.mkdir(parents=True, exist_ok=True)
+            dest = _BUNDLES_DIR / f"{key}.json"
+            dest.write_text(json.dumps(parsed, indent=2), encoding="utf-8")
+            import iSpy.bundles as _b
+            _b.reload_bundles()
+        except Exception as e:
+            return jsonify(error=str(e)), 500
+        return jsonify(success=True, key=key)
+
+    def _network(self):
+        return jsonify(network_policy.get_report())
+
     def _available(self):
         config = self.context.get("config")
         active_pipelines = _active_pipeline_names(config)
@@ -290,8 +568,6 @@ class PluginStatusModule(WebModule):
         available = []
         for ptype, (subdir, base_cls, _, _) in _TYPE_MAP.items():
             if ptype == "vision_pipeline":
-                # built-in pipelines are core code, listed from the static
-                # registry instead of a dir scan - shown read-only
                 from iSpy.vision.pipelines import get_pipeline_classes
 
                 for name, cls in sorted(get_pipeline_classes().items()):
@@ -306,6 +582,9 @@ class PluginStatusModule(WebModule):
                             "beta": bool(getattr(cls, "beta", False)),
                             "doc": (cls.__doc__ or "").strip()[:200],
                             "filename": f"{name}.py",
+                            "network": _network_info(
+                                cls, _pipeline_settings_list(config, name)
+                            ),
                         }
                     )
                 continue
@@ -326,10 +605,6 @@ class PluginStatusModule(WebModule):
                     logger.warning("Failed to load config schema for add-on '%s'", name)
                     schema = {}
                 filename = self._filename_for(subdir, name)
-                # files under <subdir>/BuiltIn/ are iSpy's bundled add-ons:
-                # toggleable/configureable but not deletable. Template add-ons
-                # (example_*) also ship with iSpy, so they get the same
-                # built-in treatment instead of reading as user-authored.
                 is_builtin = bool(filename and filename.startswith("BuiltIn/")) or bool(
                     getattr(cls, "template", False)
                 )
@@ -352,6 +627,9 @@ class PluginStatusModule(WebModule):
                         "pipeline_warning": sorted(active_pipelines - set(supported))
                         if supported
                         else [],
+                        "network": _network_info(
+                            cls, [settings if isinstance(settings, dict) else {}]
+                        ),
                     }
                 )
         return jsonify(available=available)
@@ -399,8 +677,6 @@ class PluginStatusModule(WebModule):
         )
 
     def _filename_for(self, subdir: str, plugin_name: str) -> str | None:
-        # best-effort: find the file whose plugin_name matches so the UI
-        # can offer delete/edit without re-parsing modules itself
         base_cls_map = {v[0]: v[1] for v in _TYPE_MAP.values()}
         base_cls = base_cls_map.get(subdir)
         if not base_cls:
@@ -427,8 +703,6 @@ class PluginStatusModule(WebModule):
                 "their source is not viewable from the web UI."
             ), 403
         subdir = info[0]
-        # resolve the real file by plugin name - handles both custom
-        # add-ons in <subdir>/ and bundled ones under <subdir>/BuiltIn/
         rel = self._filename_for(subdir, name)
         if not rel:
             return jsonify(error="Not found"), 404
@@ -441,8 +715,6 @@ class PluginStatusModule(WebModule):
         if not path.exists():
             return jsonify(error="Not found"), 404
         return jsonify(source=path.read_text(errors="ignore"), filename=rel)
-
-    # toggle (enable/disable in config)
 
     def _toggle(self):
         data = request.get_json(force=True)
@@ -468,8 +740,6 @@ class PluginStatusModule(WebModule):
         if not config:
             return jsonify(error="No config available"), 500
 
-        # plugins.<type> is a dict of enabled add-on -> settings; presence IS
-        # the enabled state, so toggling adds/removes the entry
         config_type = {
             "tracker": "trackers",
             "utility": "utilities",
@@ -477,9 +747,6 @@ class PluginStatusModule(WebModule):
         }[plugin_type]
 
         if enable:
-            # write the schema defaults into the config entry so settings
-            # show up in Config/config.json right away (not an empty {}
-            # that only fills in after a manual save)
             defaults = {}
             try:
                 schema = discovered[name].config_schema() or {}
@@ -499,8 +766,6 @@ class PluginStatusModule(WebModule):
             enabled=config.is_addon_enabled(config_type, name),
             needs_restart=True,
         )
-
-    # settings (edit an enabled add-on's settings)
 
     def _save_settings(self):
         data = request.get_json(force=True)
@@ -539,8 +804,6 @@ class PluginStatusModule(WebModule):
                 f"its settings."
             ), 409
 
-        # validate + coerce against the schema so bad values never hit config;
-        # unknown keys are rejected (typo-proof)
         try:
             schema = cls.config_schema() or {}
         except Exception:
@@ -572,11 +835,8 @@ class PluginStatusModule(WebModule):
             needs_restart=True,
         )
 
-    # create / upload / delete
-
     def _resolve_safe_path(self, subdir: str, filename: str) -> Path | None:
         base = (_PLUGIN_ROOT / subdir).resolve()
-        # never touch BuiltIn/ (reserved for iSpy's own bundled add-ons)
         stem = Path(filename).stem
         if not _NAME_RE.match(stem):
             return None
@@ -595,7 +855,6 @@ class PluginStatusModule(WebModule):
         if len(code) > 200_000:
             return "File too large."
 
-        # Reject dangerous builtins before AST parsing
         _DANGEROUS = (
             "eval(",
             "exec(",
@@ -609,7 +868,6 @@ class PluginStatusModule(WebModule):
             if pat in code:
                 return f"Add-on source contains forbidden pattern: {pat.rstrip('(')}"
 
-        # Use AST to confirm a class genuinely subclasses the expected base
         try:
             tree = ast.parse(code)
         except SyntaxError as exc:
@@ -636,7 +894,6 @@ class PluginStatusModule(WebModule):
                 f"Add-on must subclass {base_name} (import it from iSpy.plugins.bases)."
             )
 
-        # Check plugin_name is assigned inside the subclass body
         has_plugin_name = False
         for node in ast.walk(tree):
             if not isinstance(node, ast.ClassDef):
@@ -689,6 +946,7 @@ class PluginStatusModule(WebModule):
         err = self._validate_addon_source(ptype, code, None)
         if err:
             return jsonify(error=err), 400
+        warning = _offline_declaration_warning(code)
 
         subdir = _TYPE_MAP[ptype][0]
         path = self._resolve_safe_path(subdir, filename)
@@ -709,6 +967,7 @@ class PluginStatusModule(WebModule):
             success=True,
             filename=path.name,
             note="Add-on saved. Restart vision to detect and enable it.",
+            warning=warning,
         )
 
     def _upload(self):
@@ -731,6 +990,7 @@ class PluginStatusModule(WebModule):
         err = self._validate_addon_source(ptype, code, None)
         if err:
             return jsonify(error=err), 400
+        warning = _offline_declaration_warning(code)
 
         subdir = _TYPE_MAP[ptype][0]
         path = self._resolve_safe_path(subdir, f.filename)
@@ -753,6 +1013,7 @@ class PluginStatusModule(WebModule):
             success=True,
             filename=path.name,
             note="Add-on uploaded. Restart vision to detect and enable it.",
+            warning=warning,
         )
 
     def _delete(self, ptype, name):
@@ -768,8 +1029,6 @@ class PluginStatusModule(WebModule):
         if "BuiltIn" in path.parts:
             return jsonify(error="Cannot delete a built-in add-on."), 403
 
-        # if its enabled in config, disable it first so we dont leave a
-        # dangling ref the loader cant resolve
         config = self.context.get("config")
         discovered = load_plugins(_PLUGIN_ROOT / subdir, base_cls)
         plugin_name = None

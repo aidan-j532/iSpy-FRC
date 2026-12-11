@@ -3,16 +3,15 @@ import cv2
 import numpy as np
 import math
 
+from iSpy import units as unit_packs
 from iSpy.vision.pipelines.base import VisionPipeline
-from iSpy.config.iSpyConfig import iSpyConfig, iSpyCameraConfig, unit_to_inches
+from iSpy.config.iSpyConfig import iSpyConfig, iSpyCameraConfig
 from iSpy.vision.Object import Object
 from iSpy.vision import triangulation
 from iSpy.vision import calibration as cam_calibration
 
-
 class QRCodePipeline(VisionPipeline):
     plugin_name = "qr_code"
-    # QR pose uses the camera matrix -> ChArUco board intrinsics.
     calibration_sections = ["charuco"]
 
     @classmethod
@@ -38,19 +37,25 @@ class QRCodePipeline(VisionPipeline):
         self.logger = logging.getLogger(__name__)
         self.config = camera_config
 
-        # camera + calibration settings
         try:
-            self.subsystem = camera_config.get("subsystem", "field")
-            self.camera_bot_relative_yaw = camera_config.get("yaw", 0.0)
-            self.camera_pitch_angle = camera_config.get("pitch", 0.0)
-
             _pos_unit = config.get("unit", "frc")
-            # 'height' is the single mount-height field feeding triangulation
-            self.camera_height = unit_to_inches(
-                camera_config.get("height", 0.0), _pos_unit
+            (
+                self.camera_x,
+                self.camera_y,
+                self.camera_height,
+            ) = unit_packs.native_point_from_published_input(
+                (
+                    camera_config.get("x", 0.0),
+                    camera_config.get("y", 0.0),
+                    camera_config.get("height", 0.0),
+                ),
+                _pos_unit,
             )
-            self.camera_x = unit_to_inches(camera_config.get("x", 0.0), _pos_unit)
-            self.camera_y = unit_to_inches(camera_config.get("y", 0.0), _pos_unit)
+            self.camera_yaw, self.camera_pitch_angle = unit_packs.native_camera_angles(
+                _pos_unit,
+                camera_config.get("yaw", 0.0),
+                camera_config.get("pitch", 0.0),
+            )
             _legacy_z = camera_config.get("z")
             if _legacy_z not in (None, 0, 0.0):
                 self.logger.warning(
@@ -71,25 +76,13 @@ class QRCodePipeline(VisionPipeline):
             raise ValueError(f"Missing camera config key for QRCode: {e}")
 
         self.unit = config.get("unit", "meter")
-        self.conversions = {
-            "meter": 0.0254,
-            "meters": 0.0254,
-            "inch": 1.0,
-            "inches": 1.0,
-            "foot": 1 / 12,
-            "feet": 1 / 12,
-            "centimeter": 2.54,
-            "centimeters": 2.54,
-            "frc": 0.0254,
-        }
+        self.conversions = unit_packs.output_conversions()
 
         super().__init__(camera_config, (640, 480), self.grayscale)
 
-        # opencv qr detector
         self.detector = cv2.QRCodeDetector()
         self._last_objects: list[Object] = []
 
-        # 3D corners of the QR code (centered at origin)
         half = self.qr_size / 2.0
         self.obj_pts = np.array(
             [[-half, half, 0], [half, half, 0], [half, -half, 0], [-half, -half, 0]],
@@ -107,19 +100,17 @@ class QRCodePipeline(VisionPipeline):
         configured = getattr(self, "focal_length_pixels", 0.0)
         if configured and configured > 1:
             return configured
-        # no calibration: assume a typical 60 deg horizontal FOV so PnP
-        # gives sensible distances
         return (img_w / 2.0) / math.tan(math.radians(60.0 / 2.0))
 
-    def _camera_point_to_robot(self, pt: tuple[float, float, float]) -> np.ndarray:
+    def _camera_point_to_world(self, pt: tuple[float, float, float]) -> np.ndarray:
         scale = self.conversions.get(self.unit, self.conversions["meter"])
         return (
-            triangulation.camera_point_to_robot(
+            triangulation.camera_point_to_world(
                 pt,
                 self.camera_x,
                 self.camera_y,
                 self.camera_height,
-                self.camera_bot_relative_yaw,
+                self.camera_yaw,
                 self.camera_pitch_angle,
             )
             * scale
@@ -159,7 +150,6 @@ class QRCodePipeline(VisionPipeline):
                 if scale != 1.0:
                     points = [pts / scale for pts in points]
                 return points, list(decoded_info), scale
-            # single-QR fallback - detectAndDecodeMulti can miss lone codes
             try:
                 info, corners, _straight = self.detector.detectAndDecode(resized)
             except cv2.error:
@@ -177,8 +167,6 @@ class QRCodePipeline(VisionPipeline):
 
         detector = getattr(self, "detector", None)
         if detector is None:
-            # uninitialized instance (tests build via __new__) - show a
-            # placeholder viz instead of crashing
             self._last_objects = self.get_demo_objects(frame)
             return self._last_objects, frame
 
@@ -195,8 +183,6 @@ class QRCodePipeline(VisionPipeline):
         if points is not None:
             objects = self._build_objects(frame, points, decoded_info)
 
-        # keep the last decoded objects a few frames so a dropped frame
-        # doesnt make the code flicker out of existence
         if objects:
             self._stable = objects
             self._stability = getattr(self, "stability_frames", 3)
@@ -251,17 +237,14 @@ class QRCodePipeline(VisionPipeline):
                 )
 
                 tvec = tvec.reshape(3)
-                # solvePnP output is in obj_pts units (configured unit) but
-                # _camera_point_to_robot works in inches - convert first
-                to_inches = 1.0 / self.conversions.get(
-                    self.unit, self.conversions["meter"]
-                )
-                robot_pt = self._camera_point_to_robot(
+                # solvePnP reports meters regardless of the configured output unit.
+                to_inches = unit_packs.METERS_TO_INCHES
+                robot_pt = self._camera_point_to_world(
                     (tvec[0] * to_inches, tvec[1] * to_inches, tvec[2] * to_inches)
                 )
                 R_tag, _ = cv2.Rodrigues(rvec.reshape(3))
-                R_robot = triangulation.camera_rotation_to_robot(
-                    R_tag, self.camera_bot_relative_yaw, self.camera_pitch_angle
+                R_robot = triangulation.camera_rotation_to_world(
+                    R_tag, self.camera_yaw, self.camera_pitch_angle
                 )
                 roll, pitch, yaw = self._matrix_to_euler(R_robot)
 
@@ -281,11 +264,6 @@ class QRCodePipeline(VisionPipeline):
                 objects.append(obj)
         return objects
 
-    def get_data_for_subsystem(self, target: str):
-        if getattr(self, "subsystem", "field") != target:
-            return None
-        return self._last_objects
-
     def plot(self, frame):
         if frame is None:
             return None
@@ -302,3 +280,4 @@ class QRCodePipeline(VisionPipeline):
 
     def destroy(self):
         super().destroy()
+

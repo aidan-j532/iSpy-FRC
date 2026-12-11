@@ -4,16 +4,17 @@ import math
 import queue
 import threading
 import time
+from collections import deque
 from pathlib import Path
 
 import cv2
 import numpy as np
 
+from iSpy import units as unit_packs
 from iSpy.config.iSpyConfig import (
     get_pipeline_settings,
     iSpyCameraConfig,
     iSpyConfig,
-    unit_to_inches,
 )
 from iSpy.vision import calibration as cam_calibration
 from iSpy.vision import triangulation
@@ -23,10 +24,6 @@ from iSpy.vision.pipelines.base import VisionPipeline
 from iSpy.vision.pipelines.optimizable import OptimizableModelPipeline
 from iSpy.vision._safe_imports import ensure_torch_imported
 
-# pipeline-settings keys that sit as siblings of vision_model in the config but
-# have to be visible on every read. a ui save strips them out of the sub-dict on
-# purpose (_normalize_vision_model_settings), so the raw block alone stops
-# reflecting the users optimize/quantize/format choices - merge them back in
 _VM_PIPELINE_SETTING_KEYS = (
     "quantize",
     "min_conf",
@@ -34,10 +31,61 @@ _VM_PIPELINE_SETTING_KEYS = (
     "input_size",
     "quantization_dataset",
     "optimize",
+    "batch_size",
+    "tpu_dtype",
 )
-# legacy aliases, consulted when the canonical key is unset
 _VM_PIPELINE_SETTING_LEGACY = {"quantize": "quantized", "optimize": "auto_opt"}
 
+# BGR colors matching FutureSeer's 3D overlays.
+_FUTURE_SEER_PATH_BGR = (248, 189, 56)  # #38bdf8
+_FUTURE_SEER_MARKER_BGR = (11, 158, 245)  # #f59e0b
+
+
+def _hex_to_bgr(value, default):
+    """Convert a tracker's CSS hex color to OpenCV BGR, with a fallback."""
+    if not isinstance(value, str) or not value.startswith("#"):
+        return default
+    digits = value[1:]
+    if len(digits) == 3:
+        digits = "".join(char * 2 for char in digits)
+    if len(digits) != 6:
+        return default
+    try:
+        red = int(digits[0:2], 16)
+        green = int(digits[2:4], 16)
+        blue = int(digits[4:6], 16)
+    except ValueError:
+        return default
+    return (blue, green, red)
+
+# Object detection exposes only auto/onnx conversion in the UI. 'auto' can
+# select a quantizable hardware backend, while an explicit ONNX export stays
+# float. Legacy configs may still hold a specific quantizable format, so those
+# values are accepted by the gate too.
+_QUANTIZABLE_OPTIMIZE_CHOICES = (
+    "auto",
+    "rknn",
+    "tflite",
+    "openvino",
+    "engine",
+    "hailo",
+    "qnn",
+)
+
+def _put_latest(target: queue.Queue, item) -> None:
+    try:
+        target.put_nowait(item)
+        return
+    except queue.Full:
+        pass
+    try:
+        target.get_nowait()
+    except queue.Empty:
+        pass
+    try:
+        target.put_nowait(item)
+    except queue.Full:
+        pass
 
 def _merge_vm_pipeline_settings(vm: dict, camera_config: iSpyCameraConfig) -> dict:
     merged = dict(vm)
@@ -51,15 +99,19 @@ def _merge_vm_pipeline_settings(vm: dict, camera_config: iSpyCameraConfig) -> di
             merged[key] = value
     return merged
 
-
 class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
     plugin_name = "object_detection"
-    # detector models get the known-object focal/FOV wizard (freeze a frame,
-    # drag to measure a known-size object) on top of the universal ChArUco
-    # intrinsics. Pose models instead get the "pnp" keypoint tab: the frontend
-    # swaps the "focal" tab for "pnp" (3D xyz per keypoint) when the configured
-    # model reports pose keypoints - see cameras.html openCalibrationWizardFor.
     calibration_sections = ["charuco", "focal"]
+
+    @classmethod
+    def calibration_sections_for(cls, settings: dict | None = None) -> list[str]:
+        # Size-based estimation is calibrated with the known-object focal/FOV
+        # wizard. Ground-plane estimation instead needs mount geometry and
+        # per-class plane heights, edited in the 3D ground-plane tab.
+        mode = str((settings or {}).get("z_mode") or "ground_plane")
+        if mode == "size_based":
+            return ["charuco", "focal"]
+        return ["charuco", "ground_plane"]
 
     @classmethod
     def uses_model_profile(cls) -> bool:
@@ -76,10 +128,6 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
 
     @classmethod
     def check_profile(cls, settings: dict) -> dict:
-        # profile status = can this saved model config actually load on this
-        # machine? touches only files on disk (stat + metadata sidecar) and
-        # never builds anything. a missing artifact for a requested format
-        # warns (the .pt still runs) but a missing model/sidecar errors.
         vm = settings.get("vision_model")
         if not isinstance(vm, dict):
             return {
@@ -157,11 +205,19 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
                 }
         return {"valid": True, "level": "ok", "message": "ready", "details": details}
 
+    @classmethod
+    def network_requirements(cls, settings: dict) -> list:
+        from iSpy.vision.pipelines.optimizable import offline_build_requirements
+
+        return offline_build_requirements(settings)
+
     def __init__(
         self,
         camera_config: iSpyCameraConfig,
         config: iSpyConfig,
         core_mask=None,
+        use_tpu_pipeline: bool = True,
+        benchmark_frames: list[np.ndarray] | None = None,
     ):
         self.logger = logging.getLogger(__name__)
 
@@ -169,6 +225,17 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
         self._ispy_config = config
         self._cam_name = camera_config.get("name", "?")
         self._preproc_thread: threading.Thread | None = None
+        self._tpu_device_thread: threading.Thread | None = None
+        self._tpu_post_thread: threading.Thread | None = None
+        self._enable_tpu_pipeline = bool(use_tpu_pipeline)
+        self._benchmark_frames = benchmark_frames
+        self._benchmark_frame_index = 0
+        self._benchmark_pause = False
+        self._tpu_stop = threading.Event()
+        self._metrics_lock = threading.Lock()
+        self._timing_samples = deque(maxlen=4096)
+        self._timing_samples_seen = 0
+        self._next_frame_sequence = 0
 
         try:
             self.known_calibration_distance = camera_config["calibration"]["distance"]
@@ -176,17 +243,27 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
             self.known_calibration_pixel_height = camera_config["calibration"]["size"]
             self.fov = camera_config["calibration"]["fov"]
             self.grayscale = camera_config.get("grayscale", False)
-            self.subsystem = camera_config["subsystem"]
-
-            self.camera_bot_relative_yaw = camera_config["yaw"]
-            self.camera_pitch_angle = camera_config["pitch"]
-
             _pos_unit = config.get("unit", "frc")
-            # single source of truth for ray-origin/triangulation height:
-            # the user-facing "height" field (Mount height in the UI)
-            self.camera_height = unit_to_inches(camera_config["height"], _pos_unit)
-            self.camera_x = unit_to_inches(camera_config["x"], _pos_unit)
-            self.camera_y = unit_to_inches(camera_config["y"], _pos_unit)
+            # Camera mount values are typed in the active pack's published
+            # frame (WPILib for "frc"); the pipeline works in native iSpy
+            # inches/degrees.
+            (
+                self.camera_x,
+                self.camera_y,
+                self.camera_height,
+            ) = unit_packs.native_point_from_published_input(
+                (
+                    camera_config["x"],
+                    camera_config["y"],
+                    camera_config["height"],
+                ),
+                _pos_unit,
+            )
+            self.camera_yaw, self.camera_pitch_angle = unit_packs.native_camera_angles(
+                _pos_unit,
+                camera_config["yaw"],
+                camera_config["pitch"],
+            )
             _legacy_z = camera_config.get("z")
             if _legacy_z not in (None, 0, 0.0):
                 self.logger.warning(
@@ -199,12 +276,13 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
         except KeyError as e:
             raise ValueError(f"Missing camera config key: {e}")
 
-        # Model architecture fields come only from metadata sidecars, not config.
-        # Config holds user-preference fields; vision_model is per-camera
-        # pipeline settings (migrated from the old top-level key).
         self.object_heights = self._parse_object_heights(
             camera_config.get_pipeline_setting("object_heights")
         )
+        self.object_sizes = self._parse_object_sizes(
+            camera_config.get_pipeline_setting("object_sizes")
+        )
+        self._geometry_warning_logged = False
         from iSpy.vision.ModelInspector import fill_missing_config
 
         vm_cfg = camera_config.get_pipeline_setting("vision_model")
@@ -213,16 +291,7 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
                 f"Camera '{self._cam_name}' uses pipeline 'object_detection' "
                 "but has no vision_model block in its pipeline settings."
             )
-        # schema fields set via the config UI live in pipeline settings; merge
-        # them into the model config. Merge on a copy so the persisted
-        # vision_model keeps only model identity - otherwise every setting
-        # gets duplicated on the next save.
         vm_cfg = _merge_vm_pipeline_settings(vm_cfg, camera_config)
-        # Malformed metadata sidecars (e.g. a non-integer nc) make
-        # fill_missing_config raise ValueError instead of degrading. Keep the
-        # camera alive: fall back to the raw config so the pipeline can still
-        # boot, and let the GenericYolo block below report / disable the model
-        # if it cannot be built at all.
         try:
             vm_filled = fill_missing_config(dict(vm_cfg))
         except (ModelFileError, ValueError, TypeError, OSError) as e:
@@ -236,8 +305,6 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
         self.margin = vm_filled.get("margin", vm_cfg.get("margin", 0))
         raw_min_conf = vm_filled.get("min_conf", vm_cfg.get("min_conf", 0.5))
         self.min_confidence = float(raw_min_conf) if raw_min_conf is not None else 0.5
-        # "size_based" | "ground_plane". Schema field lives in pipeline
-        # settings; fall back to the legacy vision_model dict value.
         self.z_mode = str(
             camera_config.get_pipeline_setting(
                 "z_mode", vm_cfg.get("z_mode", "ground_plane")
@@ -272,18 +339,7 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
         self.debug_mode = config["debug_mode"]
         self.gui_available = False
 
-        self.conversions = {
-            "meter": 0.0254,
-            "meters": 0.0254,
-            "inch": 1.0,
-            "inches": 1.0,
-            "foot": 1 / 12,
-            "feet": 1 / 12,
-            "centimeter": 2.54,
-            "centimeters": 2.54,
-            # FRC/WPILib convention: meters out (robot code), calibration in inches
-            "frc": 0.0254,
-        }
+        self.conversions = unit_packs.output_conversions()
 
         try:
             if (
@@ -307,8 +363,6 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
 
         super().__init__(camera_config, self.input_size, self.grayscale)
 
-        # file_path can drift from source_pt when the model was re-picked in
-        # the UI (see OptimizableModelPipeline._resync_stale_model_file_path)
         if self._optimization_requested():
             self._resync_stale_model_file_path(config)
         try:
@@ -331,13 +385,24 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
         except Exception:
             pass
 
-        self._preproc_q: queue.Queue = queue.Queue(maxsize=1)
-        self._use_pipeline = self.model is not None and self.model.model_type in (
-            "rknn",
-            "onnx",
-            "tflite",
+        self._tpu_pipeline = bool(
+            self._enable_tpu_pipeline
+            and self.model is not None
+            and self.model.model_type == "tpu"
         )
+        self._preproc_q: queue.Queue = queue.Queue(
+            maxsize=2 if self._tpu_pipeline else 1
+        )
+        self._tpu_device_q: queue.Queue = queue.Queue(maxsize=2)
+        self._tpu_result_q: queue.Queue = queue.Queue(maxsize=2)
+        self.inference_count = 0
+        self.detections_seen = 0
+        self._use_pipeline = bool(
+            self.model is not None
+            and self.model.model_type in ("rknn", "onnx", "tflite", "engine")
+        ) or self._tpu_pipeline
 
+        self._last_inference_ms: float | None = None
         self._last_result: Results | None = None
         self._last_frame: np.ndarray | None = None
         self.last_time = time.perf_counter()
@@ -351,9 +416,9 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
                 name=f"PreProc-{self.source}",
             )
             self._preproc_thread.start()
+        if self._tpu_pipeline:
+            self._start_tpu_workers()
 
-        # optimization requested + no active artifact yet -> kick off the
-        # build on a bg thread so the app keeps running
         self._optimizing = False
         self._optimize_error: str | None = None
         if self._optimization_requested() and not self._optimized_active():
@@ -362,8 +427,6 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
                 self._cam_name,
                 self._target_format_cached(),
             )
-            # import torch now so the bg thread doesn't race the main thread's
-            # scipy.stats -> torch import (partial module / clobbered logging)
             ensure_torch_imported()
             threading.Thread(
                 target=self._optimize_runner,
@@ -391,7 +454,8 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
             self.logger.exception("Failed to persist corrected vision_model.file_path")
 
     @staticmethod
-    def _parse_object_heights(raw) -> dict[str, float]:
+    def _parse_class_sizes(raw, value_key: str) -> dict[str, float]:
+        """Read a UI row list (or dict / JSON) into ``class -> size`` map."""
         if not raw:
             return {}
         if isinstance(raw, str):
@@ -401,13 +465,13 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
                 return {}
         if isinstance(raw, dict):
             out = {}
-            for name, height in raw.items():
+            for name, size in raw.items():
                 try:
-                    height = float(height or 0)
+                    size = float(size or 0)
                 except (TypeError, ValueError):
                     continue
-                if str(name).strip() and height > 0:
-                    out[str(name).strip()] = height
+                if str(name).strip() and size > 0:
+                    out[str(name).strip()] = size
             return out
         if not isinstance(raw, list):
             return {}
@@ -419,12 +483,20 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
             if not name:
                 continue
             try:
-                height = float(row.get("height_in", 0) or 0)
+                size = float(row.get(value_key, 0) or 0)
             except (TypeError, ValueError):
                 continue
-            if height > 0:
-                out[name] = height
+            if size > 0:
+                out[name] = size
         return out
+
+    @classmethod
+    def _parse_object_heights(cls, raw) -> dict[str, float]:
+        return cls._parse_class_sizes(raw, "height_in")
+
+    @classmethod
+    def _parse_object_sizes(cls, raw) -> dict[str, float]:
+        return cls._parse_class_sizes(raw, "size_in")
 
     @classmethod
     def config_schema(cls) -> dict:
@@ -446,11 +518,12 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
             "z_mode": {
                 "type": "select",
                 "label": "Depth estimation",
-                "default": "size_based",
+                "default": "ground_plane",
                 "options": ["size_based", "ground_plane"],
                 "help": "How distance to a detected object is computed.\n"
                 "size_based: uses the known object size + calibration "
-                "distance to go from pixel height to distance.\n"
+                "distance to go from pixel height to distance. Set each "
+                "class's real-world height in Calibrate > Focal.\n"
                 "ground_plane: casts the detection ray and intersects "
                 "it with the plane the object sits on (Object heights "
                 "above ground). If the primary method fails, the other "
@@ -465,9 +538,13 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
                 "the floor. Classes without an entry are assumed to "
                 "sit on the ground. This is a flat per-class height "
                 "assumption, not a full 3D size-based fallback.",
+                "gated_by": "z_mode",
+                "gate_values": {"z_mode": "ground_plane"},
                 "default": [],
                 "fields": {
-                    "class_name": {"type": "text", "label": "Class"},
+                    # 'classes' tells the UI to fill this from the model's
+                    # metadata names instead of asking for typed text
+                    "class_name": {"type": "text", "label": "Class", "classes": True},
                     "height_in": {
                         "type": "number",
                         "label": "Height (in)",
@@ -476,9 +553,51 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
                     },
                 },
             },
+            "object_sizes": {
+                "type": "list",
+                "label": "Class sizes for distance",
+                "help": "Real-world height (inches) of each YOLO class, used "
+                "by size-based distance estimation with the detected "
+                "box height. Classes without an entry fall back to the "
+                "calibrated game piece size. Configure this in "
+                "Calibrate > Focal while the depth mode is size_based; it "
+                "is not shown in the pipeline editor. Good starting "
+                "points: person ~67 in, sports ball ~9 in.",
+                "gated_by": "z_mode",
+                "gate_values": {"z_mode": "size_based"},
+                "calibration_only": True,
+                "default": [],
+                "fields": {
+                    "class_name": {"type": "text", "label": "Class", "classes": True},
+                    "size_in": {
+                        "type": "number",
+                        "label": "Height (in)",
+                        "default": 0,
+                        "step": 0.5,
+                    },
+                },
+            },
         }
-        # input_size comes from the model metadata sidecar here, not config
         schema.update(cls._optimization_schema(target_formats=("auto", "onnx")))
+        # The Optimize/Convert select is this pipeline's target-format choice,
+        # so a separate target-format field is redundant. Older configs still
+        # load the key; the editor just no longer exposes it.
+        schema.pop("target_format", None)
+        # Only show quantization when conversion is enabled on a target that
+        # can actually be quantized. The quantize folder stays gated by this
+        # toggle but moves out of the separate Optimization section.
+        schema["quantize"].update(
+            {
+                "gated_by": "optimize",
+                "gate_values": {
+                    "optimize": list(_QUANTIZABLE_OPTIMIZE_CHOICES),
+                },
+                "help": "Quantize the optimized artifact (int8). Only shown "
+                "for conversion targets that support quantization; 'auto' "
+                "picks a quantizable hardware backend when available.",
+            }
+        )
+        schema["quantization_dataset"].pop("quantization", None)
         return schema
 
     @classmethod
@@ -526,9 +645,6 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
         expected = self._optimized_artifact_path()
         if expected is not None:
             return self._resolve_model_path(path) == expected
-        # artifact for this source not built yet (or built under a name that
-        # no longer matches). A leftover artifact from an older model must be
-        # rejected, not trusted, or an old model silently keeps running.
         src = self._source_model_path()
         if src is not None:
             from iSpy.vision.optimizer import _artifact_name
@@ -544,7 +660,6 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
         return task == "pose"
 
     def is_ready(self) -> tuple[bool, str]:
-        # pure status report - never triggers/blocks on optimization
         cal_level, cal_msg = self.calibration_status()
         if not self._optimization_requested():
             model_ok = self.model is not None
@@ -596,7 +711,6 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
         try:
             target = self._target_format_cached()
             if target == "tpu":
-                # TPU runs the .pt directly via torch_xla, no conversion
                 self.logger.info(
                     "Camera '%s': TPU backend - keeping .pt, no conversion.",
                     self._cam_name,
@@ -608,11 +722,6 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
 
             from iSpy.vision.optimizer import _convert_model_subprocess
 
-            # self.quantize is the authoritative value computed in __init__ from
-            # the merged pipeline settings and is kept in sync by
-            # _activate_optimized_model(). _current_vm_config() merges the
-            # sibling settings for status/format reads, but the instance
-            # value must not be clobbered here on a rebuild.
             converted = _convert_model_subprocess(
                 str(source_pt),
                 target,
@@ -649,12 +758,6 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
                 "file_path": getattr(self, "yolo_model_file", ""),
                 "input_size": list(getattr(self, "input_size", (640, 640))),
             }
-        # the persisted vision_model block alone no longer carries the
-        # optimize/quantize/target_format/... keys (a UI save strips them -
-        # see _normalize_vision_model_settings), so merge the sibling pipeline
-        # settings back in or _optimization_requested()/_target_format_cached()
-        # would always read the off/default values and the optimize thread
-        # would never start.
         return _merge_vm_pipeline_settings(vm, self.config)
 
     def _activate_optimized_model(
@@ -662,9 +765,6 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
     ):
         vm = self._current_vm_config()
         vm["file_path"] = artifact_path
-        # prefer the already-normalized self.quantize (merged from pipeline
-        # settings in __init__) - the raw vision_model block may lack the key
-        # after a UI save and must not clobber the user's setting with False.
         quantize = bool(
             getattr(
                 self,
@@ -683,10 +783,26 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
             self.core_mask,
             iSpy_config=self._ispy_config,
         )
+        if getattr(self, "_tpu_pipeline", False):
+            self._stop_tpu_workers()
         self.model = new_model
         self.yolo_model_file = artifact_path
         self.quantize = quantize
-        self._use_pipeline = new_model.model_type in ("rknn", "onnx", "tflite")
+        self._tpu_pipeline = bool(
+            getattr(self, "_enable_tpu_pipeline", True)
+            and getattr(new_model, "model_type", None) == "tpu"
+        )
+        model_type = getattr(new_model, "model_type", None)
+        self._use_pipeline = model_type in (
+            "rknn",
+            "onnx",
+            "tflite",
+            "engine",
+        ) or self._tpu_pipeline
+        if self._tpu_pipeline:
+            self._preproc_q = queue.Queue(maxsize=2)
+            self._tpu_device_q = queue.Queue(maxsize=2)
+            self._tpu_result_q = queue.Queue(maxsize=2)
         if self._use_pipeline and (
             self._preproc_thread is None or not self._preproc_thread.is_alive()
         ):
@@ -696,6 +812,8 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
                 name=f"PreProc-{self.source}",
             )
             self._preproc_thread.start()
+        if self._tpu_pipeline:
+            self._start_tpu_workers()
 
         try:
             from iSpy.vision.metadata import read_metadata
@@ -767,11 +885,22 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
         dst[:] = 114
         dst[top : top + new_h, left : left + new_w] = resized
 
+    def _next_input_frame(self):
+        frames = getattr(self, "_benchmark_frames", None)
+        if frames:
+            index = getattr(self, "_benchmark_frame_index", 0)
+            self._benchmark_frame_index = (index + 1) % len(frames)
+            return frames[index].copy()
+        return self.get_frame()
+
     def _preprocess_worker(self):
         last_ts = None
         while not self.stopped:
+            if self._benchmark_pause:
+                time.sleep(0.001)
+                continue
             if self.is_image:
-                frame = self.get_frame()
+                frame = self._next_input_frame()
                 ts = 0
 
                 time.sleep(1 / 100)  # Simulate a 100 fps camera
@@ -786,12 +915,169 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
 
             last_ts = ts
             orig_shape = frame.shape
-            preprocessed = self.model._preprocess_frame(frame)
-            self._preproc_q.put((preprocessed, frame, orig_shape))
+            frame_started = time.perf_counter()
+            start = time.perf_counter()
+            if self._tpu_pipeline:
+                preprocessed = self.model._preprocess_tpu_frame(frame)
+            else:
+                preprocessed = self.model._preprocess_frame(frame)
+            item = {
+                "sequence": self._next_frame_sequence,
+                "preprocessed": preprocessed,
+                "frame": frame.copy(),
+                "orig_shape": orig_shape,
+                "queued_at": frame_started,
+                "preprocess_ms": (time.perf_counter() - start) * 1000,
+            }
+            self._next_frame_sequence += 1
+            if self._tpu_pipeline:
+                _put_latest(self._preproc_q, item)
+            else:
+                self._preproc_q.put((preprocessed, frame, orig_shape))
+
+    def _start_tpu_workers(self) -> None:
+        if self._tpu_device_thread and self._tpu_device_thread.is_alive():
+            return
+        self._tpu_stop.clear()
+        self._tpu_device_thread = threading.Thread(
+            target=self._tpu_device_worker,
+            daemon=True,
+            name=f"TPUDevice-{self.source}",
+        )
+        self._tpu_post_thread = threading.Thread(
+            target=self._tpu_postprocess_worker,
+            daemon=True,
+            name=f"TPUPost-{self.source}",
+        )
+        self._tpu_device_thread.start()
+        self._tpu_post_thread.start()
+
+    def _stop_tpu_workers(self) -> None:
+        self._tpu_stop.set()
+        for thread in (self._tpu_device_thread, self._tpu_post_thread):
+            if thread and thread.is_alive():
+                thread.join(timeout=5)
+        self._tpu_device_thread = None
+        self._tpu_post_thread = None
+
+    def _tpu_device_worker(self) -> None:
+        while not self.stopped and not self._tpu_stop.is_set():
+            try:
+                first = self._preproc_q.get(timeout=0.05)
+            except queue.Empty:
+                continue
+            if not isinstance(first, dict):
+                continue
+
+            model = self.model
+            batch_size = max(1, int(getattr(model, "batch_size", 1)))
+            items = [first]
+            target_fps = 100 if self.is_image else self.config.get("fps_cap", 30)
+            batch_wait = min(0.25, (batch_size - 1) / max(float(target_fps), 1.0))
+            deadline = time.perf_counter() + batch_wait
+            while len(items) < batch_size:
+                remaining = deadline - time.perf_counter()
+                if remaining <= 0:
+                    break
+                try:
+                    items.append(self._preproc_q.get(timeout=remaining))
+                except queue.Empty:
+                    break
+
+            try:
+                device_start = time.perf_counter()
+                outputs = model.forward_tpu_batch(
+                    [item["preprocessed"] for item in items]
+                )
+                if len(outputs) != len(items):
+                    raise RuntimeError(
+                        f"TPU returned {len(outputs)} outputs for {len(items)} frames"
+                    )
+                device_ms = (time.perf_counter() - device_start) * 1000 / len(items)
+                with self._metrics_lock:
+                    self.inference_count += len(items)
+                _put_latest(self._tpu_device_q, (items, outputs, device_ms))
+            except Exception:
+                self.logger.exception("Camera '%s': TPU inference failed", self._cam_name)
+
+    def _tpu_postprocess_worker(self) -> None:
+        while not self.stopped and not self._tpu_stop.is_set():
+            try:
+                items, outputs, device_ms = self._tpu_device_q.get(timeout=0.05)
+            except queue.Empty:
+                continue
+
+            model = self.model
+            for item, output in zip(items, outputs):
+                post_start = time.perf_counter()
+                try:
+                    result = model.postprocess_tpu_output(output, item["orig_shape"])
+                except Exception:
+                    self.logger.exception(
+                        "Camera '%s': TPU postprocessing failed", self._cam_name
+                    )
+                    continue
+                postprocess_ms = (time.perf_counter() - post_start) * 1000
+                stage_ms = {
+                    "preprocess": item["preprocess_ms"],
+                    "device": device_ms,
+                    "postprocess": postprocess_ms,
+                }
+                self._record_inference(
+                    result, item["queued_at"], stage_ms, count_inference=False
+                )
+                _put_latest(
+                    self._tpu_result_q,
+                    (
+                        item["sequence"],
+                        result,
+                        item["frame"],
+                        item["orig_shape"],
+                    ),
+                )
+
+    def _record_inference(
+        self,
+        result: Results,
+        started: float,
+        stage_ms: dict,
+        count_inference: bool = True,
+    ) -> None:
+        sample = dict(stage_ms)
+        sample["latency"] = (time.perf_counter() - started) * 1000
+        with self._metrics_lock:
+            if count_inference:
+                self.inference_count += 1
+            self.detections_seen += len(result.boxes)
+            self._timing_samples.append(sample)
+            self._timing_samples_seen += 1
+            self._last_inference_ms = max(0.0, float(sample.get("device", 0.0) or 0.0))
+
+    def get_inference_time_s(self) -> float | None:
+        with self._metrics_lock:
+            if self._last_inference_ms is None:
+                return None
+            return self._last_inference_ms / 1000.0
+
+    def benchmark_metrics(self, since_count: int = 0) -> dict:
+        with self._metrics_lock:
+            samples = list(self._timing_samples)
+            sample_start = max(0, self._timing_samples_seen - len(samples))
+            samples = samples[max(0, since_count - sample_start) :]
+            detections = self.detections_seen
+        if not samples:
+            return {"samples": [], "detections": detections}
+        stages = ("preprocess", "device", "postprocess")
+        return {
+            "samples": samples,
+            "detections": detections,
+            "stage_ms": {
+                stage: sum(sample.get(stage, 0.0) for sample in samples) / len(samples)
+                for stage in stages
+            },
+        }
 
     def _focal_length_px_fov(self, img_w: int) -> float:
-        # FOV-derived intrinsic - doesnt rely on a game piece's known size.
-        # A ChArUco-calibrated camera matrix is the most accurate source.
         intr = cam_calibration.intrinsics_for_frame(
             self.config.get("calibration", {}), img_w, 1
         )
@@ -814,7 +1100,7 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
             self.camera_x,
             self.camera_y,
             self.camera_height,
-            self.camera_bot_relative_yaw,
+            self.camera_yaw,
             self.camera_pitch_angle,
         )
 
@@ -830,10 +1116,9 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
             return False
         if h_px == 0:
             return False
-        # no aspect filter on purpose, partial objects/rectangles still count
         return True
 
-    def _box_to_robot_point(
+    def _box_to_world_point(
         self,
         box: Box,
         img_w: int,
@@ -842,19 +1127,12 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
         *,
         return_source: bool = False,
     ):
-        # unified depth model: cast the bottom-center ray and intersect it with
-        # the horizontal plane the object is assumed to sit on. ground_z=0
-        # (ground plane) is the default; per-class heights come from the
-        # object_heights pipeline setting (inches). size-based heuristic is
-        # only a fallback for when the ray runs parallel to that plane.
         x1, y1, x2, y2 = box.xyxy
         ray = self._pixel_ray((x1 + x2) / 2.0, y2, img_w, img_h)
         gp = triangulation.ground_plane_intersection(ray, ground_z=ground_z)
         sb = self._size_based_point(box, img_w, img_h, ground_z=ground_z)
         scale = self.conversions.get(self.unit, self.conversions["meter"])
 
-        # z_mode picks which method is primary; the other is the fallback.
-        # method string is surfaced as the Object's depth_source.
         if self.z_mode == "ground_plane":
             if gp is not None:
                 result = (gp * scale, "ground_plane")
@@ -871,16 +1149,52 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
             return result if return_source else result[0]
         return (None, "none") if return_source else None
 
+    def _class_size_inches(self, box: Box) -> float | None:
+        """Return a positive calibrated class or fallback size, if available."""
+        class_name = self._class_names.get(box.cls_id, f"class_{box.cls_id}")
+        try:
+            size = float(self.object_sizes.get(class_name, 0) or 0)
+        except (TypeError, ValueError):
+            size = 0.0
+        if size <= 0:
+            try:
+                size = float(self.ball_d_inches or 0)
+            except (TypeError, ValueError):
+                return None
+        return size if math.isfinite(size) and size > 0 else None
+
+    @staticmethod
+    def _box_height_px(box: Box) -> float:
+        return max(0.0, float(box.xyxy[3]) - float(box.xyxy[1]))
+
+    def _size_based_distance(
+        self, box: Box, img_w: int | None = None
+    ) -> float | None:
+        # The calibration measures object *height* in pixels, so use the box
+        # height here too. Averaging width and height distorted every class
+        # whose boxes are not square (humans especially).
+        height_px = self._box_height_px(box)
+        object_size = self._class_size_inches(box)
+        if height_px <= 0 or object_size is None:
+            return None
+        focal_length = (
+            self._focal_length_px_fov(img_w)
+            if img_w is not None
+            else self.focal_length_pixels
+        )
+        if not math.isfinite(focal_length) or focal_length <= 0:
+            return None
+        return (object_size * focal_length) / height_px
+
     def _size_based_point(
         self, box: Box, img_w: int, img_h: int, ground_z: float = 0.0
     ) -> np.ndarray | None:
         x1, y1, x2, y2 = box.xyxy
-        avg_px = ((x2 - x1) + (y2 - y1)) / 2.0
-        if avg_px <= 0:
+        distance_los = self._size_based_distance(box, img_w)
+        if distance_los is None:
             return None
         cx = (x1 + x2) / 2.0
-        distance_los = (self.ball_d_inches * self.focal_length_pixels) / avg_px
-        base = self._pixel_to_robot_coordinates(
+        base = self._pixel_to_world_coordinates(
             cx,
             (y1 + y2) / 2.0,
             distance_los,
@@ -891,7 +1205,7 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
         scale = self.conversions.get(self.unit, self.conversions["meter"])
         return np.array([base[0], base[1], ground_z * scale], dtype=np.float64)
 
-    def _pixel_to_robot_coordinates(
+    def _pixel_to_world_coordinates(
         self,
         pixel_x: float,
         pixel_y: float,
@@ -901,10 +1215,9 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
         obj_height_z: float = 0.0,
     ) -> np.ndarray:
         pixel_offset_x = pixel_x - img_w / 2.0
-        horizontal_angle_rad = math.atan(pixel_offset_x / self.focal_length_pixels)
+        focal_length = self._focal_length_px_fov(img_w)
+        horizontal_angle_rad = math.atan(pixel_offset_x / focal_length)
 
-        # vertical offset between the camera and the assumed object plane;
-        # an elevated object shrinks this triangle leg vs the ground plane
         vertical_delta = max(self.camera_height - obj_height_z, 0.0)
         if vertical_delta > 0 and distance_los > vertical_delta:
             true_horiz = math.sqrt(distance_los**2 - vertical_delta**2)
@@ -914,8 +1227,7 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
         left_right = true_horiz * math.sin(horizontal_angle_rad)
         forward = true_horiz * math.cos(horizontal_angle_rad)
 
-        # +X right, +Y forward, +Z up; yaw 0 = facing +Y, positive yaw turns right.
-        yaw_rad = math.radians(self.camera_bot_relative_yaw)
+        yaw_rad = math.radians(self.camera_yaw)
         cos_y, sin_y = math.cos(yaw_rad), math.sin(yaw_rad)
         x_rot = left_right * cos_y + forward * sin_y
         y_rot = forward * cos_y - left_right * sin_y
@@ -931,7 +1243,18 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
             frame = self.get_frame()
             return None, frame
 
-        if self._use_pipeline:
+        if self._tpu_pipeline:
+            try:
+                _sequence, results, annotated_frame, _orig_shape = (
+                    self._tpu_result_q.get(
+                        timeout=None if self.frame_sync else self._pipeline_timeout
+                    )
+                )
+            except queue.Empty:
+                return self._last_result, self._last_frame
+            self._last_result = results
+            self._last_frame = annotated_frame
+        elif self._use_pipeline:
             try:
                 preprocessed, orig_frame, orig_shape = self._preproc_q.get(
                     timeout=None if self.frame_sync else self._pipeline_timeout
@@ -939,20 +1262,41 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
             except queue.Empty:
                 return self._last_result, self._last_frame
 
+            inference_start = time.perf_counter()
             results = self.model.predict_preprocessed(preprocessed, orig_shape)
             annotated_frame = orig_frame.copy()
             self._last_result = results
             self._last_frame = annotated_frame
+            stage_ms = getattr(self.model, "last_tpu_stage_ms", None) or {
+                "preprocess": 0.0,
+                "device": (time.perf_counter() - inference_start) * 1000,
+                "postprocess": 0.0,
+            }
+            self._record_inference(
+                results,
+                inference_start,
+                stage_ms,
+            )
         else:
             frame = self.get_frame()
             if frame is None:
                 self.logger.warning("No frame available.")
                 return None, None
             clean_frame = frame.copy()  # keep clean copy before prediction
+            inference_start = time.perf_counter()
             results = self.model.predict(frame, orig_shape=frame.shape)
             annotated_frame = clean_frame  # use untouched frame
             self._last_result = results
             self._last_frame = annotated_frame
+            self._record_inference(
+                results,
+                inference_start,
+                {
+                    "preprocess": 0.0,
+                    "device": (time.perf_counter() - inference_start) * 1000,
+                    "postprocess": 0.0,
+                },
+            )
 
         if annotated_frame is not None:
             annotated_frame = results.plot(annotated_frame.copy(), class_names=self._class_names, text_scale=getattr(self, "label_text_scale", 1.0))
@@ -977,35 +1321,31 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
 
         return results, annotated_frame
 
-    def _camera_point_to_robot(self, pt: tuple[float, float, float]) -> np.ndarray:
+    def _camera_point_to_world(self, pt: tuple[float, float, float]) -> np.ndarray:
         scale = self.conversions.get(self.unit, self.conversions["meter"])
         return (
-            triangulation.camera_point_to_robot(
+            triangulation.camera_point_to_world(
                 pt,
                 self.camera_x,
                 self.camera_y,
                 self.camera_height,
-                self.camera_bot_relative_yaw,
+                self.camera_yaw,
                 self.camera_pitch_angle,
             )
             * scale
         )
 
-    def _pnp_point_to_robot(self, pt: tuple[float, float, float]) -> np.ndarray:
-        # solvePnP output is in the units of pnp.object_points (meters, ~1.8m
-        # tall COCO skeleton), but the rest of the pipeline works in inches -
-        # without this conversion things render ~39x too small
-        meters_to_inches = 1.0 / self.conversions["meter"]
-        return self._camera_point_to_robot(
+    def _pnp_point_to_world(self, pt: tuple[float, float, float]) -> np.ndarray:
+        return self._camera_point_to_world(
             (
-                pt[0] * meters_to_inches,
-                pt[1] * meters_to_inches,
-                pt[2] * meters_to_inches,
+                pt[0] * unit_packs.METERS_TO_INCHES,
+                pt[1] * unit_packs.METERS_TO_INCHES,
+                pt[2] * unit_packs.METERS_TO_INCHES,
             )
         )
 
-    def _pnp_to_robot_coordinates(self, tvec: tuple[float, float, float]) -> np.ndarray:
-        return self._pnp_point_to_robot(tvec)
+    def _pnp_to_world_coordinates(self, tvec: tuple[float, float, float]) -> np.ndarray:
+        return self._pnp_point_to_world(tvec)
 
     def _euler_to_matrix(self, roll: float, pitch: float, yaw: float) -> np.ndarray:
         cr, sr = math.cos(roll), math.sin(roll)
@@ -1028,14 +1368,12 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
             yaw = 0.0
         return roll, pitch, yaw
 
-    def _euler_to_robot_frame(
+    def _euler_to_world_frame(
         self, roll: float, pitch: float, yaw: float
     ) -> tuple[float, float, float]:
-        # solvePnP euler comes out in the camera frame; convert it the same way
-        # the april_tag pipeline does so every Object ships robot-frame eulers.
         R_cam = self._euler_to_matrix(roll, pitch, yaw)
-        R_robot = triangulation.camera_rotation_to_robot(
-            R_cam, self.camera_bot_relative_yaw, self.camera_pitch_angle
+        R_robot = triangulation.camera_rotation_to_world(
+            R_cam, self.camera_yaw, self.camera_pitch_angle
         )
         return self._matrix_to_euler(R_robot)
 
@@ -1046,39 +1384,65 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
         bottom_y = box.xyxy[3]
         ray = self._pixel_ray(bottom_x, bottom_y, img_w, img_h)
         class_name = self._class_names.get(box.cls_id, f"class_{box.cls_id}")
-        # per-class assumed plane height (inches, ray frame); 0 = ground plane
         obj_plane_z = float(self.object_heights.get(class_name, 0.0))
         scale = self.conversions.get(self.unit, self.conversions["meter"])
 
         depth_source = "monocular"
         if box.translation is not None:
-            pt = self._pnp_to_robot_coordinates(box.translation)
+            pt = self._pnp_to_world_coordinates(box.translation)
         else:
-            pt, depth_source = self._box_to_robot_point(
+            pt, depth_source = self._box_to_world_point(
                 box, img_w, img_h, ground_z=obj_plane_z, return_source=True
             )
             if pt is None:
+                if not self._geometry_warning_logged:
+                    self.logger.warning(
+                        "Camera '%s': cannot calculate a 3D detection position. "
+                        "Set valid mount height/pitch for ground-plane mode or "
+                        "calibrate a positive object size for size-based fallback; "
+                        "detections without valid geometry are omitted instead of "
+                        "being placed at (0, 0, 0).",
+                        self._cam_name,
+                    )
+                    self._geometry_warning_logged = True
                 return None
-            # depth model assumes the object sits on its configured plane,
-            # so z is that plane's height
             pt = np.array([pt[0], pt[1], obj_plane_z * scale])
+
+        # The tracked position is the bottom-centre ground point (the object's
+        # "feet").  Keep the box-centre point too, so visual overlays such as
+        # FutureSeer can anchor their path on the middle of the detection
+        # without changing the tracked position or its distance estimate.
+        center_point = pt
+        if box.translation is None:
+            center_x = (box.xyxy[0] + box.xyxy[2]) / 2.0
+            center_y = (box.xyxy[1] + box.xyxy[3]) / 2.0
+            center_ray = self._pixel_ray(center_x, center_y, img_w, img_h)
+            center_ground = triangulation.ground_plane_intersection(
+                center_ray, ground_z=obj_plane_z
+            )
+            if center_ground is not None:
+                center_point = center_ground * scale
+        center_offset = np.asarray(center_point, dtype=float) - np.asarray(
+            pt, dtype=float
+        )
+        vis_meta = {
+            "center_offset": [float(value) for value in center_offset[:3]],
+        }
 
         roll, pitch, yaw = 0.0, 0.0, 0.0
         if box.rotation is not None:
-            roll, pitch, yaw = self._euler_to_robot_frame(*box.rotation)
+            roll, pitch, yaw = self._euler_to_world_frame(*box.rotation)
         z = float(pt[2]) if len(pt) > 2 else 0.0
 
         kpts_3d_robot = None
         if box.keypoints_3d is not None:
             kpts_3d_robot = [
-                self._pnp_point_to_robot(tuple(kpt)).tolist()
+                self._pnp_point_to_world(tuple(kpt)).tolist()
                 for kpt in box.keypoints_3d
             ]
         elif keypoints_2d is not None:
-            x1, y1, x2, y2 = box.xyxy
-            avg_px = ((x2 - x1) + (y2 - y1)) / 2.0
-            if avg_px > 0:
-                distance_los = (self.ball_d_inches * self.focal_length_pixels) / avg_px
+            distance_los = self._size_based_distance(box, img_w)
+            if distance_los is not None:
                 f = self._focal_length_px_fov(img_w)
                 cx = img_w / 2.0
                 cy = img_h / 2.0
@@ -1088,7 +1452,7 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
                     fx_cam = (kp_x - cx) * distance_los / f
                     fy_cam = (kp_y - cy) * distance_los / f
                     fz_cam = distance_los
-                    rpt = self._camera_point_to_robot((fx_cam, fy_cam, fz_cam))
+                    rpt = self._camera_point_to_world((fx_cam, fy_cam, fz_cam))
                     kpts_3d_robot.append(rpt.tolist())
 
         return Object(
@@ -1104,10 +1468,11 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
             ray_origin=ray.origin,
             ray_direction=ray.direction,
             depth_source=depth_source,
+            vis_meta=vis_meta,
         )
 
     def run(self):
-        frame = self.get_frame()
+        frame = self._next_input_frame()
         if frame is None:
             return [], None
 
@@ -1125,7 +1490,7 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
             self._last_objects = []
             return [], annotated
 
-        img_h, img_w = frame.shape[:2]
+        img_h, img_w = data.orig_shape[:2]
         objects: list[Object] = []
         kp_iter = iter(data.keypoints) if data.keypoints else None
         for box in data.boxes:
@@ -1168,19 +1533,204 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
         except Exception:
             return frame
 
-    def get_data_for_subsystem(self, target: str):
-        if self.subsystem != target:
+    def project_point(self, point, img_w: int, img_h: int):
+        """Project a native-frame point (in output units) into this camera's image."""
+        scale = unit_packs.inches_to_output(self.unit)
+        if scale <= 0:
             return None
-        positions = self._last_objects
-        if self.subsystem == "hopper":
-            return len(positions) > 0
-        return positions
+        native = (
+            float(point[0]) / scale,
+            float(point[1]) / scale,
+            float(point[2]) / scale,
+        )
+        return triangulation.world_to_pixel(
+            native,
+            img_w,
+            img_h,
+            self._focal_length_px_fov(img_w),
+            self.camera_x,
+            self.camera_y,
+            self.camera_height,
+            self.camera_yaw,
+            self.camera_pitch_angle,
+        )
 
-    def get_subsystem(self) -> str:
-        return self.subsystem
+    @staticmethod
+    def _clamp_pixel(point, img_w: int, img_h: int) -> tuple[int, int]:
+        limit_x = max(img_w * 4, 1000)
+        limit_y = max(img_h * 4, 1000)
+        x = max(-limit_x, min(limit_x, int(round(float(point[0])))))
+        y = max(-limit_y, min(limit_y, int(round(float(point[1])))))
+        return (x, y)
+
+    def draw_track_predictions(self, frame, detections):
+        """Draw FutureSeer prediction paths on an annotated camera frame."""
+        if frame is None:
+            return frame
+        img_h, img_w = frame.shape[:2]
+        out = None
+        for obj in detections or []:
+            meta = getattr(obj, "vis_meta", None)
+            if not isinstance(meta, dict):
+                continue
+            future = meta.get("future_seer")
+            if not isinstance(future, dict):
+                continue
+            if not future.get("camera_overlay", True):
+                continue
+            path = future.get("path") or []
+            if not isinstance(path, (list, tuple)) or len(path) < 2:
+                continue
+
+            projected = []
+            for point in path:
+                try:
+                    projected.append(self.project_point(point, img_w, img_h))
+                except Exception:
+                    projected.append(None)
+            if not any(
+                pixel is not None
+                and -img_w <= pixel[0] <= 2 * img_w
+                and -img_h <= pixel[1] <= 2 * img_h
+                for pixel in projected
+            ):
+                continue
+
+            if out is None:
+                out = frame.copy()
+            try:
+                thickness = int(round(float(future.get("width", 3) or 3)))
+            except (TypeError, ValueError):
+                thickness = 3
+            thickness = max(2, min(12, thickness))
+            path_color = _hex_to_bgr(future.get("color"), _FUTURE_SEER_PATH_BGR)
+
+            segment = []
+            for pixel in projected + [None]:
+                if pixel is None:
+                    if len(segment) >= 2:
+                        points = np.array(
+                            [
+                                self._clamp_pixel(p, img_w, img_h)
+                                for p in segment
+                            ],
+                            dtype=np.int32,
+                        )
+                        cv2.polylines(
+                            out,
+                            [points],
+                            False,
+                            path_color,
+                            thickness,
+                            cv2.LINE_AA,
+                        )
+                        if np.linalg.norm(
+                            np.asarray(segment[-1]) - np.asarray(segment[0])
+                        ) >= 5:
+                            cv2.arrowedLine(
+                                out,
+                                self._clamp_pixel(segment[0], img_w, img_h),
+                                self._clamp_pixel(segment[-1], img_w, img_h),
+                                path_color,
+                                max(1, thickness - 1),
+                                cv2.LINE_AA,
+                                tipLength=0.25,
+                            )
+                    segment = []
+                else:
+                    segment.append(pixel)
+
+            if projected:
+                detection_center = projected[0]
+                anchor = next(
+                    (
+                        pixel
+                        for pixel in projected
+                        if pixel is not None
+                        and 0 <= pixel[0] < img_w
+                        and 0 <= pixel[1] < img_h
+                    ),
+                    next((pixel for pixel in projected if pixel is not None), None),
+                )
+                if anchor is not None:
+                    reliability = float(future.get("reliability", 1.0) or 1.0)
+                    speed_m_s = float(future.get("speed_m_s", 0.0) or 0.0)
+                    anchor = self._clamp_pixel(anchor, img_w, img_h)
+                    name = str(getattr(obj, "name", None) or "object")
+                    label = (
+                        f"{name} #{getattr(obj, 'id', '?')} "
+                        f"{speed_m_s:.2f} m/s  {reliability:.0%}"
+                    )
+                    (label_width, label_height), baseline = cv2.getTextSize(
+                        label, cv2.FONT_HERSHEY_SIMPLEX, 0.42, 1
+                    )
+                    label_x = min(
+                        max(4, anchor[0] + 8),
+                        max(4, img_w - label_width - 8),
+                    )
+                    label_y = min(
+                        max(label_height + 4, anchor[1] - 8),
+                        max(label_height + 4, img_h - baseline - 4),
+                    )
+                    cv2.rectangle(
+                        out,
+                        (label_x - 3, label_y - label_height - 3),
+                        (label_x + label_width + 3, label_y + baseline + 2),
+                        (24, 31, 42),
+                        -1,
+                    )
+                    cv2.putText(
+                        out,
+                        label,
+                        (label_x, label_y),
+                        cv2.FONT_HERSHEY_SIMPLEX,
+                        0.42,
+                        path_color,
+                        1,
+                        cv2.LINE_AA,
+                    )
+
+            last = next(
+                (pixel for pixel in reversed(projected) if pixel is not None),
+                None,
+            )
+            if last is not None and 0 <= last[0] < img_w and 0 <= last[1] < img_h:
+                center = self._clamp_pixel(last, img_w, img_h)
+                radius = max(4, thickness + 2)
+                cv2.circle(
+                    out,
+                    center,
+                    radius,
+                    _FUTURE_SEER_MARKER_BGR,
+                    -1,
+                    cv2.LINE_AA,
+                )
+            if (
+                detection_center is not None
+                and 0 <= detection_center[0] < img_w
+                and 0 <= detection_center[1] < img_h
+            ):
+                center = self._clamp_pixel(detection_center, img_w, img_h)
+                cv2.circle(
+                    out,
+                    center,
+                    max(5, thickness + 3),
+                    (255, 255, 255),
+                    1,
+                    cv2.LINE_AA,
+                )
+        return out if out is not None else frame
 
     def destroy(self):
         super().destroy()
+        self._tpu_stop.set()
+        for thread in (
+            self._preproc_thread,
+            self._tpu_device_thread,
+            self._tpu_post_thread,
+        ):
+            if thread and thread.is_alive():
+                thread.join(timeout=5)
 
     def release(self):
         self.destroy()
