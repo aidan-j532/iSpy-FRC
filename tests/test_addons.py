@@ -62,7 +62,7 @@ class AddonDiscoveryTests(unittest.TestCase):
                 self.assertTrue(issubclass(cls, AddonBase), name)
 
     def test_addon_schemas_are_valid(self):
-        valid_types = {"text", "number", "toggle", "list"}
+        valid_types = {"text", "number", "toggle", "list", "select"}
         for subdir, base in (
             ("trackers", TrackerBase),
             ("utilities", UtilityBase),
@@ -222,12 +222,14 @@ class ObjectTrackerTests(unittest.TestCase):
         fuels = tracker.update([], 0, 0, 0)
         self.assertEqual(fuels, [])
 
-    def test_robot_transform_applied(self):
+    def test_tracker_does_not_apply_transform(self):
+        # Transforms are applied by transform providers before tracking;
+        # trackers only merge in the frame they receive.
         tracker = self._make()
         fuels = tracker.update([Object(1.0, 0.0)], 10, 20, 0)
         pos = fuels[0].get_position_normally()
-        self.assertAlmostEqual(pos[0], 11.0)
-        self.assertAlmostEqual(pos[1], 20.0)
+        self.assertAlmostEqual(pos[0], 1.0)
+        self.assertAlmostEqual(pos[1], 0.0)
 
     def test_stop_clears_tracked_list(self):
         tracker = self._make()
@@ -235,6 +237,17 @@ class ObjectTrackerTests(unittest.TestCase):
         self.assertTrue(tracker.tracked_objects)
         tracker.stop()
         self.assertEqual(tracker.tracked_objects, [])
+
+
+class TransformTests(unittest.TestCase):
+    def test_transform_2d_applies_rigid_transform(self):
+        from iSpy.vision.Object import Object
+        from iSpy.vision.transforms import transform_2d
+
+        obj = Object(1.0, 0.0)
+        transform_2d(obj, 10.0, 20.0, 0.0, 0.0, 0.0, 0.0)
+        self.assertAlmostEqual(obj.x, 11.0)
+        self.assertAlmostEqual(obj.y, 20.0)
 
 
 class PathPlannerTests(unittest.TestCase):
@@ -540,21 +553,59 @@ class RollBackSessionTests(unittest.TestCase):
                 self.assertEqual(rec._cams, ["Left", "Right"], "right never joined")
                 self.assertNotEqual(rec._stem, first_stem, "segment did not rotate")
                 self.assertEqual(sorted(rec._writers), ["Left", "Right"])
+                second_stem = rec._stem
 
+                # a camera going away is NOT a reason to rotate. _raw_frames
+                # drops any camera whose frame is over a second old, so a flaky
+                # USB port used to rotate out and back in on every blip and left
+                # a pile of one-second segments. the open file keeps being fed
+                # the camera's last frame instead
                 for _ in range(3):
                     rec.update({"raw_frames": {"Left": left}})
-                deadline = time.time() + 5
-                while sorted(rec._writers) != ["Left"] and time.time() < deadline:
-                    time.sleep(0.01)
-                self.assertEqual(rec._cams, ["Left"], "right never dropped")
+                time.sleep(0.2)
+                self.assertEqual(rec._stem, second_stem, "a drop rotated the segment")
+                self.assertEqual(sorted(rec._writers), ["Left", "Right"])
+                self.assertEqual(rec._cams, ["Left", "Right"])
+                self.assertIsNone(rec._cams_pending)
                 rec.stop()
 
-            # the opening segment is left-only, the later ones carry both
+            # the opening segment is left-only, the later one carries both
             files = list(Path(tmp).rglob("*.avi"))
             stems = {p.stem.rsplit("_", 1)[0] for p in files}
-            self.assertEqual(len(stems), 3, [p.name for p in files])
+            self.assertEqual(len(stems), 2, [p.name for p in files])
             first_files = [p for p in files if p.stem.rsplit("_", 1)[0] == first_stem]
             self.assertEqual([p.name for p in first_files], [f"{first_stem}_Left.avi"])
+            self.assertEqual(
+                sorted(p.name for p in files if p.stem.rsplit("_", 1)[0] == second_stem),
+                [f"{second_stem}_Left.avi", f"{second_stem}_Right.avi"],
+            )
+
+    def test_a_camera_that_comes_back_does_not_churn_segments(self):
+        # the segment a flaky camera is dropped from is kept open and padded, so
+        # it is still one segment when the camera returns - no rotate out,
+        # rotate back, rotate out again
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch("time.sleep"):
+                rec = RollBack(
+                    addon_context(RollBack, {"data_dir": tmp, "segment_minutes": 30})
+                )
+                frame = np.zeros((48, 64, 3), dtype=np.uint8)
+                for _ in range(3):
+                    rec.update({"raw_frames": {"Left": frame}})
+                deadline = time.time() + 5
+                while not rec._writers and time.time() < deadline:
+                    time.sleep(0.01)
+                stem = rec._stem
+
+                for _ in range(6):
+                    rec.update({"raw_frames": {"Left": frame}})
+                    rec.update({"raw_frames": {}})
+                time.sleep(0.2)
+                self.assertEqual(rec._stem, stem)
+                rec.stop()
+
+            stems = {p.stem.rsplit("_", 1)[0] for p in Path(tmp).rglob("*.avi")}
+            self.assertEqual(len(stems), 1, "a camera blip split the recording")
 
     def test_sidecar_is_written_and_matches_the_video(self):
         from iSpy.core.rollback import _iter_segments
@@ -571,7 +622,7 @@ class RollBackSessionTests(unittest.TestCase):
                         "raw_frames": {"Left": frame, "Right": frame},
                         "detections": [{"name": "ball", "confidence": 0.5}],
                         "detection_count": 1,
-                        "robot_pose": pose,
+                        "reference_pose": pose,
                     }
                 )
             rec.stop()
@@ -589,7 +640,7 @@ class RollBackSessionTests(unittest.TestCase):
             self.assertEqual(first["cams"], ["Left", "Right"])
             self.assertEqual(first["detection_count"], 1)
             self.assertEqual(first["detections"][0]["name"], "ball")
-            self.assertEqual(first["robot_pose"], pose)
+            self.assertEqual(first["reference_pose"], pose)
             self.assertEqual(
                 [r["i"] for r in data["records"]], [1, 2, 3, 4, 5]
             )
@@ -820,7 +871,7 @@ class ReplayCameraTests(unittest.TestCase):
                     "raw_frames": {cam: frame for cam in cams},
                     "detections": [{"name": "ball", "confidence": 0.5}],
                     "detection_count": 1,
-                    "robot_pose": {"x": float(n), "y": 1.0, "heading": 0.0},
+                    "reference_pose": {"x": float(n), "y": 1.0, "heading": 0.0},
                 }
             )
         rec.stop()
@@ -938,7 +989,7 @@ class ReplayBootTests(unittest.TestCase):
                 {
                     "cams": list(cams),
                     "records": [
-                        {"i": 1, "t": 1.0, "robot_pose": {"x": 0, "y": 0, "heading": 0}}
+                        {"i": 1, "t": 1.0, "reference_pose": {"x": 0, "y": 0, "heading": 0}}
                     ],
                 }
             )
@@ -981,7 +1032,7 @@ class ReplayBootTests(unittest.TestCase):
             self.assertEqual(set(built), {"replay_Left", "replay_Right"})
             for entry in built.values():
                 self.assertEqual(entry["camera_type"], "replay")
-                self.assertEqual(entry["source"], str(session))
+                self.assertEqual(Path(entry["source"]).resolve(), session.resolve())
                 self.assertEqual(entry["replay_speed"], 2.0)
                 # the vision stack has to be the one already configured
                 self.assertEqual(entry["pipeline"], "line")
@@ -1268,6 +1319,7 @@ class NetworkTableHandlerTests(unittest.TestCase):
     def _fresh_module(self, is_connected=True):
         import importlib
         import sys
+        import types
 
         sys.modules.pop("iSpy.plugins.utilities.BuiltIn.NetworkHandler", None)
         fake = mock.Mock()
@@ -1284,7 +1336,30 @@ class NetworkTableHandlerTests(unittest.TestCase):
         self._fake_inst = fake
         ntcore_fake = mock.Mock()
         ntcore_fake.NetworkTableInstance.getDefault.return_value = fake
-        with mock.patch.dict(sys.modules, {"ntcore": ntcore_fake}):
+
+        # The pinned WPILib wheels do not import on every supported Python
+        # version.  These tests only exercise the handler around NT, so stub
+        # the struct/geometry modules instead of depending on the platform.
+        wpiutil_mod = types.ModuleType("wpiutil")
+        wpistruct_mod = types.ModuleType("wpiutil.wpistruct")
+        wpistruct_mod.make_wpistruct = lambda **kwargs: (lambda cls: cls)
+        wpiutil_mod.wpistruct = wpistruct_mod
+        wpimath_mod = types.ModuleType("wpimath")
+        geometry_mod = types.ModuleType("wpimath.geometry")
+        geometry_mod.Pose2d = type("Pose2d", (), {})
+        geometry_mod.Rotation2d = type("Rotation2d", (), {})
+        wpimath_mod.geometry = geometry_mod
+
+        with mock.patch.dict(
+            sys.modules,
+            {
+                "ntcore": ntcore_fake,
+                "wpiutil": wpiutil_mod,
+                "wpiutil.wpistruct": wpistruct_mod,
+                "wpimath": wpimath_mod,
+                "wpimath.geometry": geometry_mod,
+            },
+        ):
             return importlib.import_module(
                 "iSpy.plugins.utilities.BuiltIn.NetworkHandler"
             )
@@ -1371,8 +1446,12 @@ class NetworkTableHandlerTests(unittest.TestCase):
         pub = handler._subscribers["pub/VisionData/vision_data"]
         detections = json.loads(pub.set.call_args[0][0])
         self.assertEqual(len(detections), 2)
-        self.assertAlmostEqual(detections[0]["x"], 0.5)
-        self.assertAlmostEqual(detections[0]["y"], -1.25)
+        # Native points are rotated into the published (WPILib) frame.
+        self.assertAlmostEqual(detections[0]["x"], -1.25)
+        self.assertAlmostEqual(detections[0]["y"], -0.5)
+        self.assertAlmostEqual(detections[0]["z"], 2.0)
+        self.assertAlmostEqual(detections[1]["x"], 8.0)
+        self.assertAlmostEqual(detections[1]["y"], -9.0)
         self.assertAlmostEqual(detections[1]["z"], 7.0)
 
     def test_get_robot_pose(self):
@@ -1385,6 +1464,23 @@ class NetworkTableHandlerTests(unittest.TestCase):
         handler = self._handler({})
         handler.stop()
         handler.update({"detections": []})
+
+    def test_viewer_robot_overlay_uses_active_output_units(self):
+        handler = self._handler({})
+        handler._viewer = mock.Mock()
+        handler.context["global_config"] = {"unit": "imperial"}
+        handler._update_viewer_overlay(
+            {"reference_pose": {"x": 1.0, "y": 2.0, "heading": 0.5}}
+        )
+        overlay_id, overlay = handler._viewer.add_overlay.call_args[0]
+        self.assertEqual(overlay_id, "robot")
+        self.assertAlmostEqual(overlay["x"], 1.0 / 0.0254)
+        self.assertAlmostEqual(overlay["y"], 2.0 / 0.0254)
+        self.assertAlmostEqual(overlay["z"], 0.15 / 0.0254)
+        self.assertAlmostEqual(overlay["yaw"], 0.5)
+        self.assertAlmostEqual(overlay["data"]["width"], 0.76 / 0.0254)
+        self.assertAlmostEqual(overlay["data"]["height"], 0.30 / 0.0254)
+        self.assertAlmostEqual(overlay["data"]["depth"], 0.69 / 0.0254)
 
 
 class HealthModuleTests(unittest.TestCase):

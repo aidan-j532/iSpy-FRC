@@ -15,16 +15,52 @@ class TestGlobalChrome(unittest.TestCase):
     def test_base_has_favicon_and_theme_color(self):
         html = read("base.html")
         self.assertIn('rel="icon"', html)
-        self.assertIn("/static/favicon.svg", html)
+        self.assertIn("/static/favicon.ico", html)
         # matched loosely so an HTML reformat (self-closing tags, attribute
         # wrapping) can't break a test that's really about the tag being present
         self.assertIn('name="theme-color"', html)
-        self.assertIn('content="#0d1117"', html)
+        # the browser chrome follows the White Bear Lake light theme by default;
+        # the inline bootstrap swaps this to black when dark mode is saved
+        self.assertIn('content="#e35205"', html)
+
+    def test_help_tip_hover_only_changes_the_outline(self):
+        css = (STATIC / "css" / "design.css").read_text(encoding="utf-8")
+        start = css.index(".help-tip:hover")
+        block = css[start : css.index("}", start)]
+        self.assertIn("border-color: var(--accent)", block)
+        declarations = [line.strip() for line in block.splitlines()]
+        self.assertNotIn("color: var(--accent)", declarations)
+        self.assertNotIn("background", block)
+        self.assertNotIn(".help-tip:active", css)
+
+    def test_inputs_use_solid_focus_border_without_halo(self):
+        css = (STATIC / "css" / "design.css").read_text(encoding="utf-8")
+        focus_rule = css[css.index("input:focus, select:focus, textarea:focus") :]
+        focus_rule = focus_rule[: focus_rule.index("}")]
+        self.assertIn("border-color: var(--accent)", focus_rule)
+        self.assertNotIn("box-shadow", focus_rule)
+        self.assertNotIn("0 0 0 3px var(--accent-dim)", css)
+
+    def test_logo_swaps_with_theme(self):
+        html = read("base.html")
+        css = (STATIC / "css" / "design.css").read_text(encoding="utf-8")
+        self.assertIn("/static/iSpyLogoTransparent.png", html)
+        self.assertIn("/static/iSpyLogoTransparentWhite.png", html)
+        self.assertTrue((STATIC / "iSpyLogoTransparentWhite.png").exists())
+        # Dark mode swaps to the white artwork instead of putting the black
+        # logo on a white badge.
+        self.assertIn(".brand-logo-dark", css)
+        self.assertIn('html[data-theme="dark"] .sidebar .brand .brand-logo-dark', css)
+        self.assertNotIn("--logo-badge", css)
 
     def test_favicon_exists(self):
-        svg = (STATIC / "favicon.svg").read_text(encoding="utf-8")
-        self.assertIn("#0d1117", svg)  # dark bg
-        self.assertIn("#2f81f7", svg)  # brand accent glyph
+        # a real binary .ico now (previously an inline SVG named .ico),
+        # so validate the ICO header instead of reading it as text
+        data = (STATIC / "favicon.ico").read_bytes()
+        self.assertTrue(
+            data.startswith(b"\x00\x00\x01\x00"), "favicon.ico is not a valid ICO"
+        )
+        self.assertGreater(len(data), 1000)  # contains at least one real image
 
     def test_design_css_shared_pieces(self):
         css = (STATIC / "css" / "design.css").read_text(encoding="utf-8")
@@ -41,6 +77,61 @@ class TestGlobalChrome(unittest.TestCase):
             self.assertIn(needle, css)
 
 
+class TestGuidedTour(unittest.TestCase):
+    BASE = read("base.html")
+
+    def test_tour_has_a_skip_control_on_every_rendered_step(self):
+        self.assertIn(
+            '<button class="btn btn-sm t-skip" data-a="skip">Skip tour</button>',
+            self.BASE,
+        )
+        self.assertIn(
+            'card.querySelector(\'[data-a="skip"]\').addEventListener("click", skip);',
+            self.BASE,
+        )
+
+    def test_knowledge_checks_gate_next_but_can_be_skipped(self):
+        self.assertIn(
+            "currentStepComplete = !step.check && !step.task;", self.BASE
+        )
+        self.assertIn(
+            "if (idx == null || !currentStepComplete) return;", self.BASE
+        )
+        self.assertIn('skipCheck.textContent = "Skip question";', self.BASE)
+        self.assertIn('feedback.setAttribute("aria-live", "polite");', self.BASE)
+        self.assertIn(
+            'question: "What does a live camera image confirm?"', self.BASE
+        )
+        self.assertIn(
+            'question: "Loop time is high, but inference time is low. What should you inspect?"',
+            self.BASE,
+        )
+
+    def test_tutorial_includes_safe_camera_setup_activities(self):
+        self.assertIn('h.textContent = "Tutorial";', self.BASE)
+        self.assertIn('startBtn.textContent = "Start tutorial";', self.BASE)
+        self.assertIn('type: "open-close"', self.BASE)
+        self.assertIn(
+            'openSelector: "#camera-controls .btn-ok, .camera-card[data-discover] .camera-header button:first-of-type"',
+            self.BASE,
+        )
+        self.assertIn('closeSelector: "#camera-modal .btn-secondary"', self.BASE)
+        self.assertIn('type: "click-sequence"', self.BASE)
+        self.assertIn('".addon-mode-tabs button:nth-of-type(2)"', self.BASE)
+        self.assertIn('"#tabs button:nth-of-type(2)"', self.BASE)
+        self.assertIn('skipTask.textContent = "Skip activity";', self.BASE)
+        self.assertIn("skipTask.disabled = true;\n              next();", self.BASE)
+        self.assertIn("taskCleanup = () =>", self.BASE)
+        self.assertNotIn("Camera rescan interval", self.BASE)
+        self.assertNotIn('type: "select-sequence"', self.BASE)
+
+    def test_discovered_camera_cards_have_no_orange_side_stripe(self):
+        cameras = read("cameras.html")
+        self.assertNotIn(
+            "card.style.borderLeft = '3px solid var(--accent)'", cameras
+        )
+
+
 class TestSetupWizardPage(unittest.TestCase):
     SOURCE = (ROOT / "iSpy" / "web" / "Backend" / "SetupWizard.py").read_text(
         encoding="utf-8"
@@ -48,7 +139,7 @@ class TestSetupWizardPage(unittest.TestCase):
 
     def test_links_design_system_and_favicon(self):
         self.assertIn("/static/css/design.css", self.SOURCE)
-        self.assertIn("/static/favicon.svg", self.SOURCE)
+        self.assertIn("/static/favicon.ico", self.SOURCE)
 
     def test_no_raw_hex_feedback_colors(self):
         self.assertNotIn("#2c7", self.SOURCE)
@@ -103,6 +194,18 @@ class TestLoadingAndConnectionStates(unittest.TestCase):
             html = read(name)
             for needle in needles:
                 self.assertIn(needle, html, f"{name} missing {needle!r}")
+
+    def test_disconnect_icon_does_not_need_a_static_request(self):
+        from iSpy.config.iSpyConfig import iSpyConfig
+        from iSpy.web.Backend.WebApp import create_app
+
+        web_app = create_app(cameras=[], config=iSpyConfig())
+        client = web_app.flask_app.test_client()
+        html = client.get("/cameras").get_data(as_text=True)
+        # The overlay is shown while the vision process is unreachable, so the
+        # icon has to arrive with the page instead of being fetched on demand.
+        self.assertIn('src="data:image/svg+xml;base64,', html)
+        self.assertNotIn('src="/static/loading.svg"', html)
 
 
 class TestVersionEndpoint(unittest.TestCase):
@@ -204,6 +307,117 @@ class TestRollbackNaNGuard(unittest.TestCase):
         from iSpy.web.modules.rollback import _trim_detection
 
         self.assertIsNone(_trim_detection("not a dict"))
+
+
+class TestSharedWarningAndCodeEditors(unittest.TestCase):
+    BASE = read("base.html")
+    SETTINGS = read("settings.html")
+    ADDONS = read("addons.html")
+    CSS = (STATIC / "css" / "design.css").read_text(encoding="utf-8")
+
+    def test_warning_confirm_and_cancel_have_separate_callbacks(self):
+        self.assertIn(
+            "const callback = confirmed ? opts.onClose : opts.onCancel;", self.BASE
+        )
+        self.assertIn("dismiss(currentOpts, false);", self.BASE)
+        self.assertIn("Press Esc to cancel", self.BASE)
+
+    def test_raw_gate_uses_the_shared_five_second_warning(self):
+        gate_start = self.SETTINGS.index("function onContinueClick()")
+        gate = self.SETTINGS[gate_start : gate_start + 900]
+        self.assertIn("showTimeWarning({", gate)
+        self.assertIn("duration: 5", gate)
+        self.assertIn('header: "Open the raw JSON editor?"', gate)
+        self.assertIn('continueMessage: "Continue (Risky)"', gate)
+        self.assertIn("onClose: open", gate)
+        self.assertNotIn("runRawSweep", self.SETTINGS)
+        self.assertNotIn("raw.armed", self.SETTINGS)
+        self.assertNotIn(".raw-btn-sweep", self.CSS)
+
+    def test_addon_code_editor_is_vendored_and_highlight_only(self):
+        vendor = STATIC / "vendor" / "codemirror-python.min.js"
+        self.assertTrue(vendor.exists())
+        self.assertIn('defineMode("python"', vendor.read_text(encoding="utf-8"))
+        self.assertIn("/static/vendor/codemirror-python.min.js", self.ADDONS)
+        self.assertIn("window.ispyEnsureEditor", self.ADDONS)
+        self.assertIn("'paste-code': 'python'", self.ADDONS)
+        self.assertIn("{ name: 'javascript', json: true }", self.ADDONS)
+        self.assertNotIn("showHint", self.ADDONS)
+
+
+class TestAboutSidebarEntry(unittest.TestCase):
+    BASE = read("base.html")
+    SETTINGS = read("settings.html")
+    CSS = (STATIC / "css" / "design.css").read_text(encoding="utf-8")
+
+    def test_about_is_a_sub_item_under_settings(self):
+        self.assertIn('href="/settings?tab=about"', self.BASE)
+        self.assertIn('class="sidebar-sub"', self.BASE)
+        self.assertLess(
+            self.BASE.index(">Settings</a"),
+            self.BASE.index('href="/settings?tab=about"'),
+        )
+        # It sits directly below Settings, not indented like a nested menu.
+        self.assertNotIn(".sidebar a.sidebar-sub", self.CSS)
+
+    def test_about_is_no_longer_a_settings_tab(self):
+        self.assertNotIn('switchTab(\'about\', this)', self.SETTINGS)
+        self.assertIn('new URLSearchParams(location.search).get("tab")', self.SETTINGS)
+        self.assertIn(
+            'tabsBar.style.display = name === "about" ? "none" : ""', self.SETTINGS
+        )
+        self.assertIn(
+            'heading.textContent = name === "about" ? "About" : "Settings"',
+            self.SETTINGS,
+        )
+
+
+class TestAnimatedWaitingDots(unittest.TestCase):
+    BASE = read("base.html")
+    SETTINGS = read("settings.html")
+    CSS = (STATIC / "css" / "design.css").read_text(encoding="utf-8")
+
+    def test_overlay_subtitles_use_animated_dots(self):
+        self.assertIn("window.ispyDottedTextHTML", self.BASE)
+        self.assertIn("window.ispyDottedTextHTML(subtitle)", self.BASE)
+        self.assertIn('class="loading-dots"', self.BASE)
+
+    def test_restart_status_uses_animated_dots(self):
+        self.assertIn(
+            'setRestartStatus("Waiting for iSpy to come back...")', self.SETTINGS
+        )
+        self.assertIn("window.ispyDottedTextHTML", self.SETTINGS)
+        self.assertIn(".loading-dots span", self.CSS)
+        self.assertIn("@keyframes reconnect-dot", self.CSS)
+
+
+class TestAboutMeSection(unittest.TestCase):
+    SETTINGS = read("settings.html")
+    DATA_PATH = STATIC / "about_me.json"
+    CSS = (STATIC / "css" / "design.css").read_text(encoding="utf-8")
+
+    def test_data_file_is_easy_to_extend(self):
+        import json
+
+        data = json.loads(self.DATA_PATH.read_text(encoding="utf-8"))
+        for key in ("name", "tagline", "bio", "links", "items"):
+            self.assertIn(key, data)
+        self.assertIsInstance(data["links"], list)
+        self.assertIsInstance(data["items"], list)
+
+    def test_about_me_comes_before_about_ispy(self):
+        about_me = self.SETTINGS.index('id="about-me-card"')
+        about_ispy = self.SETTINGS.index("iSpy is a real-time vision system")
+        self.assertLess(about_me, about_ispy)
+
+    def test_about_me_has_no_monogram_badge(self):
+        self.assertNotIn("about-me-mark", self.SETTINGS)
+        self.assertNotIn(".about-me-mark", self.CSS)
+
+    def test_settings_renders_about_me(self):
+        self.assertIn("id=\"about-me-body\"", self.SETTINGS)
+        self.assertIn("/static/about_me.json", self.SETTINGS)
+        self.assertIn("loadAboutMe();", self.SETTINGS)
 
 
 if __name__ == "__main__":

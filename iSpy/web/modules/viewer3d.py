@@ -1,26 +1,16 @@
 import math
+import time
 from pathlib import Path
 
+import numpy as np
 from flask import jsonify, render_template
 
-from iSpy.config.iSpyConfig import unit_to_inches
+from iSpy import units as unit_packs
+from iSpy.core import performance
+from iSpy.vision import triangulation
 from iSpy.web.Backend.WebModule import WebModule
 
-# inches -> config output unit scale, same literal duplicated across every
-# vision pipeline (see iSpy/vision/pipelines/object_detection.py self.conversions).
-_INCHES_TO_OUTPUT_UNIT = {
-    "meter": 0.0254,
-    "meters": 0.0254,
-    "inch": 1.0,
-    "inches": 1.0,
-    "foot": 1 / 12,
-    "feet": 1 / 12,
-    "centimeter": 2.54,
-    "centimeters": 2.54,
-    # FRC/WPILib convention: meters out (robot code), calibration in inches
-    "frc": 0.0254,
-}
-
+_VIEWER_GRACE_S = 5.0
 
 class Viewer3DModule(WebModule):
     plugin_name = "viewer3d"
@@ -31,8 +21,11 @@ class Viewer3DModule(WebModule):
         self._cached_num_keypoints = None
         self._cached_camera_names = None
         self._overlays: dict[str, dict] = {}
+        self._last_poll = 0.0
 
-    # overlay API (called by add-ons)
+    def has_viewers(self, now: float = 0.0) -> bool:
+        now = now or time.monotonic()
+        return (now - self._last_poll) < _VIEWER_GRACE_S
 
     def add_overlay(self, overlay_id: str, overlay: dict) -> None:
         overlay["id"] = overlay_id
@@ -41,20 +34,38 @@ class Viewer3DModule(WebModule):
     def remove_overlay(self, overlay_id: str) -> None:
         self._overlays.pop(overlay_id, None)
 
-    # routes
+    def _unit(self) -> str:
+        config = self.context.get("config")
+        return config.get("unit", "frc") if config else "frc"
+
+    def _viewer_config(self) -> dict:
+        return unit_packs.viewer_settings(self._unit())
 
     def register_routes(self, flask_app):
         flask_app.add_url_rule(
-            "/viewer3d", "viewer3d_page", lambda: render_template("viewer3d.html")
+            "/viewer3d", "viewer3d_page", self._page
+        )
+        flask_app.add_url_rule(
+            "/api/viewer3d/config", "api_viewer3d_config", self._config
         )
         flask_app.add_url_rule(
             "/api/detections/latest", "api_detections_latest", self._latest
         )
         flask_app.add_url_rule("/api/overlays", "api_overlays", self._overlays_endpoint)
 
-    # update (called every vision tick)
+    def _page(self):
+        return render_template("viewer3d.html", viewer_config=self._viewer_config())
+
+    def _config(self):
+        self._last_poll = time.monotonic()
+        return jsonify(self._viewer_config())
 
     def update(self, frame_data: dict):
+        if (
+            performance.get_profile().viewer3d_open_only
+            and (time.monotonic() - self._last_poll) >= _VIEWER_GRACE_S
+        ):
+            return
         camera_names = {
             self._camera_display_name(cam) for cam in self.context.get("cameras", [])
         }
@@ -82,7 +93,6 @@ class Viewer3DModule(WebModule):
         for idx, obj in enumerate(detections):
             if getattr(obj, "depth_source", "") == "optical_flow":
                 continue
-            # universal pipeline-output schema (iSpy/vision/pipelines/base.py)
             if hasattr(obj, "to_dict"):
                 obj_entry = obj.to_dict()
             else:  # legacy plain-object fallback
@@ -99,37 +109,39 @@ class Viewer3DModule(WebModule):
                     "vis_type": getattr(obj, "vis_type", "generic"),
                     "vis_meta": getattr(obj, "vis_meta", {}) or {},
                 }
-            # keep the Object's OWN stable id (to_dict's "id"). Overwriting it
-            # with this frame's list index churns the id every tick for fresh
-            # detections and - worse - splits persistent objects like the voxel
-            # world, whose centroid jumps enough to fail a tracker's distance
-            # gate, into ghost render groups that flicker until their
-            # stale_threshold expires. The legacy plain-object fallback above
-            # already tags those with idx.
-            obj_entry["num_keypoints"] = num_kpts
             kpts = obj_entry.get("keypoints_3d")
             if kpts is None:
                 kpts = getattr(obj, "keypoints_3d", None)
                 if kpts is not None:
                     obj_entry["keypoints_3d"] = kpts
+            obj_entry = unit_packs.published_detection(obj_entry, self._unit())
+            obj_entry["num_keypoints"] = num_kpts
             self._latest_objects.append(obj_entry)
 
-    # -- internals ---------------------------------------------------------
-
     def _camera_display_name(self, cam) -> str:
-        # same as CamerasModule: config name if present, else source.
         if hasattr(cam, "config") and cam.config is not None:
             name = cam.config.get("name")
             if name:
                 return str(name)
         return str(getattr(cam, "source", "camera"))
 
+    def _camera_orientation(self, yaw_deg: float, pitch_deg: float, viewer: dict):
+        """Camera euler in the robot frame, including optional mount trim."""
+        rotation = triangulation.camera_rotation_to_world(
+            np.eye(3, dtype=float), yaw_deg, pitch_deg
+        )
+        roll_off = math.radians(viewer.get("camera_roll_offset_deg", 0.0) or 0.0)
+        pitch_off = math.radians(viewer.get("camera_pitch_offset_deg", 0.0) or 0.0)
+        yaw_off = math.radians(viewer.get("camera_yaw_offset_deg", 0.0) or 0.0)
+        if roll_off or pitch_off or yaw_off:
+            rotation = rotation @ triangulation.euler_to_matrix(
+                roll_off, pitch_off, yaw_off
+            )
+        return triangulation.matrix_to_euler(rotation)
+
     def _refresh_camera_overlays(self):
-        # static per-camera overlays - only rebuilt when camera set changes,
-        # not every tick. config yaw/pitch are degrees; renderers want radians.
-        config = self.context.get("config")
-        unit = config.get("unit", "frc") if config else "frc"
-        scale = _INCHES_TO_OUTPUT_UNIT.get(unit, _INCHES_TO_OUTPUT_UNIT["frc"])
+        unit = self._unit()
+        viewer = self._viewer_config()
         current_names = set()
         for cam in self.context.get("cameras", []):
             cfg = getattr(cam, "config", None)
@@ -139,17 +151,38 @@ class Viewer3DModule(WebModule):
             current_names.add(name)
             fov = cfg.get("calibration", {}).get("fov", 0)
             if fov <= 0:
-                fov = 60
+                fov = viewer["camera"]["fov"] if viewer else 60
+            x, y, z = unit_packs.input_point_to_output(
+                (
+                    cfg.get("x", 0) or 0,
+                    cfg.get("y", 0) or 0,
+                    cfg.get("height", 0) or 0,
+                ),
+                unit,
+            )
+            native_yaw, native_pitch = unit_packs.native_camera_angles(
+                unit,
+                cfg.get("yaw", 0) or 0,
+                cfg.get("pitch", 0) or 0,
+            )
+            roll, pitch, yaw = self._camera_orientation(
+                native_yaw,
+                native_pitch,
+                viewer,
+            )
+            roll, pitch, yaw = unit_packs.published_euler_from_native(
+                roll, pitch, yaw, unit
+            )
             self.add_overlay(
                 f"camera:{name}",
                 {
                     "type": "camera",
-                    "x": unit_to_inches(cfg.get("x", 0) or 0, unit) * scale,
-                    "y": unit_to_inches(cfg.get("y", 0) or 0, unit) * scale,
-                    "z": unit_to_inches(cfg.get("height", 0) or 0, unit) * scale,
-                    "roll": 0,
-                    "yaw": math.radians(cfg.get("yaw", 0) or 0),
-                    "pitch": math.radians(cfg.get("pitch", 0) or 0),
+                    "x": x,
+                    "y": y,
+                    "z": z,
+                    "roll": roll,
+                    "pitch": pitch,
+                    "yaw": yaw,
                     "label": name,
                     "data": {"fov": fov},
                 },
@@ -186,7 +219,9 @@ class Viewer3DModule(WebModule):
         return 17
 
     def _latest(self):
+        self._last_poll = time.monotonic()
         return jsonify(objects=self._latest_objects)
 
     def _overlays_endpoint(self):
+        self._last_poll = time.monotonic()
         return jsonify(overlays=list(self._overlays.values()))

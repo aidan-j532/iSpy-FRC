@@ -1,0 +1,93 @@
+---
+title: Device-Specific Setup
+author: iSpy FRC
+sidebar_position: 2.5
+---
+
+# Device-Specific Setup
+
+These notes cover the extra choices involved in preparing a coprocessor. They do not replace the board vendor's OS installation guide. Use the vendor image for your exact board and hardware revision; a board-family name is not enough to pick a compatible boot image.
+
+The steps below use a source checkout and an interactive first run. Keep the board connected to Ethernet and use a stable power supply with the cooling recommended by its manufacturer. Leave enough free storage for Python packages, model files, logs, and recordings.
+
+## Before installing iSpy
+
+1. Install a supported Linux image for the exact board and revision using its vendor's instructions.
+2. Complete the OS first-boot setup, connect the board to the network, and enable SSH or attach a display and keyboard.
+3. Check that the OS is 64-bit where the board's accelerator requires it, and that your user can access the camera device.
+4. Install iSpy in a virtual environment as shown below. `ispy setup` creates fresh generated state, including configuration and model directories, so use it only for a new setup or when you intentionally want to replace that state.
+
+From the repository root:
+
+```bash
+git clone https://github.com/aidan-j532/iSpy-FRC.git
+cd iSpy-FRC
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -e .
+ispy setup
+ispy start
+```
+
+`ispy setup` is the one-time fresh setup. For normal starts afterwards, use `ispy start`; it runs the supervisor and vision process. Do not rerun setup as a restart command. See [First Launch and Basic Setup](./getting-started) for the dashboard and camera steps.
+
+## NVIDIA Jetson Orin Nano
+
+### Prepare the board
+
+Use NVIDIA's [Jetson Orin Nano developer-kit getting-started guide](https://developer.nvidia.com/embedded/learn/getting-started-jetson) and the [Jetson Linux documentation](https://docs.nvidia.com/jetson/). Choose JetPack/Jetson Linux instructions that match the Orin Nano module and carrier board you actually have. The board may need to be placed in recovery mode and flashed from a separate Linux host; follow NVIDIA's current flashing procedure rather than an image intended for another Jetson.
+
+After first boot, update and configure the vendor OS, connect Ethernet, and note the JetPack release. NVIDIA's PyTorch, TensorRT, and ONNX Runtime builds are tied to the JetPack/L4T release. Before running `ispy setup`, install or verify the vendor-managed inference runtimes using NVIDIA's instructions for that release; fresh setup checks all registered backends and does not replace Jetson runtimes with generic PyPI packages.
+
+### Install and verify iSpy
+
+Jetson's vendor Python packages may be installed for the system interpreter. If you use a virtual environment, create it with system packages visible so iSpy's setup can find compatible vendor libraries:
+
+```bash
+python3 -m venv --system-site-packages .venv
+```
+
+Use that command instead of the plain `python3 -m venv .venv` line in the common install steps. Then activate the environment and continue with the remaining commands above. Do not replace JetPack-managed PyTorch, TensorRT, or ONNX Runtime with arbitrary generic PyPI wheels; a mismatched native package can fail to import or leave inference on CPU.
+
+The backend iSpy can use depends on the selected pipeline and the installed runtime. In particular, the `object_detection` editor currently offers `auto` and `onnx`; do not assume that detecting an NVIDIA GPU means every pipeline will run a TensorRT engine. Check the startup log and model status to confirm the backend actually loaded, then compare loop and inference timings in **Metrics**.
+
+## Orange Pi 5 Pro V2
+
+### Prepare the board
+
+Confirm the exact board name and revision printed on your hardware against the [official Orange Pi site](https://www.orangepi.org/) before choosing an OS image. If your board is labeled **Orange Pi 5 Pro V2**, select an image explicitly matching that model; do not flash an image for a different Orange Pi 5 model just because the names are similar. Complete its first-boot setup, connect Ethernet, and confirm the OS reports a 64-bit ARM environment:
+
+```bash
+uname -m
+python3 --version
+```
+
+For the bundled RKNN Lite runtime, this repository currently provides Linux ARM64 wheels for CPython 3.10, 3.11, and 3.12. Use one of those Python versions for the RKNN path. The OS image must also include a compatible Rockchip NPU driver; a supported SoC alone does not provide the kernel driver.
+
+### Install and verify iSpy
+
+Follow the common install commands at the top of this page. The setup process probes the machine and installs the runtime dependencies it can support. When optimization is enabled and a model is converted, confirm in the startup logs and model status that the RKNN artifact actually loaded. If the NPU is not detected or the driver is missing, use a supported software backend or resolve the vendor OS/driver setup before tuning the model.
+
+Run the camera at the resolution and frame rate you intend to use. Check **Metrics** during a sustained run and watch for thermal throttling; a short startup test is not a performance test.
+
+## Other boards
+
+Raspberry Pi 5 and other ARM64 computers can be useful for development or CPU/software-backend testing, but do not assume they have an inference accelerator or will match the speed of a Rockchip or NVIDIA board. Use the board's own OS image, run the common setup, and verify the backend and frame rate on the actual device.
+
+## First-run checks on any board
+
+After `ispy start` is running:
+
+1. Open `http://<board-ip>:5000` from a computer on the same network.
+2. In **Cameras**, confirm the live image works before tuning a model.
+3. Confirm detections and labels on a known target.
+4. Use **Calibrate** for supported lens/object calibration, and enter the camera's physical mount position and angles separately.
+5. Check **Health**, **Logs**, and **Metrics**. Confirm the expected model backend is active and measure sustained performance.
+6. If publishing to the robot, configure the NetworkTables add-on and test it on the robot network.
+
+For detailed camera and model steps, see [Cameras and Models](./cameras-and-models), [Camera Calibration](./calibration), and [Troubleshooting](./troubleshooting).
+
+## Deployment image status
+
+The repository contains image/provisioning scripts, but they are not a validated image matrix for every board and revision described here. For now, start from the board vendor's OS image and use the manual setup steps. Only flash a prebuilt iSpy image when its release explicitly names your exact board and revision.

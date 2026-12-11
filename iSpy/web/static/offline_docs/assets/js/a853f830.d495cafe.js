@@ -1,0 +1,1 @@
+"use strict";(self.webpackChunki_spy_docs=self.webpackChunki_spy_docs||[]).push([["660"],{2928(e){e.exports=JSON.parse('{"metadata":{"permalink":"/offline-docs/blog","page":1,"postsPerPage":10,"totalPages":1,"totalCount":0,"blogDescription":"Blog","blogTitle":"Blog"}}')}}]);

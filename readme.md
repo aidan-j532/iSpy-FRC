@@ -1,518 +1,66 @@
 # iSpy
 
-> FRC vision pipeline for object detection and field mapping - runs on Orange Pi with Rockchip NPU and supports RKNN, ONNX, OpenVINO, TFLite, TensorRT, and CoreML backends.
+> FRC vision pipeline for object detection and field mapping. Supports Orange Pi boards with a compatible Rockchip NPU stack, plus RKNN, ONNX, OpenVINO, TFLite, TensorRT, and CoreML backends.
 
----
+iSpy is a plug-and-play computer vision system for FRC robots. Point a camera at the field, it detects game pieces, converts pixel positions into field-relative coordinates, and publishes them to your robot over NetworkTables.
 
-## What It Does
+## Features
 
-iSpy is a plug-and-play computer vision system for FRC robots. You point a camera at the field, it detects game pieces, converts pixel positions into field-relative coordinates, and sends them to your robot over NetworkTables - all automatically.
+- YOLO object detection (any size/format)
+- Camera calibration to real-world coordinates
+- Object tracking (EMA smoothing, DBSCAN clustering)
+- NetworkTables publishing
+- Live annotated video over a local web server
+- Auto-selects the fastest model format for your hardware
+- Process supervisor for crash recovery
+- Plugin system (trackers, utilities, frame processors)
+- Unit packs and bundles for measurement/output conventions and presets
+- Application-agnostic core (FRC specifics live in plugins)
 
-- Detects objects with a YOLO model (any size, any format)
-- Converts detections to real-world field coordinates using camera calibration
-- Tracks objects across frames with EMA smoothing and DBSCAN clustering
-- Publishes positions and diagnostics to NetworkTables
-- Streams live annotated video over a local web server
-- Auto-selects the fastest model format for whatever hardware you're running on
-- Survives crashes via a watchdog that restarts the pipeline automatically
+## Quick Start
 
----
+Install a Linux image for your exact board using its vendor's instructions, then follow the [device setup guide](iSpy-Docs/docs/device-setup.mdx). The repository's image scripts are not a validated image for every board and revision.
+
+For a Linux/macOS development computer or a manually prepared Linux board:
+
+```bash
+git clone https://github.com/aidan-j532/iSpy-FRC
+cd iSpy-FRC
+python -m venv .venv && source .venv/bin/activate
+pip install -e .
+ispy setup
+ispy start
+```
+
+`ispy setup` is a destructive, one-time fresh setup. For later runs, use `ispy start`. See [Installation](iSpy-Docs/docs/installation.mdx) for platform details.
+
+## Documentation
+
+Full documentation lives in [`iSpy-Docs/`](iSpy-Docs/) and is published at the project site. Topics:
+
+- [Getting started](iSpy-Docs/docs/getting-started.mdx)
+- [Installation](iSpy-Docs/docs/installation.mdx)
+- [Device-specific setup](iSpy-Docs/docs/device-setup.mdx)
+- [Configuration](iSpy-Docs/docs/configuration.mdx)
+- [Coordinates and units](iSpy-Docs/docs/coordinates-and-distance.mdx)
+- [Camera calibration](iSpy-Docs/docs/calibration.mdx)
+- [Vision pipelines](iSpy-Docs/docs/vision-pipelines.mdx)
+- [Tracking and targeting](iSpy-Docs/docs/tracking-and-targeting.mdx)
+- [Robot integration (NetworkTables)](iSpy-Docs/docs/robot-integration.mdx)
+- [Web UI and networking](iSpy-Docs/docs/web-ui-and-networking.mdx)
+- [Performance and hardware](iSpy-Docs/docs/performance-and-hardware.mdx)
+- [CLI reference](iSpy-Docs/docs/cli-reference.mdx)
+- [Troubleshooting](iSpy-Docs/docs/troubleshooting.mdx)
+- [Development and advanced config](iSpy-Docs/docs/development-and-advanced-config.mdx)
 
 ## Hardware
 
-**Recommended deploy target:** Orange Pi 5 / 5 Pro (RK3588 NPU)
-
-Also runs on:
-- Any aarch64 Linux board (Raspberry Pi, Jetson) - uses TFLite
-- x86 Linux - uses ONNX or OpenVINO
-- macOS (Apple Silicon) - uses CoreML
-- Windows - uses ONNX
-
----
-
-## Quick Start - Flash and Go
-
-This is the zero-config path. Flash the pre-built image, plug in ethernet, power on.
-
-### 1. Download the image
-
-Go to the [Releases](../../releases) page and download the latest `orangepi.img` file.
-
-### 2. Flash it
-
-Use [balenaEtcher](https://etcher.balena.io/) or `dd`:
-
-```bash
-sudo dd if=orangepi.img of=/dev/sdX bs=4M status=progress
-```
-
-### 3. Power on with ethernet connected
-
-The board will boot, connect to the internet, clone this repo, install all dependencies, and start the vision pipeline automatically. Watch progress over serial or SSH:
-
-```bash
-journalctl -u first-boot -f
-```
-
-Once complete, the pipeline runs as a systemd service on every boot:
-
-```bash
-journalctl -u iSpy -f   # live logs
-systemctl restart iSpy  # restart
-systemctl stop iSpy     # stop
-```
-
-### 4. Configure
-
-Edit `/etc/iSpy/config.json` on the board, then restart the service. See [Configuration](#configuration) below.
-
----
-
-## Manual Install (No Image)
-
-If you have a board already running Ubuntu/Debian:
-
-```bash
-git clone https://github.com/aidan-j532/iSpy-FRC
-cd iSpy-FRC
-chmod +x install.sh
-./install.sh
-```
-
-Or run the full provisioner in one line:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/aidan-j532/iSpy-FRC/main/Image/provision.sh | bash
-```
-
----
-
-## Dev Setup (x86 / Laptop)
-
-Use this to train models, convert formats, or modify the pipeline on a regular computer.
-
-```bash
-git clone https://github.com/aidan-j532/iSpy-FRC
-cd iSpy-FRC
-chmod +x install.sh
-./install.sh dev
-```
-
-Run the pipeline locally (uses a webcam or image file):
-
-```bash
-ispy-run
-```
-
-Run the boot sequence (downloads default models and sets up the service):
-
-```bash
-ispy-boot
-```
-
----
-
-## Camera and runtime controls
-
-- **Settings → Performance** offers ONNX CPU thread tuning (`0` keeps automatic selection) and Auto, CPU, or Apple CoreML backends. CoreML uses ONNX Runtime's execution provider with CPU fallback; its availability and active provider chain are shown in Settings. Restart iSpy after changing these settings.
-- **Cameras → Edit → Capture** lets you request 1–240 FPS. When supported camera modes can be listed, iSpy selects the highest supported rate at or below your request; otherwise it asks the driver and falls back to the camera's default mode if the request is rejected. Camera cards and Health distinguish requested, negotiated, and measured capture FPS; the processing-loop FPS is separate. High-FPS capture also raises the preview delivery limit, subject to encoding and processing throughput.
-- Click a camera preview to open **Image tuning**. **Object label size** scales the class name and confidence from 0.5× to 4×, applies live, and is saved per camera.
-- **Restart iSpy** is available at the bottom of the sidebar. It reloads saved settings, and the reconnect overlay and video feeds recover automatically when the app returns.
-- Uncalibrated cameras can display 2D detections; field-position output remains withheld until calibration is ready.
-
-The web server retains its default `0.0.0.0:5000` binding. On a development Mac where port 5000 is occupied, override the binding without changing deployment defaults:
-
-```sh
-ISPY_WEB_HOST=127.0.0.1 ISPY_WEB_PORT=5800 ispy-run
-```
-
-## Configuration
-
-The config file lives at `Config/config.json` (or `/etc/iSpy/config.json` on deployed boards).
-
-```json
-{
-    "vision_model": {
-        "file_path": "YoloModels/pytorch/your_model.pt",
-        "input_size": [640, 640],
-        "min_conf": 0.5,
-        "margin": 10
-    },
-    "unit": "meter",
-    "auto_opt": true,
-    "debug_mode": false,
-    "plugins": {
-        "trackers": {
-            "FRC/object_tracker": {
-                "distance_threshold": 0.5,
-                "stale_threshold": 1.0
-            },
-            "path_planner": {
-                "epsilon": 0.3,
-                "min_samples": 3
-            }
-        },
-        "utilities": {
-            "FRC/network_table_handler": {
-                "network_tables_ip": "10.TE.AM.2"
-            }
-        },
-        "frame_processors": {}
-    },
-    "rollback": {
-        "enabled": true,
-        "data_dir": "VideoRecordings",
-        "fps": 30.0,
-        "max_queue": 300,
-        "downsample": 1,
-        "segment_minutes": 5,
-        "max_total_mb": 2048
-    },
-    "camera_configs": {
-        "front_cam": {
-            "name": "front_cam",
-            "source": "/dev/video0",
-            "pipeline": "object_detection",
-            "fps_cap": 30,
-            "yaw": 0,
-            "pitch": 0,
-            "height": 0.5,
-            "x": 0.2,
-            "y": 0,
-            "subsystem": "field",
-            "calibration": {
-                "distance": 1.0,
-                "game_piece_size": 3.5,
-                "size": 120,
-                "fov": 70
-            }
-        }
-    }
-}
-```
-
-### Key settings
-
-| Key | What it does |
-|-----|-------------|
-| `auto_opt` | Automatically converts your `.pt` model to the fastest format for the current hardware |
-| `unit` | Output coordinate unit: `frc` (meters - WPILib convention), `meter`, `inch`, `foot`, `centimeter` |
-| `debug_mode` | Draws bounding boxes and FPS on the video feed |
-| `margin` | Pixels to ignore at image edges (filters partial detections) |
-
-### Add-ons (plugins)
-
-Add-ons are enabled by their presence: `plugins.<type>.<name>` being present in
-the config (even as `{}`) enables it - remove the entry to disable it. No
-separate `enabled` flag exists. Each add-on's settings live inside its own
-entry; missing settings fall back to defaults declared by the add-on's schema.
-
-| Add-on | Default settings | What it does |
-|--------|------------------|-------------|
-| `trackers.FRC/object_tracker` | `distance_threshold: 0.5`, `stale_threshold: 1.0` | Stitches detections into a single object per camera; drops stale detections |
-| `trackers.path_planner` | `epsilon: 0.3`, `min_samples: 3` | DBSCAN clustering of tracked objects into game-piece piles |
-| `utilities.FRC/network_table_handler` | `network_tables_ip: "10.0.0.2"` | Publishes vision output to the robot over NetworkTables |
-
-### Rollback (recording and replay)
-
-Rollback is **not** an add-on either. The recorder is always-on core code
-(`iSpy/core/rollback.py`) with the always-on core web module
-(`iSpy/web/modules/rollback.py`, `/rollback` + `/api/rollback`), so it has no
-entry in the Add-ons page. Every run is recorded automatically.
-
-| Setting | Default | What it does |
-|---------|---------|-------------|
-| `enabled` | `true` | Record each run. Turn off to stop writing video |
-| `data_dir` | `"VideoRecordings"` | Where sessions are written |
-| `fps` | `30.0` | Frame rate of the recording, independent of your cameras |
-| `max_queue` | `300` | Frames buffered before the newest are dropped under load |
-| `downsample` | `1` | Write every Nth frame. `2` halves the size and the rate |
-| `segment_minutes` | `5` | Roll to a new video file this often, bounding file size |
-| `max_total_mb` | `2048` | Cap on everything under `data_dir`. Oldest unpinned sessions go first |
-
-Each iSpy start is one **session**: a folder holding one `.avi` per camera plus a
-JSON sidecar with per-frame detections and robot pose. The **Rollback** page
-lists them, and pinning a session exempts it from the size cap forever.
-
-To re-run the whole pipeline over an old session with no robot attached:
-
-```bash
-ispy-boot --replay "VideoRecordings/session_2026-01-01_18-30-00"
-```
-
-`--replay-speed` (default `1.0`), `--replay-cam` (one recorded camera) and
-`--replay-no-loop` are also available. A replay publishes nothing to
-NetworkTables, and the page hands you the exact command rather than launching
-it, since swapping the camera stack out from under a live robot is not safe.
-When a replay ends, iSpy writes `Outputs/replay_<session>_<timestamp>.json`
-diffing what the pipeline found this time against what the sidecar recorded.
-
-Health reporting is **not** an add-on: it is the always-on core web module
-(`iSpy/web/modules/health.py`, `/health` + `/api/health`). Tune its stale-frame
-threshold with the top-level config key `health_stale_threshold` (Settings →
-Advanced).
-
-All add-ons (enabled state, settings) are managed from the **Add-ons page** in
-the web UI.
-
-### Camera calibration
-
-To get accurate distances, measure these values with your actual camera and game piece:
-
-| Calibration field | How to measure |
-|---|---|
-| `game_piece_size` | Diameter or height of the game piece in inches |
-| `distance` | Distance from camera to the game piece during calibration (same unit as game piece) |
-| `size` | Pixel height of the game piece bounding box at that calibration distance |
-| `fov` | Camera field of view in degrees (check your camera's spec sheet) |
-
----
-
-## Model Setup
-
-Models live in `YoloModels/<format>/`, one folder per backend format. A `[size]`
-subfolder (e.g. `pytorch/nano/`) is optional and useful when you keep many
-models of one format. Actual build-tree layout:
-
-```
-YoloModels/
-    pytorch/_default_detect.pt            # stock defaults downloaded on first boot
-    pytorch/_default_pose.pt              # optional stock pose model
-    pytorch/_default_v26_detect_for_fuel.pt # optional AGPL-derived fuel model
-  pytorch/world/yolov8s-worldv2.pt
-  onnx/depth_anything_v2_small.onnx
-  openvino/<model>_openvino_model/      # IR: <name>.xml + <name>.bin + metadata.yaml
-  tflite/
-  engine/                               # TensorRT .engine
-  coreml/
-  huggingface/                          # HuggingFace model cache (depth_anything, ...)
-```
-
-Converted artifacts and calibration data automatically land in these folders and
-are described by a small YAML **metadata sidecar** next to the file
-(`_default_pose_metadata.yaml`) - iSpy reads the output format, task, class
-names and input size from that sidecar instead of guessing from the extension.
-
-With `auto_opt: true`, iSpy converts your `.pt` model at boot time and caches
-the result. Supported formats are `rknn`, `onnx`, `openvino`, `tflite`,
-`coreml`, and `engine` (TensorRT). Hailo/HEF conversion is not currently
-enabled.
-
-To convert manually on a dev machine:
-
-```python
-from iSpy.vision.optimizer import convert_model
-
-convert_model("my_model.pt", target_format="rknn", input_size=(640, 640))
-```
-
----
-
-## Web Interface
-
-When the pipeline is running, open a browser and go to `http://<board-ip>:5000`.
-
-| Endpoint | What you get |
-|---|---|
-| `/` | Live annotated camera feed |
-| `/health` | System health dashboard (browser) or JSON (API) |
-| `/api/cameras` | List of connected cameras |
-| `/api/camera/<name>/feed` | Stream for a specific camera |
-| `/api/camera/<name>/settings` | GET or POST camera settings |
-
-The health endpoint returns `200 OK` when everything is healthy, `503` when degraded. Useful for robot code that wants to know if vision is alive.
-
----
-
-## NetworkTables Output
-
-iSpy publishes to the `VisionData` table with a single universal detection
-schema: every pipeline (object_detection, april_tag, qr_code, optical_flow,
-depth, ...) flattens to the same per-detection dict keys, handed to the robot
-as one compact JSON string so the format works across all pipelines:
-
-```json
-[{"name":"object","vis_type":"box","x":1.2,"y":0.4,"confidence":0.93}, ...]
-```
-
-| Default topic | Type | Description |
-|---|---|---|
-| `VisionData/vision_data` | string (JSON) | Array of detected object entries (field x, y in `unit`) |
-| `VisionData/fps` | double | Current pipeline FPS |
-| `VisionData/num_detections` | double | Number of active tracked objects |
-| `VisionData/camera_lag` | double | Camera frame age in seconds |
-
-The legacy `FuelStruct[]` struct-array form is still available through the
-add-on's `data_type` dropdown (`struct[]`) on the Add-ons page for
-back-compatibility; the JSON string is the default and is pipeline-agnostic.
-Robot-side consumers that hardcoded the old `FuelStruct` schema must switch to
-parsing the JSON topic.
-
----
-
-## Plugin System
-
-iSpy uses a plugin architecture. Drop a file into the right folder and it loads automatically.
-
-### Custom tracker
-
-```python
-# iSpy/plugins/trackers/my_tracker.py
-from iSpy.plugins.bases import TrackerBase
-
-
-class MyTracker(TrackerBase):
-    plugin_name = "my_tracker"
-
-    @classmethod
-    def config_schema(cls):
-        return {
-            "merge_radius": {
-                "type": "number",
-                "label": "Merge Radius",
-                "default": 0.5,
-                "hint": "Radius to merge nearby detections",
-            },
-        }
-
-    def __init__(self, context: dict):
-        super().__init__(context)
-        # context["config"] is your OWN settings (iSpyAddonConfig view,
-        # schema defaults merged in); context["global_config"],
-        # context["cameras"], context["flask_app"], context["vision_instance"]
-        # give access to the rest of iSpy.
-        self.merge_radius = self.config.get("merge_radius", 0.5)
-
-    def update(self, detections, robot_x, robot_y, robot_yaw):
-        # filter, smooth, or modify detections here
-        return detections
-```
-
-Then add `"my_tracker": {}` (or with your settings) to `plugins.trackers` in
-your config - its presence enables it:
-
-### Custom utility (Flask route, side effect, etc.)
-
-```python
-# iSpy/plugins/utilities/my_utility.py
-from iSpy.plugins.bases import UtilityBase
-
-
-class MyUtility(UtilityBase):
-    plugin_name = "my_utility"
-
-    def __init__(self, context: dict):
-        flask_app = context["flask_app"]
-        if flask_app:
-            flask_app.add_url_rule("/my-route", "my_route", self._route)
-
-    def update(self, frame_data: dict):
-        # called every loop with fps, detection_count, frame, detections, etc.
-        pass
-
-    def _route(self):
-        return "hello from my plugin"
-```
-
-Then add `"my_utility": {}` to `plugins.utilities` in your config - its
-presence enables it. Settings declared in `config_schema()` are editable from
-the Add-ons page in the web UI and arrive in `context["config"]`.
-
----
-
-## Validation
-
-Run before deploying to catch config or model issues:
-
-```bash
-# Unit tests
-python -m iSpy.validations.ez
-
-# Check model organization
-python -m iSpy.validations.model_validator check-org
-
-# Full system validation (tests + model + config checks)
-python -c "from iSpy.validations.validate_system import validate_system; validate_system()"
-
-# Config recommendations
-python -c "from iSpy.validations.validate_system import get_recommendations; print(get_recommendations())"
-```
-
----
-
-## Architecture
-
-```
-game_loop.py
-  └── iSpy
-        ├── ObjectDetectionCamera (per camera)
-        │     ├── Camera (threaded frame reader)
-        │     └── GenericYolo (dependency-free .pt / RKNN / ONNX / TFLite)
-        ├── MultipleCameraHandler (merges multi-camera detections)
-        ├── Trackers (FRC/object_tracker -> path_planner -> your plugins)
-        ├── RollBack (always-on session recorder, core/rollback.py)
-        ├── Utilities (network_handler, your plugins)
-        └── CameraApp (Flask web server)
-```
-
-The main loop runs at whatever FPS the camera and model allow. On an Orange Pi 5 with a nano RKNN model, expect 30–60 FPS.
-
-Benchmark results are hardware- and model-dependent. The Orange Pi 5 Pro
-(RK3588) has been tested at roughly 30 FPS for YOLO pose and roughly 60 FPS
-for the YOLO fuel detector. Treat these as indicative measurements, not
-guarantees; run `ispy-bench` with your own camera, model, and calibration data
-before relying on a number for competition planning.
-
----
-
-## Known Limitations & Security
-
-- **Field-network assumptions.** iSpy is designed for an isolated FRC field
-  LAN (robot + coprocessor + DS). It is not a hardened multi-tenant server and
-  serves HTTP (no TLS).
-- **Admin routes are local-only by default.** The mutating admin endpoints
-  (plugin upload/create/delete, service control in `service_daemon.py`) reject
-  non-local requests unless you set `ISPY_ADMIN_TOKEN` environment on the board;
-  when set, remote callers must present the matching `X-iSpy-Admin-Token` header
-  (see `require_local_or_token` in `iSpy/web/Backend/PluginStatus.py`). Live
-  feeds and health endpoints are open - do not expose port 5000 to an
-  untrusted network (i.e. the internet).
-- **Camera pressure.** Opening cameras is bounded: at most 4 concurrent open
-  attempts at once; a wedged driver cannot spawn unbounded retry threads.
-- **NetworkTables startup is non-blocking.** The handler connects in the
-  background and publishes JSON to `VisionData` once connected; a missing
-  robot/table never stalls the vision loop.
-- **Model resolution is graceful.** A missing/truncated model file falls back
-  to "no detection" instead of crashing the pipeline.
-- **RKNN conversion needs a known target platform.** When the SoC cannot be
-  detected the converter prints a loud warning, defaults to `rk3588`, and
-  stamps `target_platform` / `target_platform_detected` (plus `warning`) in the
-  artifact metadata sidecar. Override with `ISPY_RKNN_TARGET_PLATFORM=<chip>`.
-- **RKNN wheels are distributed via GitHub releases** (not PyPI) because the
-  hardware-specific wheels are large. The converter downloads the matching
-  `rknn_toolkit2` wheel for your arch/Python from the `RKNN_Wheels` release;
-  `rknn_toolkit_lite2` wheels come from a local `rknn_wheels/` folder if present.
-- **Tested hardware coverage.** The team tests on Orange Pi 5/5 Pro and x86
-  Linux/Windows. Other boards (Jetson, macOS) work from the same code paths but
-  see less field time.
-
----
+Recommended: an Orange Pi 5 family board with a compatible Rockchip NPU driver and RKNN runtime. Also runs on Raspberry Pi, Jetson, x86 Linux, Intel and Apple Silicon Macs (macOS 13+), and Windows. macOS PyTorch setup requires Python 3.10-3.12 on Intel or Python 3.10-3.13 on Apple Silicon. On Apple Silicon, auto optimization can use TFLite with Python 3.10-3.12; other Mac setups use ONNX. Current Mac inference uses the CPU.
 
 ## License
 
-**PolyForm Noncommercial License 1.0.0** applies to iSpy-authored source code -
-see [LICENSE](LICENSE). Third-party models, build tools, and hardware SDKs
-remain under their own terms; see [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
+PolyForm Noncommercial 1.0.0. See [LICENSE](LICENSE). Commercial licensing inquiries welcome.
 
-iSpy's own code is licensed under the PolyForm Noncommercial License 1.0.0: it
-is free for noncommercial use (which covers student teams, FRC use, and hobby
-projects). Commercial use requires a separate license from the authors. See
-[LICENSE](LICENSE) for the full terms.
+## Contributing
 
-The stock default checkpoints (`_default_detect.pt`, `_default_pose.pt`, and
-`_default_v26_detect_for_fuel.pt`) are downloaded on demand and are not bundled
-in the source tree. The first two are Ultralytics AGPL-3.0 checkpoints. The v26
-fuel model was trained by the project owner using Ultralytics code and is an
-Ultralytics-derived AGPL-3.0 model, not a PolyForm asset. The owner's training
-contribution is released under AGPL-3.0 with that checkpoint. Commercial or
-redistributed use must satisfy the applicable model and build-tool licenses.
+See [CONTRIBUTING.md](CONTRIBUTING.md). Community plugins: [iSpy-FRC-Plugins](https://github.com/iSpy-Community/iSpy-FRC-Plugins).

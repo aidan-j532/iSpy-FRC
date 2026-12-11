@@ -11,19 +11,14 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from iSpy.core import performance
 from iSpy.plugins.bases import UtilityBase
 
-# recording pauses while the volume has less slack than this, so a filling SD
-# card stops cleanly instead of leaving a pile of unplayable half-written files
 _MIN_FREE_BYTES = 100 * 1024 * 1024
 
-# MJPG in an AVI container: every frame is a keyframe, so frame-accurate
-# seeking works in a browser and in any desktop player
 _CODEC = "MJPG"
 _EXT = ".avi"
 
-# the pre-2.0 recorder wrote recording_<ts>.mp4 - those still list, still
-# replay and still count against the retention cap
 _READ_EXTS = (".avi", ".mp4")
 _SEGMENT_PREFIXES = ("rollback_", "recording_")
 
@@ -32,9 +27,7 @@ _SESSION_FILE = "session.json"
 _PINNED_FILE = "PINNED"
 _SIDECAR_EXT = ".json"
 
-# the implicit session that holds loose segment files sitting in data_dir
 _LEGACY_SESSION = "_legacy"
-
 
 def _sanitize_cam(name) -> str:
     keep = []
@@ -43,11 +36,7 @@ def _sanitize_cam(name) -> str:
     cleaned = "".join(keep).strip("_")
     return cleaned or "cam"
 
-
 def _serialize_detections(detections) -> list:
-    # detections arrive as Object instances, but a pipeline may hand back plain
-    # dicts - accept either. an object that cannot describe itself is skipped
-    # rather than taking the writer thread down with it
     out = []
     for det in detections or []:
         if isinstance(det, dict):
@@ -61,6 +50,20 @@ def _serialize_detections(detections) -> list:
                 continue
     return out
 
+def _json_default(value):
+    item = getattr(value, "item", None)
+    if callable(item):
+        try:
+            return item()
+        except Exception:
+            pass
+    tolist = getattr(value, "tolist", None)
+    if callable(tolist):
+        try:
+            return tolist()
+        except Exception:
+            pass
+    return str(value)
 
 def _dir_bytes(path) -> int:
     total = 0
@@ -76,33 +79,44 @@ def _dir_bytes(path) -> int:
         pass
     return total
 
+_HEADER_PREFIX_BYTES = 8192
+_HEADER_KEYS = ("stem", "session", "cams", "started", "fps")
 
-def _sidecar_cams(path: Path) -> list:
-    # only the header is needed here, and _iter_segments runs over every
-    # segment on every listing - so read a prefix and stop rather than parsing
-    # a records array that can hold thousands of entries. a crashed sidecar has
-    # no closing brace at all, which is exactly why this is not a json.loads
+def read_sidecar_header(path) -> dict:
     try:
         with open(path, "r", encoding="utf-8") as f:
-            head = f.read(4096)
+            head = f.read(_HEADER_PREFIX_BYTES)
     except OSError:
-        return []
-    marker = '"cams": '
+        return {}
+
+    marker = '"records": ['
     pos = head.find(marker)
-    if pos < 0:
-        return []
-    try:
-        cams, _ = json.JSONDecoder().raw_decode(head, pos + len(marker))
-    except ValueError:
-        return []
+    if pos >= 0:
+        try:
+            header = json.loads(head[:pos].rstrip().rstrip(",") + "}")
+            if isinstance(header, dict):
+                return header
+        except ValueError:
+            pass
+
+    out = {}
+    for key in _HEADER_KEYS:
+        key_marker = f'"{key}": '
+        key_pos = head.find(key_marker)
+        if key_pos < 0:
+            continue
+        try:
+            value, _ = json.JSONDecoder().raw_decode(head, key_pos + len(key_marker))
+        except ValueError:
+            continue
+        out[key] = value
+    return out
+
+def _sidecar_cams(path: Path) -> list:
+    cams = read_sidecar_header(path).get("cams")
     return [str(c) for c in cams] if isinstance(cams, list) else []
 
-
 def read_sidecar(path) -> dict:
-    # tolerant reader for a sidecar written by the streaming writer. a clean
-    # stop closes the array and the object, but a power cut leaves a truncated
-    # JSON document - which is the whole case rollback exists for, so the
-    # records written before the crash are recovered rather than thrown away
     try:
         text = Path(path).read_text(encoding="utf-8")
     except (OSError, ValueError):
@@ -118,7 +132,6 @@ def read_sidecar(path) -> dict:
     pos = text.find(marker)
     if pos < 0:
         return {}
-    # everything before the records array is the header, which is always whole
     try:
         header = json.loads(text[:pos].rstrip().rstrip(",") + "}")
     except ValueError:
@@ -133,16 +146,12 @@ def read_sidecar(path) -> dict:
         try:
             rec, i = dec.raw_decode(text, i)
         except ValueError:
-            break  # the last record is the partial one the crash cut off
+            break
         records.append(rec)
     header["records"] = records
     return header
 
-
 def _iter_segments(directory):
-    # segments in a directory, oldest first. a segment is a shared-stem group -
-    # <stem>.json sidecar plus one <stem>_<cam>.avi per camera. a file with no
-    # sidecar is its own segment, which is exactly the legacy flat shape
     try:
         root = Path(directory)
         if not root.is_dir():
@@ -181,12 +190,7 @@ def _iter_segments(directory):
 
     return sorted(segments, key=lambda seg: seg["stem"])
 
-
 def _iter_sessions(data_dir):
-    # every recording session in data_dir, oldest first by name. a session dir
-    # is one iSpy process start. loose segment files sitting directly in
-    # data_dir predate sessions and are reported as a single implicit
-    # "_legacy" session - pinning it uses <data_dir>/PINNED
     try:
         root = Path(data_dir)
         if not root.is_dir():
@@ -230,14 +234,12 @@ def _iter_sessions(data_dir):
 
     return sorted(sessions, key=lambda s: s["name"])
 
-
 def _session_started(path: Path):
     try:
         data = json.loads((path / _SESSION_FILE).read_text())
     except Exception:
         return None
     return data.get("started") if isinstance(data, dict) else None
-
 
 def _session_size(session) -> int:
     if session.get("loose"):
@@ -249,7 +251,6 @@ def _session_size(session) -> int:
                 continue
         return total
     return _dir_bytes(session["path"])
-
 
 def _delete_session(session) -> bool:
     try:
@@ -266,7 +267,6 @@ def _delete_session(session) -> bool:
         return True
     except OSError:
         return False
-
 
 class RollBack(UtilityBase):
     plugin_name = "rollback"
@@ -295,9 +295,6 @@ class RollBack(UtilityBase):
             "max_queue": {
                 "type": "number",
                 "label": "Max Queue",
-                # one entry holds every camera's frame for a tick, so this is
-                # the stall budget in seconds at 30fps - 60 is about 2s, and
-                # a bigger buffer only buys latency, at ~1MB/frame/camera of RAM
                 "hint": "Maximum buffered frames before dropping.",
                 "default": 60,
             },
@@ -325,19 +322,27 @@ class RollBack(UtilityBase):
     def __init__(self, context: dict):
         super().__init__(context)
         self.logger = logging.getLogger(__name__)
-        self._enabled = bool(self.config.get("enabled", True))
+        vision = self.context.get("vision_instance")
+        profile = performance.get_profile()
+        self._enabled = bool(self.config.get("enabled", True)) and not bool(
+            getattr(vision, "replay_mode", False)
+        )
+        if not profile.rollback_recorder:
+            self._enabled = False
+        self._disabled_by_profile = not profile.rollback_recorder
         self._video_output_dir = self.config.get("data_dir", "VideoRecordings")
         self._fps = float(self.config.get("fps", 30.0))
         self._max_queue = int(self.config.get("max_queue", 60))
-        self._downsample = max(1, int(self.config.get("downsample", 1)))
+        self._downsample = max(
+            1,
+            int(self.config.get("downsample", 1)),
+            int(profile.rollback_downsample_min),
+        )
         self._segment_seconds = max(1, int(self.config.get("segment_minutes", 5))) * 60
         self._max_total_bytes = (
             int(self.config.get("max_total_mb", 2048)) * 1024 * 1024
         )
 
-        # one queue item carries every camera's frame for that tick plus the
-        # record that describes it, so a multi-cam tick is dropped as a unit
-        # and can never end up half-written in one camera's file
         self._queue = queue.Queue(maxsize=self._max_queue)
         self._writers = {}
         self._thread = None
@@ -359,38 +364,16 @@ class RollBack(UtilityBase):
 
         self._session_name = None
         self._session_dir = None
-        self._replay_mode = False
-
+        self._session_started_at = None
+        self._retention_thread = None
         try:
             os.makedirs(self._video_output_dir, exist_ok=True)
         except OSError as e:
-            # not fatal - _disk_problem() reports the same thing every tick and
-            # the recorder simply stays idle until the path is usable
             self.logger.error(
                 "Rollback output directory %s is unusable: %s",
                 self._video_output_dir,
                 e,
             )
-
-        # one session per process start. opening it here rather than on the
-        # first recorded frame means a run that never gets a live camera still
-        # leaves the session.json that describes the attempt
-        if self._enabled and not self._is_replay_mode():
-            self._open_session()
-
-    # session bookkeeping
-
-    def _is_replay_mode(self) -> bool:
-        if self._replay_mode:
-            return True
-        try:
-            vision = self.context.get("vision_instance")
-            self._replay_mode = bool(
-                vision is not None and getattr(vision, "replay_mode", False)
-            )
-        except Exception:
-            self._replay_mode = False
-        return self._replay_mode
 
     def _camera_meta(self) -> dict:
         cams = {}
@@ -426,9 +409,6 @@ class RollBack(UtilityBase):
     def _open_session(self) -> bool:
         try:
             stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-            # a session is one process start, so a second start in the same
-            # second must not merge into the first one's directory - it would
-            # interleave two runs' segments under one name
             name = f"{_SESSION_PREFIX}{stamp}"
             attempt = 0
             while (Path(self._video_output_dir) / name).exists():
@@ -445,6 +425,14 @@ class RollBack(UtilityBase):
             self._session_dir = None
             return False
 
+        self._write_session_meta()
+        self.logger.info("Rollback session started: %s", self._session_dir)
+        return True
+
+    def _write_session_meta(self) -> bool:
+        if self._session_dir is None:
+            return False
+
         try:
             from iSpy import __version__
 
@@ -459,17 +447,19 @@ class RollBack(UtilityBase):
             pass
 
         meta = {
-            "started": time.time(),
+            "started": getattr(self, "_session_started_at", None) or time.time(),
             "version": version,
             "cameras": self._camera_meta(),
             "unit": unit,
         }
+        self._session_started_at = meta["started"]
         try:
-            (self._session_dir / _SESSION_FILE).write_text(json.dumps(meta, indent=2))
+            (self._session_dir / _SESSION_FILE).write_text(
+                json.dumps(meta, indent=2, default=_json_default)
+            )
         except OSError as e:
             self.logger.warning("Could not write %s: %s", _SESSION_FILE, e)
-
-        self.logger.info("Rollback session started: %s", self._session_dir)
+            return False
         return True
 
     def _enforce_retention(self):
@@ -504,10 +494,38 @@ class RollBack(UtilityBase):
                 int(self._max_total_bytes / (1024 * 1024)),
             )
 
-    # recording
+    def _schedule_retention(self):
+        if self._retention_thread is not None and self._retention_thread.is_alive():
+            return
+
+        def _run():
+            try:
+                self._enforce_retention()
+            except Exception:
+                self.logger.exception("Rollback retention pass failed")
+
+        self._retention_thread = threading.Thread(target=_run, daemon=True)
+        self._retention_thread.start()
+
+    def _join_retention(self, timeout: float = 10.0) -> None:
+        thread = self._retention_thread
+        if thread is None or thread is threading.current_thread():
+            return
+        thread.join(timeout=timeout)
+        if thread.is_alive():
+            self.logger.warning(
+                "Rollback retention pass still running after %.0fs - it may be "
+                "deleting a large session",
+                timeout,
+            )
+        else:
+            self._retention_thread = None
 
     def start(self):
         pass
+
+    def wants_raw_frames(self) -> bool:
+        return self._enabled and not self._disk_paused
 
     def update(self, frame_data: dict):
         if not self._enabled:
@@ -517,14 +535,8 @@ class RollBack(UtilityBase):
         if not raw_frames:
             return
 
-        if self._is_replay_mode():
-            # replaying a run must never record a new one
-            return
-
         self._frame_counter += 1
 
-        # the guard has to run mid-session too: a card that fills up an hour in
-        # would otherwise keep appending until every write starts failing
         if self._started and self._frame_counter % 150 == 0:
             self._disk_paused = bool(self._disk_problem())
         if self._disk_paused:
@@ -539,7 +551,7 @@ class RollBack(UtilityBase):
             "cams": sorted(raw_frames),
             "detection_count": int(frame_data.get("detection_count", 0) or 0),
             "detections": _serialize_detections(frame_data.get("detections")),
-            "robot_pose": frame_data.get("robot_pose"),
+            "reference_pose": frame_data.get("reference_pose"),
         }
 
         if not self._started:
@@ -548,13 +560,10 @@ class RollBack(UtilityBase):
             if not self._start_recorder(w, h, raw_frames.keys()):
                 return
         else:
-            # a camera that comes up or drops out mid-session cannot join a
-            # segment that is already open - a per-camera file with a ragged
-            # start would be unplayable. hand the new set to the worker, which
-            # rotates at the next tick so every segment has an exact cam list
             cams = sorted(raw_frames)
-            if cams != self._cams and cams != self._cams_pending:
-                self._cams_pending = cams
+            merged = sorted(set(self._cams) | set(cams))
+            if merged != self._cams and merged != self._cams_pending:
+                self._cams_pending = merged
 
         self._write({"frames": raw_frames, "record": record})
 
@@ -575,9 +584,6 @@ class RollBack(UtilityBase):
         return np.ascontiguousarray(frame)
 
     def _disk_problem(self) -> str | None:
-        # the dir itself is checked first: free space on some *other* path is
-        # meaningless, and __init__'s makedirs may have failed (or been
-        # pointed at a file) without that being fatal
         if not Path(self._video_output_dir).is_dir():
             return f"output directory {self._video_output_dir} is not a usable folder"
         if not os.access(self._video_output_dir, os.W_OK):
@@ -602,8 +608,6 @@ class RollBack(UtilityBase):
 
         problem = self._disk_problem()
         if problem:
-            # update() runs at camera rate, so an unguarded warning here fills
-            # the log with 30 identical lines a second
             now = time.monotonic()
             if now - self._idle_logged_at >= 30:
                 self._idle_logged_at = now
@@ -613,8 +617,6 @@ class RollBack(UtilityBase):
         if self._session_dir is None and not self._open_session():
             return False
 
-        # the camera set is seeded from the first tick. cameras that come up or
-        # drop out later are adopted by the worker at the next rotation
         self._cams = sorted(cams)
         self._cams_pending = None
         self._size = (width, height)
@@ -622,9 +624,6 @@ class RollBack(UtilityBase):
         self._stopped = False
         self._last_clean = {}
 
-        # never stack workers: if a previous stop() failed to reap its thread,
-        # join it before starting a replacement (guard against the sentinel
-        # never having been delivered)
         if self._thread is not None and self._thread.is_alive():
             self._thread.join(timeout=2)
 
@@ -633,17 +632,12 @@ class RollBack(UtilityBase):
         return True
 
     def _worker(self):
-        # the writers live entirely inside this thread - opening, rotating and
-        # releasing them here is what keeps rotation from racing the write path
         try:
             self._open_segment()
             while True:
                 item = self._queue.get()
                 if item is None:
                     break
-                # a failure while encoding one tick must not take the thread
-                # down: the recorder would stay _started while silently writing
-                # nothing for the rest of the run
                 try:
                     if self._stem is not None and self._should_rotate():
                         self._close_segment()
@@ -664,27 +658,30 @@ class RollBack(UtilityBase):
 
     def _write_segment(self, item):
         for cam, writer in self._writers.items():
-            clean = self._clean_frame(item["frames"].get(cam), self._size)
-            if clean is None:
-                # a camera with no usable frame this tick still has to produce
-                # one, or its clip ends up a frame shorter than the sidecar and
-                # every later frame is compared against the wrong record
-                clean = self._last_clean.get(cam)
+            try:
+                clean = self._clean_frame(item["frames"].get(cam), self._size)
                 if clean is None:
-                    clean = np.zeros((self._size[1], self._size[0], 3), np.uint8)
-            self._last_clean[cam] = clean
-            writer.write(clean)
+                    clean = self._last_clean.get(cam)
+                    if clean is None:
+                        clean = np.zeros(
+                            (self._size[1], self._size[0], 3), np.uint8
+                        )
+                self._last_clean[cam] = clean
+                writer.write(clean)
+            except Exception:
+                self.logger.exception(
+                    "Rollback could not write frame for camera %s", cam
+                )
+
         self._write_sidecar(item["record"])
 
+    def _clip_fps(self) -> float:
+        return max(self._fps / max(1, self._downsample), 0.1)
+
     def _sidecar_path(self) -> Path:
-        # one sidecar per segment, sharing the stem with the per-camera avis so
-        # _iter_segments can group them back together
         return self._session_dir / f"{self._stem}{_SIDECAR_EXT}"
 
     def _open_sidecar(self):
-        # streamed rather than buffered: the records array is opened here and
-        # each record appended as it is written, so a long segment does not sit
-        # in memory and a crash still leaves the avis playable
         self._sidecar_records = 0
         try:
             handle = open(self._sidecar_path(), "w", encoding="utf-8")
@@ -698,12 +695,14 @@ class RollBack(UtilityBase):
             "session": self._session_name,
             "cams": list(self._cams),
             "started": self._segment_opened_at,
-            "fps": self._fps,
+            "fps": self._clip_fps(),
         }
         try:
             handle.write("{")
             for key, value in header.items():
-                handle.write(f"{json.dumps(key)}: {json.dumps(value, default=str)},")
+                handle.write(
+                    f"{json.dumps(key)}: {json.dumps(value, default=_json_default)},"
+                )
             handle.write('"records": [')
         except OSError as e:
             self.logger.error("Sidecar write failed: %s", e)
@@ -717,11 +716,8 @@ class RollBack(UtilityBase):
         try:
             if self._sidecar_records:
                 self._sidecar.write(",")
-            self._sidecar.write(json.dumps(record, default=str))
+            self._sidecar.write(json.dumps(record, default=_json_default))
             self._sidecar_records += 1
-            # the file is only closed on a clean stop, so a crash would throw
-            # away every buffered record. a periodic flush bounds that loss to
-            # half a second of footage
             if self._sidecar_records % 30 == 0:
                 self._sidecar.flush()
         except OSError as e:
@@ -749,10 +745,6 @@ class RollBack(UtilityBase):
         return (time.time() - self._segment_opened_at) >= self._segment_seconds
 
     def _should_rotate(self) -> bool:
-        # a pending camera set means the segment's cam list no longer matches
-        # what is being recorded, so rotate now rather than waiting out the
-        # timer. an empty set is ignored - that just means every camera dropped
-        # for a tick, and rotating to zero writers would strand the segment
         return self._segment_expired() or bool(self._cams_pending)
 
     def _adopt_pending_cams(self):
@@ -773,15 +765,18 @@ class RollBack(UtilityBase):
         if self._size is None or self._session_dir is None or not self._cams:
             return
 
-        self._enforce_retention()
+        self._schedule_retention()
+
+        self._write_session_meta()
 
         width, height = self._size
         self._stem = self._next_segment_stem()
+        clip_fps = self._clip_fps()
 
         for cam in self._cams:
             path = self._segment_path(cam)
             writer = cv2.VideoWriter(
-                str(path), cv2.VideoWriter_fourcc(*_CODEC), self._fps, (width, height)
+                str(path), cv2.VideoWriter_fourcc(*_CODEC), clip_fps, (width, height)
             )
             if not writer.isOpened():
                 self.logger.error("VideoWriter could not open %s", path)
@@ -790,7 +785,12 @@ class RollBack(UtilityBase):
 
         self._segment_opened_at = time.time()
         self._open_sidecar()
-        self.logger.info("Recording segment %s (%s)", self._stem, ", ".join(self._cams))
+        self.logger.info(
+            "Recording segment %s (%s) at %.2f fps",
+            self._stem,
+            ", ".join(self._cams),
+            clip_fps,
+        )
 
     def _close_segment(self):
         for cam, writer in list(self._writers.items()):
@@ -826,11 +826,6 @@ class RollBack(UtilityBase):
             return
 
         try:
-            # make room by evicting the OLDEST tick: keeping the newest frames
-            # is worth more than keeping the stalest ones when the disk stalls.
-            # task_done() is required here, not just in _stop_recorder - an
-            # unaccounted-for get leaves unfinished_tasks above zero forever
-            # and any join() on the queue never returns
             if self._queue.full():
                 try:
                     self._queue.get_nowait()
@@ -847,12 +842,6 @@ class RollBack(UtilityBase):
         was_started = self._started
         self._stopped = True
 
-        # Leak-proof shutdown: the sentinel can only be read once, so if the
-        # queue is full a put_nowait(None) silently fails and the worker stays
-        # blocked forever (leaking a thread + open VideoWriters). Evict the
-        # OLDEST frame to make room rather than draining the whole backlog -
-        # flushing is bounded by the join below either way, and a shutdown
-        # should not throw away ten seconds of recorded footage.
         if _thread is not None and _thread.is_alive():
             while self._queue.full():
                 try:
@@ -868,12 +857,10 @@ class RollBack(UtilityBase):
             if _thread is not threading.current_thread():
                 _thread.join(timeout=15)
 
-        # the writers are the worker's to release - _close_segment() in its
-        # finally block is what finalises the files
-
         self._started = False
         self._thread = None
         self._cams_pending = None
+        self._join_retention()
 
         if was_started:
             self.logger.info(
@@ -882,100 +869,41 @@ class RollBack(UtilityBase):
                 self._dropped,
             )
 
+    def get_health(self) -> dict:
+        problem = None
+        try:
+            problem = self._disk_problem()
+        except Exception:
+            problem = "could not check the output directory"
 
-class ReplayCompare:
-    # diffs what a replayed run detected against what the sidecar recorded, so a
-    # pipeline or model change can be judged on old footage with no robot. the
-    # sidecar format lives in this module, so the comparison lives here too
-    def __init__(self, session_name: str, out_dir=None):
-        self.logger = logging.getLogger(__name__)
-        self.session_name = str(session_name or "unknown")
-        self._out_dir = Path(out_dir or Path.cwd() / "Outputs")
-        self._frames = []
-        self._per_name = {}
-        self._written = None
-        self._last_i = None
-
-    def add(self, record, detections) -> bool:
-        # record is the sidecar entry the replay camera is serving, detections
-        # is what the pipeline just returned for that same frame
-        if not isinstance(record, dict):
-            return False
-        # --replay-no-loop holds the final frame, so the vision loop keeps
-        # handing back the same record every tick. counting it once is what
-        # stops the frame totals from ballooning on a finished replay
-        index = record.get("i")
-        if index == self._last_i:
-            return False
-        self._last_i = index
-        recorded = [d for d in _serialize_detections(record.get("detections"))]
-        live = _serialize_detections(detections)
-        recorded_names = sorted({str(d.get("name", "unknown")) for d in recorded})
-        live_names = sorted({str(d.get("name", "unknown")) for d in live})
-        self._frames.append(
-            {
-                "i": record.get("i"),
-                "recorded": len(recorded),
-                "live": len(live),
-                "delta": len(live) - len(recorded),
-                "recorded_names": recorded_names,
-                "live_names": live_names,
-            }
-        )
-        for name in set(recorded_names) | set(live_names):
-            bucket = self._per_name.setdefault(
-                name, {"recorded": 0, "live": 0, "matched": 0}
+        if not self._enabled:
+            color = "green"
+            state = (
+                "Recording off - performance profile"
+                if self._disabled_by_profile
+                else "Recording off"
             )
-            in_rec = name in recorded_names
-            in_live = name in live_names
-            bucket["recorded"] += int(in_rec)
-            bucket["live"] += int(in_live)
-            bucket["matched"] += int(in_rec and in_live)
-        return True
+        elif problem:
+            color, state = "red", "Recorder idle"
+        elif self._disk_paused:
+            color, state = "red", "Paused - no disk space"
+        elif self._started:
+            color, state = "green", "Recording"
+        else:
+            color, state = "yellow", "Waiting for a camera"
 
-    def summary(self) -> dict:
-        frames = len(self._frames)
-        rec_total = sum(f["recorded"] for f in self._frames)
-        live_total = sum(f["live"] for f in self._frames)
-        differing = sum(1 for f in self._frames if f["delta"])
+        metrics = [
+            {"label": "Session", "value": self._session_name or "--"},
+            {"label": "Frames", "value": str(self._frame_counter)},
+            {"label": "Dropped", "value": str(self._dropped)},
+            {"label": "Cameras", "value": ", ".join(self._cams) or "--"},
+        ]
+        if problem:
+            metrics.append({"label": "Disk", "value": problem})
+
         return {
-            "session": self.session_name,
-            "frames": frames,
-            "frames_differing": differing,
-            "recorded_total": rec_total,
-            "live_total": live_total,
-            "mean_recorded": round(rec_total / frames, 3) if frames else 0.0,
-            "mean_live": round(live_total / frames, 3) if frames else 0.0,
-            "mean_abs_delta": (
-                round(sum(abs(f["delta"]) for f in self._frames) / frames, 3)
-                if frames
-                else 0.0
-            ),
-            "per_name": self._per_name,
+            "color": color,
+            "state": state,
+            "metrics": metrics,
         }
 
-    def finish(self):
-        # one json per replay, next to the other Outputs artifacts. nothing is
-        # written when the replay produced no comparable frames
-        if not self._frames or self._written is not None:
-            return self._written
-        stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-        target = self._out_dir / f"replay_{self.session_name}_{stamp}.json"
-        try:
-            self._out_dir.mkdir(parents=True, exist_ok=True)
-            target.write_text(
-                json.dumps(
-                    {
-                        "generated": time.time(),
-                        "summary": self.summary(),
-                        "frames": self._frames,
-                    },
-                    indent=2,
-                )
-            )
-        except OSError as e:
-            self.logger.error("Could not write replay comparison %s: %s", target, e)
-            return None
-        self._written = target
-        self.logger.info("Replay comparison written to %s", target)
-        return target

@@ -5,6 +5,7 @@
   let lost = false;
   let awaitingRuntime = null;
   let restartButton = null;
+  const reasons = new Set();
 
   function setRestartLabel(button, text) {
     const label = button.querySelector?.('[data-restart-label]') || button;
@@ -14,6 +15,7 @@
   function clearConnection() {
     const recovered = lost;
     lost = false;
+    reasons.clear();
     document.querySelectorAll('.conn-overlay').forEach(element => element.remove());
     overlay = null;
     document.body.classList.remove('connection-lost');
@@ -36,8 +38,16 @@
     }
   }
 
+  function clearIfHealthy() {
+    if (reasons.size === 0 && !awaitingRuntime) clearConnection();
+  }
+
+  function needsRuntimeProbe() {
+    return awaitingRuntime !== null || reasons.has('generic');
+  }
+
   async function probe() {
-    if (probing || !lost) return;
+    if (probing || !needsRuntimeProbe()) return;
     probing = true;
     try {
       const response = await fetch('/api/runtime', {
@@ -46,18 +56,24 @@
       if (!response.ok) throw new Error('Unavailable');
       const runtime = await response.json();
       if (!runtime.runtime_id || runtime.restarting || runtime.runtime_id === awaitingRuntime) return;
-      awaitingRuntime = null;
-      clearConnection();
+      if (awaitingRuntime) {
+        awaitingRuntime = null;
+        reasons.delete('restart');
+      } else {
+        reasons.delete('generic');
+      }
+      clearIfHealthy();
     } catch (_) {
       // A failed probe keeps the overlay visible and retries independently
       // of each page's SSE, polling, and video connection state.
     } finally {
       probing = false;
-      if (lost) retryTimer = setTimeout(probe, 1500);
+      if (needsRuntimeProbe()) retryTimer = setTimeout(probe, 1500);
     }
   }
 
-  window.connLost = () => {
+  window.connLost = (title, subtitle, reason) => {
+    reasons.add(reason || 'generic');
     lost = true;
     document.body.classList.add('connection-lost');
     if (!overlay) {
@@ -67,11 +83,22 @@
       overlay.innerHTML = '<div class="conn-overlay-content"><div class="conn-overlay-title">Connection Lost</div><div class="conn-overlay-subtitle">Reconnecting…</div></div>';
       document.body.appendChild(overlay);
     }
+    if (typeof overlay.querySelector === 'function') {
+      const titleElement = overlay.querySelector('.conn-overlay-title');
+      const subtitleElement = overlay.querySelector('.conn-overlay-subtitle');
+      if (title && titleElement) titleElement.textContent = title;
+      if (subtitle && subtitleElement) {
+        const dotted = window.ispyDottedTextHTML?.(subtitle);
+        if (dotted) subtitleElement.innerHTML = dotted;
+        else subtitleElement.textContent = subtitle;
+      }
+    }
     overlay.classList.add('visible');
-    if (!probing && !retryTimer) probe();
+    if (needsRuntimeProbe() && !probing && !retryTimer) probe();
   };
-  window.connOk = () => {
-    if (!awaitingRuntime) clearConnection();
+  window.connOk = reason => {
+    reasons.delete(reason || 'generic');
+    clearIfHealthy();
   };
   window.connTracker = (threshold = 2) => {
     let failures = 0;
@@ -93,7 +120,7 @@
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || 'Restart failed');
       awaitingRuntime = result.runtime_id;
-      window.connLost();
+      window.connLost('iSpy is restarting', 'This page reconnects automatically.', 'restart');
     } catch (error) {
       button.disabled = false;
       setRestartLabel(button, 'Restart iSpy');

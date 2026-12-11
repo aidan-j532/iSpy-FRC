@@ -152,6 +152,7 @@ class UltralyticsRemovalTests(unittest.TestCase):
         self.assertEqual(model.nc, 80)
 
 
+@requires_torch
 class PoseModelRegressionTests(unittest.TestCase):
     """_default_pose.pt loads, infers, and returns keypoints.
 
@@ -190,6 +191,9 @@ class PoseModelRegressionTests(unittest.TestCase):
         self.assertEqual(kd.ndim, 3)
         self.assertEqual(kd.shape[1:], (17, 3))
         self.assertEqual(len(r.boxes), kd.shape[0])
+        # the eager decode sigmoids keypoint confidence, matching Ultralytics
+        self.assertTrue(bool((kd[..., 2] >= 0).all()))
+        self.assertTrue(bool((kd[..., 2] <= 1).all()))
 
     def test_pose_pt_keypoint_values_are_finite(self):
         register_shim()

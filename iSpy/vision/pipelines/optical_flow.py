@@ -4,17 +4,14 @@ import math
 import numpy as np
 import time
 
+from iSpy import units as unit_packs
 from iSpy.vision.pipelines.base import VisionPipeline
 from iSpy.config.iSpyConfig import iSpyConfig, iSpyCameraConfig
 from iSpy.vision.Object import Object
 
-
 class OpticalFlowPipeline(VisionPipeline):
     plugin_name = "optical_flow"
     beta = True
-    # velocity scale comes from the camera FOV (self.fov). The known-object
-    # focal/FOV wizard writes it directly, and the ChArUco intrinsics step also
-    # derives it (derive_fov_from_intrinsics), so both calibration tabs apply.
     calibration_sections = ["charuco", "focal"]
 
     @classmethod
@@ -105,14 +102,15 @@ class OpticalFlowPipeline(VisionPipeline):
         self.logger = logging.getLogger(__name__)
         self.config = camera_config
 
-        self.subsystem = camera_config.get("subsystem", "field")
-        self.camera_pitch_angle = camera_config.get("pitch", 0.0)
         _pos_unit = config.get("unit", "frc")
-        from iSpy.config.iSpyConfig import unit_to_inches
-
-        # 'height' is the single mount-height field (matches other pipelines);
-        # legacy 'z' is deprecated and ignored
-        self.camera_height = unit_to_inches(camera_config.get("height", 0.0), _pos_unit)
+        _native_x, _native_y, self.camera_height = (
+            unit_packs.native_point_from_published_input(
+                (0.0, 0.0, camera_config.get("height", 0.0)), _pos_unit
+            )
+        )
+        _native_yaw, self.camera_pitch_angle = unit_packs.native_camera_angles(
+            _pos_unit, 0.0, camera_config.get("pitch", 0.0)
+        )
         _legacy_z = camera_config.get("z")
         if _legacy_z not in (None, 0, 0.0):
             self.logger.warning(
@@ -126,17 +124,7 @@ class OpticalFlowPipeline(VisionPipeline):
         self.grayscale = camera_config.get("grayscale", False)
 
         self.unit = config.get("unit", "meter")
-        self.conversions = {
-            "meter": 0.0254,
-            "meters": 0.0254,
-            "inch": 1.0,
-            "inches": 1.0,
-            "foot": 1 / 12,
-            "feet": 1 / 12,
-            "centimeter": 2.54,
-            "centimeters": 2.54,
-            "frc": 0.0254,
-        }
+        self.conversions = unit_packs.output_conversions()
 
         super().__init__(camera_config, (640, 480), self.grayscale)
 
@@ -171,17 +159,7 @@ class OpticalFlowPipeline(VisionPipeline):
         return max(float(self._setting("nominal_range", 60)), 1.0)
 
     def _unit_label(self) -> str:
-        return {
-            "meter": "m/s",
-            "meters": "m/s",
-            "frc": "m/s",
-            "inch": "in/s",
-            "inches": "in/s",
-            "foot": "ft/s",
-            "feet": "ft/s",
-            "centimeter": "cm/s",
-            "centimeters": "cm/s",
-        }.get(self.unit, self.unit + "/s")
+        return unit_packs.unit_speed_label(self.unit)
 
     def _flow_measure(self, frame):
         gray = (
@@ -255,7 +233,6 @@ class OpticalFlowPipeline(VisionPipeline):
             viz = {"kind": "lk", "arrows": arrows, "points": points, "scale": scale}
             return dx / scale, dy / scale, coverage, viz
 
-        # farneback (dense)
         win = max(3, int(self._setting("win_size", 15)))
         flow = cv2.calcOpticalFlowFarneback(
             prev,
@@ -334,8 +311,6 @@ class OpticalFlowPipeline(VisionPipeline):
 
         rng = self._range_inches()
         k = rng / f if f > 1 else 0.0
-        # robot +X is right, +Y is forward; ground features moving down the
-        # image (positive dy) mean forward motion, leftward flow means rightward motion
         vx = -dx_px * k * fps * scale
         vy = dy_px * k * fps * scale
         mag_px = math.hypot(dx_px, dy_px)
@@ -380,8 +355,6 @@ class OpticalFlowPipeline(VisionPipeline):
         )
         self._last_objects = [obj] if mag_px > 0.05 else []
         return self._last_objects, frame
-
-    # visualization (called by the run loop after run())
 
     def plot(self, frame):
         if frame is None:
@@ -485,7 +458,6 @@ class OpticalFlowPipeline(VisionPipeline):
             (230, 230, 230),
         )
 
-        # confidence bar
         conf = float(np.clip(motion.get("confidence", 0.0), 0.0, 1.0))
         bw = int((panel_w - 24) * conf)
         cv2.rectangle(
@@ -509,10 +481,6 @@ class OpticalFlowPipeline(VisionPipeline):
         )
         text(4, f"CONF {conf * 100:.0f}%", (230, 230, 230))
 
-    def get_data_for_subsystem(self, target: str):
-        if getattr(self, "subsystem", "field") != target:
-            return None
-        return self._last_objects
 
     def get_motion(self) -> dict:
         return dict(self._last_motion)
@@ -530,3 +498,4 @@ class OpticalFlowPipeline(VisionPipeline):
 
     def destroy(self):
         super().destroy()
+

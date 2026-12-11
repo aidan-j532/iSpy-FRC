@@ -3,9 +3,10 @@ import logging
 import ntcore
 import dataclasses
 import wpiutil.wpistruct
-from wpimath.geometry import Pose2d
-from iSpy.plugins.bases import UtilityBase
-
+from wpimath.geometry import Pose2d, Rotation2d
+from iSpy import units as unit_packs
+from iSpy.plugins.bases import UtilityBase, TransformProvider
+from iSpy.vision.transforms import transform_2d
 
 @wpiutil.wpistruct.make_wpistruct(name="Object")
 @dataclasses.dataclass
@@ -17,10 +18,6 @@ class ObjectStruct:
     pitch: float = 0.0
     yaw: float = 0.0
 
-
-# vision_data is raw json - one string topic holding the full Object.to_dict()
-# list. every pipeline flattens to the same keys so the robot just picks what it
-# wants by name/vis_type. struct[] is still there for back-compat
 DEFAULT_PUBLISH = [
     {"name": "fps", "data_type": "number", "source": "fps", "nt_topic": "fps"},
     {
@@ -49,9 +46,9 @@ DEFAULT_PUBLISH = [
     },
 ]
 
-
-class NetworkTableHandler(UtilityBase):
+class NetworkTableHandler(UtilityBase, TransformProvider):
     plugin_name = "FRC/network_table_handler"
+    disabled_in_replay = True
 
     @classmethod
     def get_breakdown_parts(cls) -> dict:
@@ -114,15 +111,11 @@ class NetworkTableHandler(UtilityBase):
     def __init__(self, context: dict):
         super().__init__(context)
         self.logger = logging.getLogger(__name__)
-        self._replay_warned = False
 
         ip = self.config.get("network_tables_ip", "10.0.0.2")
         self.inst = ntcore.NetworkTableInstance.getDefault()
         self.inst.setServer(ip)
         self.inst.startClient4("iSpy")
-        # startClient4 connects asynchronously in the background - never block
-        # boot for up to 15s waiting on a robot that may be off. connect state
-        # is reported transitionally from update() instead.
         self._conn_state = None
         self.logger.info(
             "NetworkTables client started (server %s) - connecting in the background.",
@@ -135,6 +128,14 @@ class NetworkTableHandler(UtilityBase):
 
     def isConnected(self) -> bool:
         return self.inst.isConnected()
+
+    def _unit(self) -> str:
+        if self.global_config is None:
+            return "frc"
+        try:
+            return self.global_config.get("unit", "frc")
+        except Exception:
+            return "frc"
 
     def get_health(self) -> dict:
         connected = self.isConnected()
@@ -173,26 +174,57 @@ class NetworkTableHandler(UtilityBase):
                 self._subscribers[sub_key] = table.getStructTopic(
                     "Robot", Pose2d
                 ).subscribe(Pose2d())
-            return self._subscribers[sub_key].get()
+            pose = self._subscribers[sub_key].get()
+            if isinstance(pose, Pose2d):
+                return Pose2d(
+                    -pose.Y(),
+                    pose.X(),
+                    Rotation2d(-pose.rotation().radians()),
+                )
+            return pose
         except Exception as e:
             self.logger.error("Failed to get robot pose: %s", e)
             return Pose2d()
 
-    def _replay_mode(self) -> bool:
+    def _has_trackers(self) -> bool:
         vision = self.context.get("vision_instance")
-        return bool(vision is not None and getattr(vision, "replay_mode", False))
+        if vision is None:
+            return False
+        if getattr(vision, "trackers", None):
+            return True
+        camera_trackers = getattr(vision, "camera_trackers", None) or {}
+        return any(bool(items) for items in camera_trackers.values())
+
+    def transform_detections(self, detections):
+        # Without a tracker, detections stay robot-relative so the robot can
+        # apply its own odometry. Trackers maintain fields in field space, so
+        # only then are detections published in the field frame.
+        if not self.isConnected() or not self._has_trackers():
+            return detections
+        pose = self.get_robot_pose()
+        if not isinstance(pose, Pose2d):
+            return detections
+        tx = pose.X()
+        ty = pose.Y()
+        yaw = pose.rotation().radians()
+        for det in (detections or []):
+            if hasattr(det, "x"):
+                transform_2d(det, tx, ty, 0.0, 0.0, 0.0, yaw)
+        return detections
+
+    def get_reference_pose(self):
+        if not self.isConnected():
+            return None
+        pose = self.get_robot_pose()
+        if not isinstance(pose, Pose2d):
+            return None
+        return {
+            "x": float(pose.X()),
+            "y": float(pose.Y()),
+            "heading": float(pose.rotation().radians()),
+        }
 
     def update(self, frame_data: dict):
-        # a replayed run must never write to a robot that happens to be on the
-        # same network - the recorded values would look like real commands
-        if self._replay_mode():
-            if not self._replay_warned:
-                self._replay_warned = True
-                self.logger.warning(
-                    "REPLAY MODE: NetworkTables publishing is disabled so a "
-                    "recording cannot drive a real robot."
-                )
-            return
 
         self._log_connection_state()
         if not self.isConnected():
@@ -204,12 +236,6 @@ class NetworkTableHandler(UtilityBase):
 
         for entry in publish_entries:
             self._publish_entry(entry, frame_data)
-
-        cameras = frame_data.get("cameras", [])
-        for cam in cameras:
-            hopper = cam.get_data_for_subsystem("hopper")
-            if hopper is not None:
-                self._send_boolean(hopper, "hopper_sees_object", "VisionData")
 
         self.inst.flush()
         self._update_viewer_overlay(frame_data)
@@ -285,7 +311,12 @@ class NetworkTableHandler(UtilityBase):
 
     def _resolve_source(self, source: str, frame_data: dict):
         if source == "detections":
-            return frame_data.get("detections", [])
+            # Detections stay in the native frame inside iSpy; NetworkTables
+            # consumers get them in the active pack's published frame.
+            return [
+                unit_packs.published_detection(detection, self._unit())
+                for detection in (frame_data.get("detections", []) or [])
+            ]
 
         parts = source.split(".")
         obj = frame_data
@@ -295,8 +326,6 @@ class NetworkTableHandler(UtilityBase):
             else:
                 return None
         return obj
-
-    # internal helpers
 
     def _get_table(self, table_name: str):
         if table_name not in self._tables:
@@ -345,29 +374,41 @@ class NetworkTableHandler(UtilityBase):
     def _send_boolean(self, value: bool, data_name: str, table_name: str):
         self._send_data(value, data_name, table_name)
 
-    # viewer overlay
-
     def _update_viewer_overlay(self, frame_data: dict):
         if self._viewer is None:
             return
-        pose = frame_data.get("robot_pose")
+        pose = frame_data.get("reference_pose")
         if not pose or not isinstance(pose, dict):
             return
+        unit = self._unit()
+        # get_robot_pose() is native; the viewer consumes published coords.
+        # The pose arrives in meters, so scale after the frame conversion.
+        native_x, native_y, native_z = pose["x"], pose["y"], 0.15
+        pub_x, pub_y, pub_z = unit_packs.published_point_from_native(
+            (native_x, native_y, native_z), unit
+        )
+        scale = unit_packs.meters_to_output(unit)
+        x, y, z = pub_x * scale, pub_y * scale, pub_z * scale
         self._viewer.add_overlay(
             "robot",
             {
-                "type": "box",
-                "x": pose["x"],
-                "y": pose["y"],
-                "z": 0.15,
+                "type": "robot",
+                "x": x,
+                "y": y,
+                "z": z,
                 "roll": 0,
                 "pitch": 0,
-                "yaw": pose["heading"],
+                "yaw": unit_packs.published_heading_from_native(pose["heading"], unit),
                 "color": "#4c8bf5",
                 "label": "Robot",
-                "data": {"width": 0.76, "height": 0.30, "depth": 0.69},
+                "data": {
+                    "width": 0.76 * scale,
+                    "height": 0.30 * scale,
+                    "depth": 0.69 * scale,
+                },
             },
         )
 
     def stop(self):
         pass
+

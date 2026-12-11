@@ -2,12 +2,42 @@ from flask import jsonify, request, Response
 from iSpy.web.Backend.WebModule import WebModule
 
 _HTML = """<!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="theme-color" content="#0d1117">
-  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+  <meta name="theme-color" content="#e35205">
+  <script>
+    (function () {
+      var KEY = "ispy-theme";
+      function normalize(theme) { return theme === "dark" ? "dark" : "light"; }
+      function apply(theme) {
+        theme = normalize(theme);
+        document.documentElement.setAttribute("data-theme", theme);
+        var meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) meta.setAttribute("content", theme === "dark" ? "#0a0a0a" : "#e35205");
+        document.dispatchEvent(new CustomEvent("ispy:theme", { detail: { theme: theme } }));
+      }
+      function get() {
+        try { return normalize(localStorage.getItem(KEY)); } catch (e) { return "light"; }
+      }
+      window.ispyTheme = {
+        key: KEY,
+        get: get,
+        apply: apply,
+        set: function (theme) {
+          theme = normalize(theme);
+          try { localStorage.setItem(KEY, theme); } catch (e) {}
+          apply(theme);
+        }
+      };
+      apply(get());
+      window.addEventListener("storage", function (e) {
+        if (e.key === KEY) apply(e.newValue);
+      });
+    })();
+  </script>
+  <link rel="icon" type="image/x-icon" href="/static/favicon.ico">
   <title>iSpy Setup</title>
   <link rel="stylesheet" href="/static/css/design.css">
   <style>
@@ -50,10 +80,6 @@ _HTML = """<!DOCTYPE html>
         <label class="form-label" for="cam_source">Camera source (index or path)</label>
         <input id="cam_source" class="form-input" value="0">
       </div>
-      <div class="form-row">
-        <label class="form-label" for="cam_subsystem">Subsystem</label>
-        <input id="cam_subsystem" class="form-input" value="field">
-      </div>
     </div>
 
     <div class="settings-section">
@@ -61,10 +87,7 @@ _HTML = """<!DOCTYPE html>
       <div class="form-row">
         <label class="form-label" for="unit">Unit</label>
         <select id="unit" class="form-input">
-          <option value="frc">FRC (meters)</option>
-          <option>meter</option>
-          <option>inch</option>
-          <option>foot</option>
+          <option value="frc">Loading units...</option>
         </select>
       </div>
     </div>
@@ -94,6 +117,25 @@ _HTML = """<!DOCTYPE html>
 <script>
 const $ = id => document.getElementById(id);
 
+async function loadUnits() {
+  try {
+    const d = await fetch('/api/units').then(r => r.json());
+    const sel = $('unit');
+    if (!sel || !d.packs || !d.packs.length) return;
+    sel.innerHTML = '';
+    for (const p of d.packs) {
+      const o = document.createElement('option');
+      o.value = p.key;
+      const input = (p.labels && p.labels.input) || p.input_unit;
+      const output = (p.labels && p.labels.output) || p.output_unit;
+      o.textContent = `${p.name} (${input} in -> ${output} out)`;
+      sel.appendChild(o);
+    }
+    if (d.active) sel.value = d.active;
+  } catch (_) {}
+}
+loadUnits();
+
 function syncNtRow() {
   $('nt-ip-row').style.display = $('use_nt').value === 'true' ? '' : 'none';
 }
@@ -114,9 +156,8 @@ async function go() {
       [$('cam_name').value]: {
         name: $('cam_name').value,
         source: isNaN($('cam_source').value) ? $('cam_source').value : Number($('cam_source').value),
-        subsystem: $('cam_subsystem').value,
         pipeline: {name: 'object_detection', settings: {}},
-        yaw: 0, pitch: 0, height: 1.0, x: 0, y: 0,
+        yaw: 0, pitch: 0, height: 0, x: 0, y: 0,
         calibration: {distance: 0, game_piece_size: 0, size: 0, fov: 0}
       }
     }
@@ -145,7 +186,6 @@ async function go() {
 </body>
 </html>"""
 
-
 class SetupWizardModule(WebModule):
     plugin_name = "setup_wizard"
 
@@ -163,9 +203,6 @@ class SetupWizardModule(WebModule):
             config = self.context["config"]
             if "unit" in data:
                 config.set("unit", data["unit"])
-            # legacy wizard payloads had use_network_tables / network_tables_ip as
-            # top-level keys. NetworkTables is now an add-on - enabling it
-            # just means the FRC/network_table_handler utility is in the config
             if "use_network_tables" in data or "network_tables_ip" in data:
                 if data.get("use_network_tables"):
                     config.update_addon_settings(
@@ -186,8 +223,6 @@ class SetupWizardModule(WebModule):
                         "utilities", "FRC/network_table_handler", save=False
                     )
             config.set("camera_configs", data["camera_configs"])
-            # normalize entries (nested pipeline layout, default vision_model
-            # for model-backed pipelines) so the first run is valid
             from iSpy.config.iSpyConfig import ensure_camera_entries_ready
 
             ensure_camera_entries_ready(config.get("camera_configs", {}))

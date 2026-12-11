@@ -1,5 +1,6 @@
 import json
 import logging
+import os
 import socket
 import threading
 import time
@@ -7,38 +8,84 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
-COMMANDS = ("PAUSE", "RESUME", "SHUTDOWN")
+COMMANDS = (
+    "PAUSE",
+    "RESUME",
+    "SHUTDOWN",
+    "RELEASE_PORT",
+    "RESTART",
+    "STOP",
+    "START",
+)
 
 _STATE_RELATIVE = Path("Outputs") / "service_state.json"
-
+_RUN_DIR = Path(".ispy-run")
+_SUPERVISOR_STATE = _RUN_DIR / "supervisor_state.json"
+_CHILD_STATE = _RUN_DIR / "child_state.json"
 
 def state_file_path() -> Path:
     return Path.cwd() / _STATE_RELATIVE
 
+def supervisor_state_file_path() -> Path:
+    return Path.cwd() / _SUPERVISOR_STATE
 
-def read_service_state() -> dict:
+def child_state_file_path() -> Path:
+    return Path.cwd() / _CHILD_STATE
+
+def _read_json(path: Path) -> dict:
     try:
-        return json.loads(state_file_path().read_text())
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
     except Exception:
         return {}
 
-
-def update_service_state(**fields) -> None:
-    path = state_file_path()
+def _write_json(path: Path, state: dict) -> None:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        state = read_service_state()
-        state.update(fields)
-        tmp = path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(state))
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_text(json.dumps(state), encoding="utf-8")
         tmp.replace(path)
     except Exception:
-        logger.debug("Failed to update service state file", exc_info=True)
+        logger.debug("Failed to write state file %s", path, exc_info=True)
 
+def read_service_state() -> dict:
+    return _read_json(state_file_path())
+
+def read_supervisor_state() -> dict:
+    return _read_json(supervisor_state_file_path())
+
+def read_child_state() -> dict:
+    return _read_json(child_state_file_path())
+
+def update_supervisor_state(**fields) -> None:
+    path = supervisor_state_file_path()
+    state = _read_json(path)
+    state.update(fields)
+    _write_json(path, state)
+
+def clear_child_state() -> None:
+    try:
+        child_state_file_path().unlink()
+    except OSError:
+        pass
+
+def update_service_state(**fields) -> None:
+    fields = dict(fields)
+    path = state_file_path()
+    state = _read_json(path)
+    child_path = child_state_file_path()
+    child = _read_json(child_path)
+    if "pid" not in fields and not state.get("pid") and not child.get("pid"):
+        fields["pid"] = os.getpid()
+    state.update(fields)
+    _write_json(path, state)
+    child.update(fields)
+    _write_json(child_path, child)
 
 class ControlServer:
-    def __init__(self, handlers: dict[str, callable]):
+    def __init__(self, handlers: dict[str, callable], state_updater=None):
         self._handlers = handlers
+        self._state_updater = state_updater or update_service_state
         self._server: socket.socket | None = None
         self._thread: threading.Thread | None = None
         self.port: int | None = None
@@ -48,7 +95,7 @@ class ControlServer:
             return self.port
         srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        srv.bind(("127.0.0.1", 0))  # ephemeral port - no clashes
+        srv.bind(("127.0.0.1", 0))
         srv.listen(2)
         srv.settimeout(0.5)
         self._server = srv
@@ -57,7 +104,7 @@ class ControlServer:
             target=self._serve, daemon=True, name="control-channel"
         )
         self._thread.start()
-        update_service_state(control_port=self.port)
+        self._state_updater(control_port=self.port)
         logger.info("Control channel listening on 127.0.0.1:%d", self.port)
         return self.port
 
@@ -68,7 +115,7 @@ class ControlServer:
                 srv.close()
             except OSError:
                 pass
-        update_service_state(control_port=None)
+        self._state_updater(control_port=None)
         thread, self._thread = self._thread, None
         if thread is not None and thread is not threading.current_thread():
             thread.join(timeout=2)
@@ -116,7 +163,6 @@ class ControlServer:
             except OSError:
                 pass
 
-
 def send_command(cmd: str, port: int, timeout: float = 3.0) -> tuple[bool, str]:
     cmd = cmd.strip().upper()
     if cmd not in COMMANDS:
@@ -138,7 +184,6 @@ def send_command(cmd: str, port: int, timeout: float = 3.0) -> tuple[bool, str]:
         return True, ""
     return False, reply_text or "no response"
 
-
 class SupervisorControlClient:
     def __init__(self, stale_after_s: float = 30.0):
         self._stale_after_s = stale_after_s
@@ -146,8 +191,6 @@ class SupervisorControlClient:
         self._cache_time = 0.0
 
     def _port(self) -> int | None:
-        # short cache so stop()/pause()/resume() bursts don't re-read the file,
-        # but still fresh enough to notice the child publishing its port
         if (
             self._cached_port is None
             or time.monotonic() - self._cache_time > self._stale_after_s
@@ -166,7 +209,11 @@ class SupervisorControlClient:
             return False, "not running"
         ok, detail = send_command(cmd, port)
         if not ok:
-            # connection refused / reset -> the published port is stale;
-            # forget it so the next attempt re-reads the state file
             self.invalidate()
         return ok, detail
+
+def send_supervisor_command(cmd: str, timeout: float = 3.0) -> tuple[bool, str]:
+    port = read_supervisor_state().get("control_port")
+    if not isinstance(port, int):
+        return False, "supervisor not running"
+    return send_command(cmd, port, timeout=timeout)

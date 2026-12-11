@@ -16,6 +16,8 @@ class TestUncalibratedPreview(unittest.TestCase):
         self.camera._gate_uncalibrated = MagicMock(return_value=([], self.frame))
         self.camera._optimization_requested = MagicMock(return_value=False)
         self.camera.model = object()
+        self.camera.config = MagicMock()
+        self.camera.config.get_pipeline_setting.return_value = {}
         self.camera.get_yolo_data = MagicMock(return_value=(object(), self.annotated))
         self.camera._box_to_object = MagicMock()
 
@@ -25,7 +27,7 @@ class TestUncalibratedPreview(unittest.TestCase):
         self.assertIs(frame, self.annotated)
         self.assertEqual(objects, [])
         self.camera._box_to_object.assert_not_called()
-        self.assertFalse(self.camera._is_processable())
+        self.assertTrue(self.camera._is_processable())
 
     def test_unavailable_model_does_not_run_inference(self):
         self.camera.model = None

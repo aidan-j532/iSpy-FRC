@@ -2,6 +2,7 @@ import atexit
 from collections import deque
 import logging
 import platform
+import re
 import subprocess
 import threading
 import time
@@ -20,21 +21,16 @@ _ASSETS_DIR = _PACKAGE_ROOT.parents[1] / "assets"
 try:
     cv2.setLogLevel(cv2.utils.logging.LOG_LEVEL_ERROR)
 except AttributeError:
-    # Older OpenCV versions don't have setLogLevel
     pass
-
 
 class CameraOpenTimeout(ValueError):
     pass
 
-
-# a missing or wedged camera retries every few seconds and each abandoned thread
-# lingers until the driver returns, so without a cap they pile up unbounded. the
-# slot frees only when the worker actually exits
 _OPEN_WORKER_MAX = 4
 _open_worker_guard = threading.Lock()
 _open_worker_live = 0
 
+_V4L2_SIZE_RE = re.compile(r"Width/Height\s*:\s*(\d+)\s*/\s*(\d+)")
 
 class CameraBase:
     camera_type = "generic"
@@ -42,10 +38,8 @@ class CameraBase:
     _PLACEHOLDER_W = 640
     _PLACEHOLDER_H = 480
 
-    # first-frame timeout (MSMF is slow to start)
     _STREAM_START_TIMEOUT = 1.5
 
-    # max time cv2.VideoCapture() can block before we give up
     _CAP_OPEN_TIMEOUT = 15.0
 
     _READ_RETRY_DELAY = 0.05
@@ -54,16 +48,10 @@ class CameraBase:
 
     _CALIBRATION_HEARTBEAT_TIMEOUT = 10.0
 
-    # how long to wait between reconnect attempts when the device is missing
     _RECONNECT_RETRY_DELAY = 3.0
-    # poll `stopped` at most every this long while sleeping so a leaked reader
-    # never keeps polling a bogus source (e.g. /dev/video99) through interpreter
-    # shutdown and races native (RKNN/OpenCV) teardown.
     _RECONNECT_POLL_S = 0.05
-    # warn about the missing device at most every N attempts (~30s)
     _RECONNECT_WARN_EVERY = 10
 
-    # reported frame age while the device is missing (JSON-safe "very stale")
     _DISCONNECTED_AGE_S = 1e6
 
     @staticmethod
@@ -83,6 +71,10 @@ class CameraBase:
     def discover(cls, claimed_sources: set | None = None) -> list[dict]:
         return []
 
+    @classmethod
+    def get_available_sources(cls, claimed_sources: set | None = None) -> list[dict]:
+        return cls.discover(claimed_sources=claimed_sources)
+
     def __init__(
         self,
         camera_config,
@@ -91,6 +83,7 @@ class CameraBase:
         **kwargs,
     ):
         self.logger = logging.getLogger(__name__)
+        self._camera_config = camera_config
 
         if input_size is None:
             input_size = (self._PLACEHOLDER_W, self._PLACEHOLDER_H)
@@ -98,15 +91,43 @@ class CameraBase:
         self.grayscale = bool(grayscale)
         self._cap_w = input_size[0]
         self._cap_h = input_size[1]
+        self._negotiated_capture_size = None
         from iSpy.vision.Cameras.capture_rate import capture_rate
 
-        self.requested_capture_fps = capture_rate(camera_config.get("capture_fps", 30))
+        capture_fps = camera_config.get("capture_fps", 0)
+        if (
+            not isinstance(capture_fps, bool)
+            and isinstance(capture_fps, (int, float))
+            and capture_fps == 0
+        ):
+            legacy_fps_cap = camera_config.get("fps_cap", 0)
+            if (
+                not isinstance(legacy_fps_cap, bool)
+                and isinstance(legacy_fps_cap, (int, float))
+                and 1 <= legacy_fps_cap <= 240
+                and int(legacy_fps_cap) == legacy_fps_cap
+            ):
+                capture_fps = legacy_fps_cap
+            else:
+                capture_fps = 0
+        if isinstance(capture_fps, bool):
+            self.requested_capture_fps = capture_rate(capture_fps)
+        elif capture_fps == 0:
+            self.requested_capture_fps = 0
+        else:
+            self.requested_capture_fps = capture_rate(capture_fps)
         self.negotiated_capture_fps = None
+        self._capture_fps = self.requested_capture_fps
         self._capture_timestamps = deque(maxlen=120)
         from iSpy.vision.label_style import label_text_scale
+
         self.label_text_scale = label_text_scale(camera_config.get("label_text_scale", 1.0))
 
         self.source = camera_config["source"]
+        # Discovery and JSON configs can carry a device index as a string.
+        # OpenCV treats string sources as filenames, so restore the int form.
+        if isinstance(self.source, str) and self.source.isdigit():
+            self.source = int(self.source)
 
         self._is_url_source = isinstance(self.source, str) and "://" in self.source
 
@@ -163,8 +184,6 @@ class CameraBase:
                 self._open_camera()
                 self._connected = True
             except Exception as exc:
-                # Don't fall back to a static image forever - stay in camera
-                # mode and keep searching for the device in the reader thread.
                 self.logger.warning(
                     "Camera source '%s' could not be opened (%s) - showing "
                     "placeholder and searching for the device in the background.",
@@ -185,7 +204,6 @@ class CameraBase:
                 atexit.register(self.destroy)
             except Exception:
                 pass
-
 
     def _open_capture(self, extra_backends: bool = False, prefer_dshow: bool = False):
         if self._is_url_source:
@@ -245,14 +263,6 @@ class CameraBase:
             )
         holder = {"cap": None, "error": None, "abandoned": False}
 
-        with _open_worker_guard:
-            if _open_worker_live >= _OPEN_WORKER_MAX:
-                raise CameraOpenTimeout(
-                    f"Camera {self.source}: too many capture opens are hung "
-                    "(driver wedged?) - deferring this retry until one exits."
-                )
-            _open_worker_live += 1
-
         def _worker():
             global _open_worker_live
             try:
@@ -282,6 +292,13 @@ class CameraBase:
             daemon=True,
             name=f"CapOpen-{self.source}-{backend}",
         )
+        with _open_worker_guard:
+            if _open_worker_live >= _OPEN_WORKER_MAX:
+                raise CameraOpenTimeout(
+                    f"Camera {self.source}: too many capture opens are hung "
+                    "(driver wedged?) - deferring this retry until one exits."
+                )
+            _open_worker_live += 1
         try:
             opener.start()
         except Exception:
@@ -322,9 +339,15 @@ class CameraBase:
         deadline = time.perf_counter() + timeout
         while time.perf_counter() < deadline:
             try:
+                ret, frame = cap.read()
+                if ret and frame is not None and frame.size > 0 and frame.max() >= 1:
+                    return True
+            except Exception:
+                pass
+            try:
                 if cap.grab():
                     ok, frame = cap.retrieve()
-                    if ok and frame is not None and frame.max() >= 1:
+                    if ok and frame is not None and frame.size > 0 and frame.max() >= 1:
                         return True
             except Exception:
                 pass
@@ -336,55 +359,62 @@ class CameraBase:
             return
         is_windows = platform.system() == "Windows"
         is_linux = platform.system() == "Linux"
-        requested_fps = getattr(self, "requested_capture_fps", 30)
+        requested_fps = getattr(
+            self, "requested_capture_fps", getattr(self, "_capture_fps", 0)
+        )
         native_fps = None
+        cap_w, cap_h = getattr(self, "_negotiated_capture_size", None) or (
+            self._cap_w,
+            self._cap_h,
+        )
 
         if is_windows:
             requested_fourcc = cv2.VideoWriter_fourcc(*"MJPG")
             cap.set(cv2.CAP_PROP_FOURCC, requested_fourcc)
-            cap.set(cv2.CAP_PROP_FRAME_WIDTH, self._cap_w)
-            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self._cap_h)
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, cap_w)
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, cap_h)
 
             actual_fourcc = int(cap.get(cv2.CAP_PROP_FOURCC))
             if actual_fourcc != requested_fourcc:
-                # driver didn't actually accept MJPG, let it use native format (i had a bunch of decoding issues cause of it)
                 self.logger.info(
                     "Camera %s: MJPG not accepted by driver - using native format.",
                     self.source,
                 )
         elif is_linux:
-            cap.set(cv2.CAP_PROP_FRAME_WIDTH, self._cap_w)
-            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self._cap_h)
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, cap_w)
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, cap_h)
             cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
-            cap.set(cv2.CAP_PROP_FRAME_WIDTH, self._cap_w)
-            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self._cap_h)
         else:
-            cap.set(cv2.CAP_PROP_FRAME_WIDTH, self._cap_w)
-            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self._cap_h)
-            if platform.system() == "Darwin":
-                try:
-                    from iSpy.vision.Cameras.capture_rate import configure_macos_rate
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, cap_w)
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, cap_h)
 
-                    native_fps = configure_macos_rate(
-                        self.source,
-                        int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)),
-                        int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)),
-                        requested_fps,
-                    )
-                except Exception as exc:
-                    self.logger.warning(
-                        "Native %s FPS selection failed; trying the camera fallback: %s",
-                        requested_fps,
-                        exc,
-                    )
+        if requested_fps > 0 and platform.system() == "Darwin":
+            try:
+                from iSpy.vision.Cameras.capture_rate import configure_macos_rate
 
-        if native_fps:
+                native_fps = configure_macos_rate(
+                    self.source,
+                    int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)),
+                    int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)),
+                    requested_fps,
+                )
+            except Exception as exc:
+                self.logger.warning(
+                    "Native %s FPS selection failed; trying the camera fallback: %s",
+                    requested_fps,
+                    exc,
+                )
+
+        if requested_fps <= 0:
+            accepted = 0.0
+        elif native_fps:
             accepted = float(native_fps)
         else:
             previous_fps = float(cap.get(cv2.CAP_PROP_FPS))
             request_accepted = cap.set(cv2.CAP_PROP_FPS, requested_fps)
+            v4l2_accepted = self._request_v4l2_capture_fps()
             accepted = float(cap.get(cv2.CAP_PROP_FPS))
-            if not request_accepted:
+            if not request_accepted and not v4l2_accepted:
                 if previous_fps > 0:
                     cap.set(cv2.CAP_PROP_FPS, previous_fps)
                     accepted = float(cap.get(cv2.CAP_PROP_FPS)) or previous_fps
@@ -418,6 +448,45 @@ class CameraBase:
             )
 
         self._apply_capture_controls(cap, allow_reopen=False)
+
+    def _request_v4l2_capture_fps(self) -> bool:
+        if (
+            platform.system() != "Linux"
+            or self._is_url_source
+            or getattr(self, "is_image", False)
+            or getattr(self, "_capture_fps", 0) <= 0
+        ):
+            return False
+        device = (
+            self.source
+            if isinstance(self.source, str)
+            else f"/dev/video{self.source}"
+        )
+        try:
+            result = subprocess.run(
+                [
+                    "v4l2-ctl",
+                    "-d",
+                    device,
+                    f"--set-parm={self._capture_fps:g}",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            return result.returncode == 0
+        except FileNotFoundError:
+            return False
+        except subprocess.TimeoutExpired:
+            self.logger.warning(
+                "v4l2-ctl timed out setting frame rate on %s", device
+            )
+            return False
+        except Exception as exc:
+            self.logger.debug(
+                "v4l2-ctl frame-rate request failed on %s: %s", device, exc
+            )
+            return False
         
     def _open_camera(self):
         sys_platform = platform.system()
@@ -438,6 +507,7 @@ class CameraBase:
                 (640, 360),
             ]
             _fmt_ok = False
+            self._negotiated_capture_size = None
             for _fw, _fh in _fmt_resolutions:
                 try:
                     result = subprocess.run(
@@ -453,6 +523,28 @@ class CameraBase:
                     )
                     if result.returncode == 0:
                         _fmt_ok = True
+                        output = (result.stdout or "") + (result.stderr or "")
+                        try:
+                            check = subprocess.run(
+                                ["v4l2-ctl", "-d", device, "--get-fmt-video"],
+                                capture_output=True,
+                                text=True,
+                                timeout=5,
+                            )
+                            if check.returncode == 0:
+                                output = (check.stdout or "") + (
+                                    check.stderr or ""
+                                )
+                        except (FileNotFoundError, subprocess.TimeoutExpired):
+                            pass
+                        match = _V4L2_SIZE_RE.search(output)
+                        if match:
+                            self._negotiated_capture_size = (
+                                int(match.group(1)),
+                                int(match.group(2)),
+                            )
+                        else:
+                            self._negotiated_capture_size = (_fw, _fh)
                         break
                 except (FileNotFoundError, subprocess.TimeoutExpired):
                     break
@@ -491,10 +583,6 @@ class CameraBase:
             time.sleep(0.15)
 
         if platform.system() == "Windows":
-            # MSMF raw-open can hang indefinitely when invoked from a worker
-            # thread on some UVC webcams (Framework laptops), starving the feed
-            # for the full open timeout. DirectShow opens instantly and is
-            # thread-safe, so prefer it on first open - MSMF stays as fallback.
             self.cap = self._open_capture(extra_backends=True, prefer_dshow=True)
         else:
             try:
@@ -514,21 +602,42 @@ class CameraBase:
             if fourcc
             else "N/A"
         )
+        requested = (
+            f", requested {self._capture_fps:.1f} FPS"
+            if self._capture_fps > 0
+            else ""
+        )
         self.logger.info(
-            "Camera %s: capture %dx%d @ %.1f FPS (format %s)",
+            "Camera %s: capture %dx%d @ %.1f FPS (format %s%s)",
             self.source,
             actual_w,
             actual_h,
             actual_fps,
             fourcc_str,
+            requested,
         )
-        if actual_w != self._cap_w or actual_h != self._cap_h:
+        expected_w, expected_h = self._negotiated_capture_size or (
+            self._cap_w,
+            self._cap_h,
+        )
+        if actual_w != expected_w or actual_h != expected_h:
             self.logger.warning(
                 "Requested %dx%d but camera vetoed to %dx%d",
-                self._cap_w,
-                self._cap_h,
+                expected_w,
+                expected_h,
                 actual_w,
                 actual_h,
+            )
+        if (
+            self._capture_fps > 0
+            and actual_fps > 0
+            and actual_fps < self._capture_fps * 0.9
+        ):
+            self.logger.warning(
+                "Requested %.1f FPS but camera negotiated %.1f FPS - "
+                "the current resolution/format may not support the higher rate.",
+                self._capture_fps,
+                actual_fps,
             )
         if fourcc_str not in ("MJPG", "JPEG"):
             self.logger.warning(
@@ -696,7 +805,6 @@ class CameraBase:
 
     def get_frame(self) -> np.ndarray | None:
         if not self.is_image and not self._connected:
-            # device missing - serve the placeholder untouched
             return self._placeholder_frame.copy()
         if self.is_image:
             frame = self.image.copy() if self.image is not None else None

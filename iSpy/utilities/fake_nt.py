@@ -1,24 +1,10 @@
 import argparse
-import dataclasses
+import json
 import math
 import time
 
 import ntcore
-import wpiutil.wpistruct
 from wpimath.geometry import Pose2d, Rotation2d
-
-
-# mirrors NetworkHandler.py's FuelStruct so the subscription can decode what iSpy publishes
-@wpiutil.wpistruct.make_wpistruct(name="Fuel")
-@dataclasses.dataclass
-class FuelStruct:
-    x: float
-    y: float
-    z: float = 0.0
-    roll: float = 0.0
-    pitch: float = 0.0
-    yaw: float = 0.0
-
 
 def make_fake_pose(t: float, radius: float = 2.0, period_s: float = 20.0) -> Pose2d:
     omega = 2 * math.pi / period_s
@@ -26,7 +12,6 @@ def make_fake_pose(t: float, radius: float = 2.0, period_s: float = 20.0) -> Pos
     y = radius * math.sin(omega * t)
     heading = omega * t  # face the direction of travel
     return Pose2d(x, y, Rotation2d(heading))
-
 
 def main():
     parser = argparse.ArgumentParser(
@@ -54,7 +39,6 @@ def main():
 
     inst = ntcore.NetworkTableInstance.getDefault()
 
-    # pyntcore API differs across versions - try known startServer/startServer4 signatures in order
     started = False
     for attempt in (
         lambda: inst.startServer(
@@ -85,17 +69,14 @@ def main():
         "Point iSpy's network_tables_ip at 127.0.0.1 (or this machine's IP if iSpy runs elsewhere)."
     )
 
-    # publisher: robot pose, same topic NetworkTableHandler.get_robot_pose() reads
     odom_table = inst.getTable("AdvantageKit/RealOutputs/Odometry")
     pose_pub = odom_table.getStructTopic("Robot", Pose2d).publish()
 
-    # subscribers: everything NetworkTableHandler.update() publishes
     vision_table = inst.getTable("VisionData")
-    fuel_sub = vision_table.getStructArrayTopic("vision_data", FuelStruct).subscribe([])
+    fuel_sub = vision_table.getStringTopic("vision_data").subscribe("")
     fps_sub = vision_table.getDoubleTopic("fps").subscribe(0.0)
     det_sub = vision_table.getDoubleTopic("num_detections").subscribe(0.0)
     lag_sub = vision_table.getDoubleTopic("camera_lag").subscribe(0.0)
-    hopper_sub = vision_table.getBooleanTopic("hopper_sees_object").subscribe(False)
 
     print("Waiting for iSpy to connect and start publishing VisionData...\n")
 
@@ -113,8 +94,14 @@ def main():
             )
             pose_pub.set(pose)
 
-            # print vision data on change, else once/sec so you know its still alive
-            fuels = fuel_sub.get()
+            try:
+                fuels = json.loads(fuel_sub.get() or "[]")
+            except (TypeError, ValueError):
+                fuels = []
+            if isinstance(fuels, dict):
+                fuels = [fuels]
+            elif not isinstance(fuels, list):
+                fuels = []
             now = time.time()
             if len(fuels) != last_fuel_count or now - last_print > 1.0:
                 last_fuel_count = len(fuels)
@@ -123,18 +110,21 @@ def main():
                     f"[t={t:6.1f}s] robot=({pose.X():+.2f}, {pose.Y():+.2f}, "
                     f"{math.degrees(pose.rotation().radians()):+6.1f}deg)  "
                     f"fps={fps_sub.get():.1f}  detections={int(det_sub.get())}  "
-                    f"lag={lag_sub.get() * 1000:.0f}ms  hopper={hopper_sub.get()}"
+                    f"lag={lag_sub.get() * 1000:.0f}ms"
                 )
                 for f in fuels:
+                    if not isinstance(f, dict):
+                        continue
                     print(
-                        f"    fuel: x={f.x:+.2f} y={f.y:+.2f} z={f.z:+.2f} "
-                        f"yaw={math.degrees(f.yaw):+.1f}deg"
+                        f"    fuel: x={float(f.get('x') or 0.0):+.2f} "
+                        f"y={float(f.get('y') or 0.0):+.2f} "
+                        f"z={float(f.get('z') or 0.0):+.2f} "
+                        f"yaw={math.degrees(float(f.get('yaw') or 0.0)):+.1f}deg"
                     )
 
             time.sleep(interval)
     except KeyboardInterrupt:
         print("\nStopping fake robot server.")
-
 
 if __name__ == "__main__":
     main()

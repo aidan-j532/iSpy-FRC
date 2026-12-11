@@ -5,11 +5,12 @@ import threading
 import time
 from pathlib import Path
 
-from wpimath.geometry import Pose2d
+from iSpy.vision.transforms import Transform2D as Pose2d, _as_transform as _as_pose2d
 
 from iSpy.config.iSpyConfig import iSpyAddonConfig, iSpyConfig
-from iSpy.core.control_channel import ControlServer
-from iSpy.core.rollback import ReplayCompare, RollBack
+from iSpy.core import network_policy, performance
+from iSpy.core.control_channel import ControlServer, update_service_state
+from iSpy.core.rollback import RollBack
 from iSpy.plugins._loader import load_plugins
 from iSpy.plugins.bases import (
     FrameProcessorBase,
@@ -22,7 +23,7 @@ from iSpy.validations.model_validator import (
     enforce_model_organization,
     validate_model_organization,
 )
-from iSpy.vision.pipelines.base import VisionPipeline
+from iSpy.vision.pipelines.base import OfflineUnavailablePipeline, VisionPipeline
 from iSpy.web.Backend.WebApp import create_app
 
 PROJECT_ROOT = Path(__file__).resolve()
@@ -33,40 +34,52 @@ while not (PROJECT_ROOT / "plugins").exists():
 
 _PLUGIN_ROOT = PROJECT_ROOT / "plugins"
 
-
 class iSpy:
     def __init__(
         self,
         config: iSpyConfig,
         cameras: list[VisionPipeline] | None = None,
         web_app=None,
+        dry: bool = False,
     ):
         self.config = config
+        self._dry = bool(dry)
         self.logger = logging.getLogger(__name__)
+        update_service_state(phase="initializing vision")
 
-        # bring the web app up FIRST!! so the UI is reachable
         self.web_app = web_app
-        if self.web_app is None and config.config.get("app_mode", False):
+        if self.web_app is None and (self._dry or performance.effective_app_mode(config)):
+            update_service_state(phase="starting web UI", web_enabled=True)
+            if performance.web_forced_on() and not performance.get_profile().web_enabled:
+                self.logger.warning(
+                    "ISPY_FORCE_WEB: web UI forced on for this run despite "
+                    "performance profile %s (%d) - nothing is saved.",
+                    performance.get_profile().label,
+                    performance.get_level(),
+                )
             self.web_app = create_app(cameras=[], config=config)
             threading.Thread(
                 target=self.web_app.run, daemon=True, name="iSpyWebServer"
             ).start()
 
-        if cameras is None:
+        if self._dry:
+            self.logger.info("Dry run: skipping camera/pipeline initialization.")
+            cameras = []
+        elif cameras is None:
             cameras = self._build_cameras_from_config(config)
         self.cameras = cameras
 
         self.shutdown_event = threading.Event()
         self.restart_requested = False
         self.pause_event = threading.Event()
-        self._replay_compare = None
         os.makedirs("Outputs", exist_ok=True)
 
         signal.signal(signal.SIGINT, lambda *_: self._handle_shutdown())
         signal.signal(signal.SIGTERM, lambda *_: self._handle_shutdown())
 
         if len(cameras) == 0:
-            self.logger.warning("No cameras provided - vision will not run.")
+            if not self._dry:
+                self.logger.warning("No cameras provided - vision will not run.")
             self.camera_handler = None
         elif len(cameras) == 1:
             self.logger.info("Single camera mode.")
@@ -77,12 +90,10 @@ class iSpy:
         if self.web_app is not None:
             self.web_app.set_cameras(self.cameras)
 
-        # shared "what object is currently selected (for tracking)"
         from iSpy.plugins.selection import SelectionState
 
         self.selection = SelectionState()
 
-        # shared context for every add-on; each one gets its OWN settings view
         self._base_context = {
             "config": config,
             "global_config": config,
@@ -97,19 +108,61 @@ class iSpy:
         self.trackers = {}  # No default trackers
         for name, settings in self._enabled_addons("trackers"):
             if name in tracker_classes:
+                if not self._gate_addon("tracker", name, tracker_classes[name], settings):
+                    continue
                 self.trackers[name] = tracker_classes[name](
                     self._addon_context(tracker_classes[name], settings)
                 )
             else:
                 self.logger.warning("Unknown tracker: %s", name)
 
+        self.camera_trackers: dict[str, dict] = {}
+        self._camera_tracker_configs: dict[str, list[str]] = {}
+        tracker_settings = dict(self._enabled_addons("trackers"))
+        raw_cams = config.get("camera_configs", {}) or {}
+        if isinstance(raw_cams, dict):
+            for cam_name, cam_cfg in raw_cams.items():
+                if not isinstance(cam_cfg, dict) or "trackers" not in cam_cfg:
+                    continue
+                names = cam_cfg.get("trackers")
+                names = names if isinstance(names, list) else []
+                clean_names = [str(name) for name in names if str(name).strip()]
+                self._camera_tracker_configs[str(cam_name)] = clean_names
+                instances = {}
+                for name in clean_names:
+                    cls = tracker_classes.get(name)
+                    if cls is None:
+                        self.logger.warning(
+                            "Camera '%s' references unknown tracker '%s' - skipping it.",
+                            cam_name,
+                            name,
+                        )
+                        continue
+                    if name not in tracker_settings:
+                        self.logger.warning(
+                            "Camera '%s' references disabled tracker '%s' - skipping it.",
+                            cam_name,
+                            name,
+                        )
+                        continue
+                    settings = tracker_settings.get(name, {})
+                    if not self._gate_addon("tracker", name, cls, settings):
+                        continue
+                    try:
+                        instances[name] = cls(
+                            self._addon_context(cls, settings)
+                        )
+                    except Exception:
+                        self.logger.exception(
+                            "Failed to initialize tracker '%s' for camera '%s'",
+                            name,
+                            cam_name,
+                        )
+                self.camera_trackers[str(cam_name)] = instances
+
         utility_classes = load_plugins(_PLUGIN_ROOT / "utilities", UtilityBase)
         self.utilities = {}
 
-        # RollBack is core code, not an add-on: it is built from the top-level
-        # "rollback" config block whether or not anything is enabled, so it
-        # lives in self.utilities (the health check and shutdown paths iterate
-        # that dict) but never shows up in /addons
         try:
             self.utilities["rollback"] = RollBack(
                 self._addon_context(RollBack, config.get("rollback", {}))
@@ -119,10 +172,16 @@ class iSpy:
 
         for name, settings in self._enabled_addons("utilities"):
             if name == "rollback":
-                # stale entry from before rollback was core - the instance
-                # above is the only recorder, do not build a second one
+                continue
+            if self.replay_mode and utility_classes.get(name) is not None and getattr(
+                utility_classes[name], "disabled_in_replay", False
+            ):
                 continue
             if name in utility_classes:
+                if not self._gate_addon(
+                    "utility", name, utility_classes[name], settings
+                ):
+                    continue
                 try:
                     self.utilities[name] = utility_classes[name](
                         self._addon_context(utility_classes[name], settings)
@@ -143,12 +202,23 @@ class iSpy:
                 key,
             )
 
+        self.transform_providers = [
+            u
+            for u in self.utilities.values()
+            if hasattr(u, "transform_detections")
+            and callable(getattr(u, "transform_detections", None))
+        ]
+
         frame_processor_classes = load_plugins(
             _PLUGIN_ROOT / "frame_processors", FrameProcessorBase
         )
         self.frame_processors = {}
         for name, settings in self._enabled_addons("frame_processors"):
             if name in frame_processor_classes:
+                if not self._gate_addon(
+                    "frame_processor", name, frame_processor_classes[name], settings
+                ):
+                    continue
                 try:
                     self.frame_processors[name] = frame_processor_classes[name](
                         self._addon_context(frame_processor_classes[name], settings)
@@ -160,10 +230,12 @@ class iSpy:
             else:
                 self.logger.warning("Unknown frame processor: %s", name)
 
+        # Validate plugins (best-effort): log errors but never shut down.
+        self._validate_plugins()
+
         logging.getLogger("werkzeug").setLevel(logging.WARNING)
 
         if self.web_app:
-            # server thread already started above, just wire in what loaded since then
             dash = self.web_app.modules.get("dashboard")
             if dash and hasattr(dash, "set_plugins"):
                 dash.set_plugins(self.trackers, self.utilities, self.frame_processors)
@@ -173,13 +245,37 @@ class iSpy:
         self._silence_external_loggers()
 
         if self.frame_processors:
-            for camera in self.cameras:
-                for name, processor in self.frame_processors.items():
-                    camera.add_frame_processor(processor)
+            self._attach_frame_processors()
 
-        # I think this has to be at very bottom
         if self.web_app:
             self.web_app.set_vision_instance(self)
+
+    def _attach_frame_processors(self):
+        for camera in self.cameras:
+            cam_cfg = getattr(camera, "_camera_config", None)
+            assigned = (
+                cam_cfg.get("frame_processors")
+                if hasattr(cam_cfg, "get")
+                else None
+            )
+            if isinstance(assigned, list):
+                processors = []
+                for name in assigned:
+                    processor = self.frame_processors.get(name)
+                    if processor is None:
+                        self.logger.warning(
+                            "Camera '%s' references unknown frame processor '%s' - "
+                            "skipping it.",
+                            cam_cfg.get("name", "?"),
+                            name,
+                        )
+                        continue
+                    processors.append(processor)
+            else:
+                processors = list(self.frame_processors.values())
+
+            for processor in processors:
+                camera.add_frame_processor(processor)
 
     @staticmethod
     def _build_cameras_from_config(config: iSpyConfig) -> list[VisionPipeline]:
@@ -210,6 +306,51 @@ class iSpy:
                     "Unknown pipeline '%s' for camera '%s'", pipeline, cam_name
                 )
                 continue
+            if network_policy.is_offline():
+                try:
+                    settings = dict(cam_config.pipeline_settings() or {})
+                    reqs = list(cls.network_requirements(settings) or [])
+                except Exception:
+                    logging.getLogger(__name__).exception(
+                        "network_requirements() failed for pipeline '%s' - "
+                        "assuming no internet needs.",
+                        pipeline,
+                    )
+                    reqs = []
+                critical = [r for r in reqs if r.critical]
+                if critical:
+                    reason = "; ".join(f"{r.name}: {r.reason}" for r in critical)
+                    network_policy.record_skip("pipeline", cam_name, reason)
+                    logging.getLogger(__name__).warning(
+                        "Offline mode: camera '%s' pipeline '%s' needs the "
+                        "internet - %s. Camera kept with an error status.",
+                        cam_name,
+                        pipeline,
+                        reason,
+                    )
+                    try:
+                        cameras.append(
+                            OfflineUnavailablePipeline(cam_config, config, reason)
+                        )
+                    except Exception:
+                        logging.getLogger(__name__).exception(
+                            "Camera '%s': offline placeholder failed to "
+                            "initialize - skipping it.",
+                            cam_name,
+                        )
+                    continue
+                optional = [r for r in reqs if not r.critical]
+                if optional:
+                    feature = ", ".join(r.name for r in optional)
+                    reason = "; ".join(r.reason for r in optional)
+                    network_policy.record_degraded("pipeline", cam_name, feature, reason)
+                    logging.getLogger(__name__).warning(
+                        "Offline mode: camera '%s' pipeline '%s' runs with "
+                        "reduced features - %s",
+                        cam_name,
+                        pipeline,
+                        reason,
+                    )
             try:
                 cameras.append(cls(cam_config, config))
             except Exception:
@@ -235,6 +376,40 @@ class iSpy:
                 continue
             out.append((name, settings if isinstance(settings, dict) else {}))
         return out
+
+    def _gate_addon(self, group: str, name: str, cls, settings: dict) -> bool:
+        if not network_policy.is_offline():
+            return True
+        try:
+            reqs = list(cls.network_requirements(settings) or [])
+        except Exception:
+            self.logger.exception(
+                "network_requirements() failed for %s '%s' - assuming no "
+                "internet needs.",
+                group,
+                name,
+            )
+            return True
+        critical = [r for r in reqs if r.critical]
+        if critical:
+            reason = "; ".join(f"{r.name}: {r.reason}" for r in critical)
+            network_policy.record_skip(group, name, reason)
+            self.logger.warning(
+                "Offline mode: skipping %s '%s' - %s", group, name, reason
+            )
+            return False
+        optional = [r for r in reqs if not r.critical]
+        if optional:
+            feature = ", ".join(r.name for r in optional)
+            reason = "; ".join(r.reason for r in optional)
+            network_policy.record_degraded(group, name, feature, reason)
+            self.logger.warning(
+                "Offline mode: %s '%s' runs with reduced features - %s",
+                group,
+                name,
+                reason,
+            )
+        return True
 
     def _register_code_parts(self):
         metrics = self.web_app.modules.get("metrics") if self.web_app else None
@@ -303,6 +478,28 @@ class iSpy:
             if not name.startswith("iSpy"):
                 logging.getLogger(name).setLevel(logging.WARNING)
 
+    def _validate_plugins(self):
+        groups = [getattr(self, "trackers", {}), getattr(self, "utilities", {}),
+                  getattr(self, "frame_processors", {})]
+        for group in groups:
+            for name, inst in (group or {}).items():
+                try:
+                    errors = inst.validate() if hasattr(inst, "validate") else []
+                except Exception as e:
+                    errors = [str(e)]
+                for err in (errors or []):
+                    self.logger.error("Plugin '%s' validation: %s", name, err)
+        for cam_name, instances in getattr(self, "camera_trackers", {}).items():
+            for name, inst in (instances or {}).items():
+                try:
+                    errors = inst.validate() if hasattr(inst, "validate") else []
+                except Exception as e:
+                    errors = [str(e)]
+                for err in (errors or []):
+                    self.logger.error(
+                        "Plugin '%s' (camera '%s') validation: %s", name, cam_name, err
+                    )
+
     def reload_camera(self, cam_key: str, new_config: dict):
         raise RuntimeError(
             "reload_camera was removed - camera settings require a vision "
@@ -320,7 +517,11 @@ class iSpy:
         self.shutdown_event.set()
 
     def _stop_all_plugins(self):
-        for name, plugin in {**self.trackers, **self.utilities}.items():
+        plugins = {**self.trackers, **self.utilities}
+        for camera_name, instances in getattr(self, "camera_trackers", {}).items():
+            for name, plugin in instances.items():
+                plugins[f"{camera_name}:{name}"] = plugin
+        for name, plugin in plugins.items():
             if plugin is None:
                 continue
             if hasattr(plugin, "stop"):
@@ -331,100 +532,133 @@ class iSpy:
 
     @property
     def replay_mode(self) -> bool:
-        # true when every camera is serving a recording rather than a device
-        cams = getattr(self, "cameras", None) or []
-        if not cams:
-            return False
-        return all(callable(getattr(cam, "replay_pose", None)) for cam in cams)
+        return bool(self.cameras) and all(
+            callable(getattr(camera, "replay_pose", None)) for camera in self.cameras
+        )
 
-    def _replay_pose(self):
-        # the sidecar pose for the frame a replay camera is currently serving.
-        # cameras run in lockstep off the same sidecar, so the first one that
-        # has a pose for this tick is the pose for the tick
-        for cam in getattr(self, "cameras", None) or []:
-            get_pose = getattr(cam, "replay_pose", None)
-            if not callable(get_pose):
-                continue
+    def _get_pose(self, code_times: dict | None = None):
+        for provider in getattr(self, "transform_providers", []):
             try:
-                pose = get_pose()
+                rp = provider.get_reference_pose()
             except Exception:
-                continue
-            if pose:
-                return pose
-        return None
-
-    def _replay_record(self):
-        # the sidecar entry for the frame a replay camera is currently serving
-        for cam in getattr(self, "cameras", None) or []:
-            get_record = getattr(cam, "replay_record", None)
-            if not callable(get_record):
-                continue
-            try:
-                record = get_record()
-            except Exception:
-                continue
-            if record:
-                return record
-        return None
-
-    def _note_replay(self, detections):
-        # during a replay, diff what the pipeline just found against what the
-        # original run recorded. a no-op unless every camera is a replay camera
-        if self._replay_compare is None:
-            if not self.replay_mode:
-                return
-            self._replay_compare = ReplayCompare(self._replay_session_name())
-            self.logger.info(
-                "Replay comparison armed for session %s",
-                self._replay_compare.session_name,
-            )
-        self._replay_compare.add(self._replay_record(), detections)
-
-    def _replay_session_name(self) -> str:
-        for cam in getattr(self, "cameras", None) or []:
-            name = getattr(cam, "replay_session", None)
-            if callable(name):
-                try:
-                    return name() or "replay"
-                except Exception:
-                    continue
-        return "replay"
-
-    def _finish_replay_compare(self):
-        if self._replay_compare is None:
-            return
-        try:
-            self._replay_compare.finish()
-        except Exception:
-            self.logger.exception("Failed to write the replay comparison")
-        self._replay_compare = None
-
-    def _get_pose(self, code_times: dict | None = None) -> Pose2d:
-        # a replayed run must not read a live pose off NetworkTables - the
-        # recorded one wins, before any utility gets a say
-        replayed = self._replay_pose()
-        if replayed is not None:
-            try:
-                return Pose2d(
-                    float(replayed.get("x", 0.0)),
-                    float(replayed.get("y", 0.0)),
-                    float(replayed.get("heading", 0.0)),
-                )
-            except (TypeError, ValueError):
-                pass
-
-        for name, util in self.utilities.items():
-            if hasattr(util, "get_robot_pose"):
-                t_pose = time.perf_counter()
-                pose = util.get_robot_pose()
-                addon_parts = self._addon_breakdown_parts(util)
-                if code_times is not None and addon_parts:
-                    pose_key = f"{getattr(util, 'plugin_name', name)}_pose"
-                    if pose_key in addon_parts:
-                        code_times[pose_key] = time.perf_counter() - t_pose
+                rp = None
+            if rp is not None:
+                return _as_pose2d(rp)
+        for camera in self.cameras:
+            replay_pose = getattr(camera, "replay_pose", None)
+            if callable(replay_pose):
+                pose = replay_pose()
                 if pose is not None:
-                    return pose
-        return Pose2d()
+                    return _as_pose2d(pose)
+        return None
+
+    def _apply_transforms(self, detections):
+        for provider in getattr(self, "transform_providers", []):
+            try:
+                detections = provider.transform_detections(detections)
+                if detections is None:
+                    detections = []
+            except Exception:
+                self.logger.exception("Transform provider failed")
+        return detections
+
+    @staticmethod
+    def _tag_detections(detections, camera_name: str):
+        for obj in detections or []:
+            if getattr(obj, "source_cameras", None):
+                continue
+            try:
+                obj.source_cameras = [camera_name]
+                obj.source_camera = camera_name
+            except Exception:
+                pass
+        return detections
+
+    def _tracker_items_for_camera(self, camera_name: str):
+        configs = getattr(self, "_camera_tracker_configs", {})
+        camera_trackers = getattr(self, "camera_trackers", {})
+        if camera_name in configs:
+            return True, list(camera_trackers.get(camera_name, {}).items())
+        return False, list(self.trackers.items())
+
+    def _run_tracker_sequence(self, detections, items, code_times):
+        for name, tracker in items:
+            t_one = time.perf_counter()
+            detections = tracker.update(detections)
+            if self._addon_breakdown_parts(tracker):
+                key = getattr(tracker, "plugin_name", name)
+                code_times[key] = time.perf_counter() - t_one
+        return detections
+
+    def _run_lane_trackers(self, detections, code_times):
+        configs = getattr(self, "_camera_tracker_configs", {})
+        camera_trackers = getattr(self, "camera_trackers", {})
+        if not configs:
+            return self._run_tracker_sequence(
+                detections, list(self.trackers.items()), code_times
+            )
+
+        combined = []
+        seen = set()
+        handled = set()
+        for camera_name, instances in camera_trackers.items():
+            lane_objects = [
+                obj
+                for obj in detections or []
+                if camera_name
+                in (getattr(obj, "source_cameras", None) or [])
+            ]
+            for obj in lane_objects:
+                handled.add(id(obj))
+            lane_objects = self._run_tracker_sequence(
+                lane_objects, list(instances.items()), code_times
+            )
+            self._tag_detections(lane_objects, camera_name)
+            for obj in lane_objects or []:
+                if id(obj) not in seen:
+                    seen.add(id(obj))
+                    combined.append(obj)
+
+        legacy = [
+            obj
+            for obj in detections or []
+            if id(obj) not in handled
+            and not (
+                getattr(obj, "source_cameras", None)
+                and any(
+                    camera in configs
+                    for camera in obj.source_cameras
+                )
+            )
+        ]
+        if legacy:
+            legacy = self._run_tracker_sequence(
+                legacy, list(self.trackers.items()), code_times
+            )
+            for obj in legacy:
+                if id(obj) not in seen:
+                    seen.add(id(obj))
+                    combined.append(obj)
+        return combined
+
+    def _utility_frame_data(self, frame_data: dict, name: str) -> dict:
+        raw = self.config.get("utility_sources") if self.config is not None else None
+        if not isinstance(raw, dict) or name not in raw:
+            return frame_data
+        sources = raw.get(name)
+        if not isinstance(sources, list):
+            return frame_data
+        wanted = {str(source) for source in sources if str(source).strip()}
+        detections = [
+            obj
+            for obj in frame_data.get("detections", []) or []
+            if wanted.intersection(getattr(obj, "source_cameras", None) or [])
+        ]
+        scoped = dict(frame_data)
+        scoped["detections"] = detections
+        scoped["detection_count"] = len(detections)
+        scoped["utility_sources"] = sorted(wanted)
+        return scoped
 
     def _update_utilities(self, frame_data: dict):
         code_times = frame_data.setdefault("code_times", {})
@@ -433,7 +667,12 @@ class iSpy:
         for name, util in self.utilities.items():
             t0 = time.perf_counter()
             try:
-                util.update(frame_data)
+                scoped = (
+                    frame_data
+                    if name == "rollback"
+                    else self._utility_frame_data(frame_data, name)
+                )
+                util.update(scoped)
             except Exception:
                 self.logger.exception("Utility update failed")
             if self._addon_breakdown_parts(util):
@@ -464,7 +703,6 @@ class iSpy:
             return objects, frame
         except Exception:
             self.logger.exception("Solo-vision exception")
-            # never kill the loop on one pipeline error, fall back to the raw frame so the feed keeps flowing
             return [], camera.get_frame() if hasattr(camera, "get_frame") else None
 
     def validate_vision_model(self, repo_root: Path | None = None):
@@ -489,9 +727,14 @@ class iSpy:
         )
 
     def run(self, duration_s: float | None = None):
+        if self._dry:
+            self._run_dry_mode(duration_s)
+            return
         if not self.cameras:
             self.logger.error("No cameras provided.")
             return
+
+        update_service_state(status="running", phase="running")
 
         control = self._control_server()
         try:
@@ -519,29 +762,171 @@ class iSpy:
             if control is not None:
                 control.stop()
 
+    def _run_dry_mode(self, duration_s: float | None = None):
+        self.logger.info("Dry run: web UI only, no vision pipelines. Press Ctrl+C to stop.")
+        update_service_state(status="running", phase="running (dry)")
+        control = self._control_server()
+        try:
+            control.start()
+        except OSError:
+            self.logger.exception("Control channel failed to start - service pause/resume unavailable.")
+            control = None
+
+        if duration_s is not None:
+
+            def _stop():
+                time.sleep(duration_s)
+                self._handle_shutdown()
+
+            threading.Thread(target=_stop, daemon=True).start()
+
+        max_fps = self.config.get("max_fps", 0)
+        if not max_fps or max_fps <= 0:
+            max_fps = 30
+        print_fps = performance.get_profile().fps_console_print
+        fps = 0.0
+        try:
+            while not self.shutdown_event.is_set():
+                if self.pause_event.is_set():
+                    time.sleep(0.05)
+                    continue
+
+                t_start = time.perf_counter()
+                frame_data = {
+                    "fps": round(fps, 1),
+                    "vision_s": 0.0,
+                    "camera_lag_s": 0.0,
+                    "detection_count": 0,
+                    "loop_s": 0.0,
+                    "detections": [],
+                    "cameras": [],
+                    "raw_frames": {},
+                    "code_times": {},
+                }
+                t_web = time.perf_counter()
+                self._update_web(frame_data)
+                frame_data["code_times"]["web"] = time.perf_counter() - t_web
+
+                elapsed = time.perf_counter() - t_start
+                sleep_time = max(0.0, 1.0 / max_fps - elapsed)
+                time.sleep(sleep_time)
+                fps = 1.0 / max(time.perf_counter() - t_start, 1e-6)
+                if print_fps:
+                    print("\rFPS: %.1f (dry)   " % fps, end="")
+        finally:
+            if print_fps:
+                print()
+            self._stop_all_plugins()
+            if self.web_app:
+                self.web_app.stop()
+            if control is not None:
+                control.stop()
+
+    def _run_dry_mode(self, duration_s: float | None = None):
+        self.logger.info("Dry run: web UI only, no vision pipelines. Press Ctrl+C to stop.")
+        update_service_state(status="running", phase="running (dry)")
+        control = self._control_server()
+        try:
+            control.start()
+        except OSError:
+            self.logger.exception("Control channel failed to start - service pause/resume unavailable.")
+            control = None
+
+        if duration_s is not None:
+
+            def _stop():
+                time.sleep(duration_s)
+                self._handle_shutdown()
+
+            threading.Thread(target=_stop, daemon=True).start()
+
+        max_fps = self.config.get("max_fps", 0)
+        if not max_fps or max_fps <= 0:
+            max_fps = 30
+        print_fps = performance.get_profile().fps_console_print
+        fps = 0.0
+        try:
+            while not self.shutdown_event.is_set():
+                if self.pause_event.is_set():
+                    time.sleep(0.05)
+                    continue
+
+                t_start = time.perf_counter()
+                frame_data = {
+                    "fps": round(fps, 1),
+                    "vision_s": 0.0,
+                    "camera_lag_s": 0.0,
+                    "detection_count": 0,
+                    "loop_s": 0.0,
+                    "detections": [],
+                    "cameras": [],
+                    "raw_frames": {},
+                    "code_times": {},
+                }
+                t_web = time.perf_counter()
+                self._update_web(frame_data)
+                frame_data["code_times"]["web"] = time.perf_counter() - t_web
+
+                elapsed = time.perf_counter() - t_start
+                sleep_time = max(0.0, 1.0 / max_fps - elapsed)
+                time.sleep(sleep_time)
+                fps = 1.0 / max(time.perf_counter() - t_start, 1e-6)
+                if print_fps:
+                    print("\rFPS: %.1f (dry)   " % fps, end="")
+        finally:
+            if print_fps:
+                print()
+            self._stop_all_plugins()
+            if self.web_app:
+                self.web_app.stop()
+            if control is not None:
+                control.stop()
+
     @staticmethod
-    def _camera_label(cam, index: int) -> str:
-        # same naming MultipleCameraHandler.get_camera_frames() uses, so the
-        # rollback sidecar, session.json and camera_frames all agree
-        cfg = getattr(cam, "config", None)
-        if cfg is not None:
+    def _camera_name(cam, index: int = 0) -> str:
+        for attr in ("config", "_camera_config"):
+            cfg = getattr(cam, attr, None)
+            if cfg is None:
+                continue
             try:
-                name = cfg.get("name")
+                name = cfg.get("name") if hasattr(cfg, "get") else None
             except Exception:
                 name = None
             if name:
                 return str(name)
         return f"Camera {index + 1}"
 
+    @classmethod
+    def _camera_label(cls, cam, index: int) -> str:
+        return cls._camera_name(cam, index)
+
+    def _recorder_wants_frames(self) -> bool:
+        recorder = self.utilities.get("rollback")
+        wants = getattr(recorder, "wants_raw_frames", None)
+        if not callable(wants):
+            return False
+        try:
+            return bool(wants())
+        except Exception:
+            return True
+
+    def _annotations_wanted(self) -> bool:
+        if not performance.get_profile().annotate_only_when_watched:
+            return True
+        web = self.web_app
+        if web is None:
+            return False
+        try:
+            return web.anyone_watching()
+        except Exception:
+            return True
+
     def _raw_frames(self, cams) -> dict:
-        # raw (pre-processor, pre-plot) frames for the rollback recorder. a
-        # camera that is disconnected or serving a stale frame is skipped rather
-        # than writing its placeholder "camera not found" image to disk
+        if not self._recorder_wants_frames():
+            return {}
         frames = {}
         for i, cam in enumerate(cams):
             try:
-                # a still-image source never sets _connected, and a replay
-                # camera reports a live feed of its own - neither is a fault
                 live = getattr(cam, "is_image", False) or cam._connected
                 if not live or cam.get_frame_age() > 1.0:
                     continue
@@ -553,13 +938,27 @@ class iSpy:
             frames[self._camera_label(cam, i)] = frame
         return frames
 
+    @staticmethod
+    def _camera_inference_time_s(camera) -> float | None:
+        getter = getattr(camera, "get_inference_time_s", None)
+        if not callable(getter):
+            return None
+        try:
+            value = getter()
+        except Exception:
+            return None
+        if value is None:
+            return None
+        try:
+            return max(0.0, float(value))
+        except (TypeError, ValueError):
+            return None
+
     def _run_loop_body_solo(self, camera) -> dict:
         t0 = time.perf_counter()
         code_times = {}
         camera_lag_s = camera.get_frame_age()
 
-        # grab the raw frames up front, before any processor or plot touches
-        # the camera, so the recorded pixels are the ones this tick consumed
         raw_frames = self._raw_frames([camera])
 
         t_vis = time.perf_counter()
@@ -568,29 +967,22 @@ class iSpy:
         vision_s = time.perf_counter() - t_vis
         vision_s -= self._merge_frame_processor_times(code_times)
         code_times["vision"] = max(0.0, vision_s)
+        inference_s = self._camera_inference_time_s(camera) or 0.0
 
         pose = self._get_pose(code_times)
 
-        t_track = time.perf_counter()
-        opted_trackers_s = 0.0
-        for name, tracker in self.trackers.items():
-            # wpilib pose yaw is CCW-positive but relative_to uses right-positive, so change
-            t0 = time.perf_counter()
-            detections = tracker.update(
-                detections, pose.X(), pose.Y(), -pose.rotation().radians(), 0.0
-            )
-            if self._addon_breakdown_parts(tracker):
-                key = getattr(tracker, "plugin_name", name)
-                code_times[key] = time.perf_counter() - t0
-                opted_trackers_s += code_times[key]
-        code_times["trackers"] = max(
-            0.0, time.perf_counter() - t_track - opted_trackers_s
-        )
+        t_transform = time.perf_counter()
+        detections = self._apply_transforms(detections)
+        code_times["transforms"] = max(0.0, time.perf_counter() - t_transform)
 
-        # after the trackers: the sidecar holds post-tracker detections, so
-        # comparing the pre-tracker set would report a difference on every
-        # frame of a run that had trackers enabled
-        self._note_replay(detections)
+        t_track = time.perf_counter()
+        camera_name = self._camera_name(camera)
+        detections = self._tag_detections(detections, camera_name)
+        _explicit, tracker_items = self._tracker_items_for_camera(camera_name)
+        detections = self._run_tracker_sequence(
+            detections, tracker_items, code_times
+        )
+        code_times["trackers"] = max(0.0, time.perf_counter() - t_track)
 
         if hasattr(camera, "get_code_times"):
             try:
@@ -618,7 +1010,7 @@ class iSpy:
             "frame": frame,
             "fps": round(1 / loop_s, 1) if loop_s > 0 else 0,
             "loop_s": loop_s,
-            "vision_s": vision_s,
+            "vision_s": inference_s,
             "camera_lag_s": camera_lag_s,
             "cameras": self.cameras,
             "raw_frames": raw_frames,
@@ -627,25 +1019,76 @@ class iSpy:
             "pipeline_name": pipeline_name,
             "pipeline_settings": pipeline_settings,
             "camera_config": camera_config_dict,
-            "robot_pose": {
-                "x": pose.X(),
-                "y": pose.Y(),
-                "heading": pose.rotation().radians(),
-            },
+            "reference_pose": (
+                {
+                    "x": pose.X(),
+                    "y": pose.Y(),
+                    "heading": pose.rotation().radians(),
+                }
+                if pose is not None
+                else None
+            ),
         }
         if hasattr(camera, "get_debug_data"):
             frame_data["debug_data"] = camera.get_debug_data() or {}
         if not camera.in_calibration_mode():
-            if hasattr(camera, "get_debug_frame"):
+            annotate = self._annotations_wanted()
+            if annotate and hasattr(camera, "get_debug_frame"):
                 debug_frame = camera.get_debug_frame(frame)
                 if debug_frame is not None:
                     frame_data["debug_frame"] = debug_frame
-            if hasattr(camera, "plot"):
+            if annotate and hasattr(camera, "plot"):
                 plotted_frame = camera.plot(frame)
                 if plotted_frame is not None:
+                    draw = getattr(camera, "draw_track_predictions", None)
+                    if callable(draw):
+                        try:
+                            drawn = draw(plotted_frame, detections)
+                            if drawn is not None:
+                                plotted_frame = drawn
+                        except Exception:
+                            self.logger.exception(
+                                "Camera prediction overlay failed"
+                            )
                     frame_data["frame"] = plotted_frame
                     frame_data["debug_frame"] = plotted_frame
         return frame_data
+
+    def _annotate_camera_frames(self, handler, frames, detections) -> dict:
+        """Draw per-camera tracker predictions on the split camera feeds.
+
+        ``MultipleCameraHandler`` supplies the already-annotated frame for each
+        camera.  Predictions are published in world space, so only draw them on
+        cameras that actually saw the object.
+        """
+        if not frames:
+            return frames
+        annotated = dict(frames)
+        objects = list(detections or [])
+        for index, camera in enumerate(getattr(handler, "cameras", None) or []):
+            name = self._camera_name(camera, index)
+            frame = annotated.get(name)
+            if frame is None:
+                continue
+            draw = getattr(camera, "draw_track_predictions", None)
+            if not callable(draw):
+                continue
+            relevant = [
+                obj
+                for obj in objects
+                if name in (getattr(obj, "source_cameras", None) or [])
+            ]
+            if not relevant:
+                continue
+            try:
+                drawn = draw(frame, relevant)
+                if drawn is not None:
+                    annotated[name] = drawn
+            except Exception:
+                self.logger.exception(
+                    "Camera prediction overlay failed for %s", name
+                )
+        return annotated
 
     def _run_loop_body_multi(self, handler) -> dict:
         t0 = time.perf_counter()
@@ -653,8 +1096,6 @@ class iSpy:
         ages = [cam.get_frame_age() for cam in handler.cameras]
         camera_lag_s = sum(ages) / len(ages) if ages else 0.0
 
-        # grab the raw frames up front, before any processor or plot touches
-        # the cameras, so the recorded pixels are the ones this tick consumed
         raw_frames = self._raw_frames(handler.cameras)
 
         t_vis = time.perf_counter()
@@ -663,27 +1104,26 @@ class iSpy:
         vision_s = time.perf_counter() - t_vis
         vision_s -= self._merge_frame_processor_times(code_times)
         code_times["vision"] = max(0.0, vision_s)
+        inference_samples = [
+            value
+            for value in (self._camera_inference_time_s(cam) for cam in handler.cameras)
+            if value is not None
+        ]
+        inference_s = (
+            sum(inference_samples) / len(inference_samples)
+            if inference_samples
+            else 0.0
+        )
 
         pose = self._get_pose(code_times)
 
-        t_track = time.perf_counter()
-        opted_trackers_s = 0.0
-        for name, tracker in self.trackers.items():
-            # wpilib pose yaw is CCW-positive but relative_to uses right-positive, so change
-            t0 = time.perf_counter()
-            detections = tracker.update(
-                detections, pose.X(), pose.Y(), -pose.rotation().radians(), 0.0
-            )
-            if self._addon_breakdown_parts(tracker):
-                key = getattr(tracker, "plugin_name", name)
-                code_times[key] = time.perf_counter() - t0
-                opted_trackers_s += code_times[key]
-        code_times["trackers"] = max(
-            0.0, time.perf_counter() - t_track - opted_trackers_s
-        )
+        t_transform = time.perf_counter()
+        detections = self._apply_transforms(detections)
+        code_times["transforms"] = max(0.0, time.perf_counter() - t_transform)
 
-        # after the trackers - see _run_loop_body_solo
-        self._note_replay(detections)
+        t_track = time.perf_counter()
+        detections = self._run_lane_trackers(detections, code_times)
+        code_times["trackers"] = max(0.0, time.perf_counter() - t_track)
 
         for cam in handler.cameras:
             if hasattr(cam, "get_code_times"):
@@ -699,50 +1139,68 @@ class iSpy:
         for cam in handler.cameras:
             pipeline_names.add(getattr(cam, "plugin_name", "unknown"))
 
+        camera_frames = handler.get_camera_frames()
+        if self._annotations_wanted():
+            camera_frames = self._annotate_camera_frames(
+                handler, camera_frames, detections
+            )
+
         frame_data = {
             "detections": detections,
             "detection_count": len(detections),
             "frame": frame,
             "fps": round(1 / loop_s, 1) if loop_s > 0 else 0,
             "loop_s": loop_s,
-            "vision_s": vision_s,
+            "vision_s": inference_s,
             "camera_lag_s": camera_lag_s,
             "cameras": self.cameras,
-            "camera_frames": handler.get_camera_frames(),
+            "camera_frames": camera_frames,
             "raw_frames": raw_frames,
             "code_times": code_times,
             "debug_data": {},
             "pipeline_name": ",".join(sorted(pipeline_names)),
             "pipeline_settings": {},
             "camera_config": {},
-            "robot_pose": {
-                "x": pose.X(),
-                "y": pose.Y(),
-                "heading": pose.rotation().radians(),
-            },
+            "reference_pose": (
+                {
+                    "x": pose.X(),
+                    "y": pose.Y(),
+                    "heading": pose.rotation().radians(),
+                }
+                if pose is not None
+                else None
+            ),
         }
         if hasattr(handler, "get_camera_debug_data"):
             frame_data["debug_data"] = handler.get_camera_debug_data() or {}
-        if hasattr(handler, "get_camera_debug_frame"):
+        if self._annotations_wanted() and hasattr(handler, "get_camera_debug_frame"):
             debug_frame = handler.get_camera_debug_frame(frame)
             if debug_frame is not None:
                 frame_data["debug_frame"] = debug_frame
 
         return frame_data
 
+    @staticmethod
+    def _apply_loop_timing(frame_data: dict, loop_s: float) -> None:
+        if loop_s <= 0:
+            return
+        frame_data["loop_s"] = loop_s
+        frame_data["fps"] = round(1.0 / loop_s, 1)
+
     def run_solo_mode(self):
         max_fps = self.config.get("max_fps", 0)
+        print_fps = performance.get_profile().fps_console_print
         last_frame_data = None
+        last_loop_s = 0.0
         try:
             camera = self.cameras[0]
             self.run_solo_vision(camera)
             while not self.shutdown_event.is_set():
                 camera = self.cameras[0]
+                if self._replay_at_end():
+                    break
                 if self.pause_event.is_set():
                     if last_frame_data is not None:
-                        # raw_frames is cleared: the recorder consumes them on
-                        # every update() tick, and re-feeding the held frame
-                        # would write the same picture 20 times a second
                         frozen = {**last_frame_data, "fps": 0, "raw_frames": {}}
                         self._update_utilities(frozen)
                         self._update_web(frozen)
@@ -752,12 +1210,15 @@ class iSpy:
                 t_start = time.perf_counter()
                 frame_data = self._run_loop_body_solo(camera)
                 last_frame_data = frame_data
+                # Report the last complete iteration (body + utilities + web).
+                self._apply_loop_timing(frame_data, last_loop_s)
 
                 self._update_utilities(frame_data)
 
                 t_web = time.perf_counter()
                 self._update_web(frame_data)
                 frame_data["code_times"]["web"] = time.perf_counter() - t_web
+                last_loop_s = time.perf_counter() - t_start
 
                 if max_fps > 0:
                     elapsed = time.perf_counter() - t_start
@@ -765,11 +1226,13 @@ class iSpy:
                     time.sleep(sleep_time)
 
                 actual_fps = 1.0 / max(time.perf_counter() - t_start, 1e-6)
-                print(f"\rFPS: {actual_fps:.1f}   ", end="")
+                if print_fps:
+                    inf_ms = frame_data.get("vision_s", 0) * 1000
+                    print(f"\rFPS: {actual_fps:.1f} | Inf: {inf_ms:.1f}ms   ", end="")
 
         finally:
-            print()
-            self._finish_replay_compare()
+            if print_fps:
+                print()
             self._stop_all_plugins()
             if self.web_app:
                 self.web_app.stop()
@@ -782,13 +1245,17 @@ class iSpy:
             self.logger.error("Multi-camera handler not initialized.")
             return
         max_fps = self.config.get("max_fps", 0)
+        print_fps = performance.get_profile().fps_console_print
         try:
             self.logger.info("Multi mode - warming up...")
             self.run_multi_vision(handler)
             self.logger.info("Warm-up complete.")
 
             last_frame_data = None
+            last_loop_s = 0.0
             while not self.shutdown_event.is_set():
+                if self._replay_at_end():
+                    break
                 if self.pause_event.is_set():
                     if last_frame_data is not None:
                         frozen = {**last_frame_data, "fps": 0, "raw_frames": {}}
@@ -800,12 +1267,15 @@ class iSpy:
                 t_start = time.perf_counter()
                 frame_data = self._run_loop_body_multi(handler)
                 last_frame_data = frame_data
+                # Report the last complete iteration (body + utilities + web).
+                self._apply_loop_timing(frame_data, last_loop_s)
 
                 self._update_utilities(frame_data)
 
                 t_web = time.perf_counter()
                 self._update_web(frame_data)
                 frame_data["code_times"]["web"] = time.perf_counter() - t_web
+                last_loop_s = time.perf_counter() - t_start
 
                 if max_fps > 0:
                     elapsed = time.perf_counter() - t_start
@@ -813,12 +1283,27 @@ class iSpy:
                     time.sleep(sleep_time)
 
                 actual_fps = 1.0 / max(time.perf_counter() - t_start, 1e-6)
-                print(f"\rFPS: {actual_fps:.1f}   ", end="")
+                if print_fps:
+                    inf_ms = frame_data.get("vision_s", 0) * 1000
+                    print(f"\rFPS: {actual_fps:.1f} | Inf: {inf_ms:.1f}ms   ", end="")
 
         finally:
-            print()
-            self._finish_replay_compare()
+            if print_fps:
+                print()
             self._stop_all_plugins()
             if self.web_app:
                 self.web_app.stop()
             handler.destroy()
+
+    def _replay_at_end(self) -> bool:
+        sources = [getattr(camera, "_delegate", camera) for camera in self.cameras]
+        if not sources or not all(
+            getattr(source, "camera_type", None) == "replay" for source in sources
+        ):
+            return False
+        finished = []
+        for source in sources:
+            status = getattr(source, "replay_finished", False)
+            finished.append(bool(status() if callable(status) else status))
+        return all(finished)
+

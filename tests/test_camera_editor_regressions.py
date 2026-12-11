@@ -94,6 +94,42 @@ class TestEditModeDeviceArea(unittest.TestCase):
         # readonly value always validates - no required-dropdown trap
         self.assertIn("String(el.value || '').trim() !== ''", body)
 
+class TestAddCameraSourceChoices(unittest.TestCase):
+    def test_add_requires_available_source_and_reports_empty_discovery(self):
+        body = func_body("openCameraModal")
+        self.assertIn("loadAvailableSources()", body)
+        self.assertIn("No unused cameras detected", body)
+        self.assertIn("pulseAddCameraButton()", body)
+
+    def test_tello_add_source_is_selected_from_type_specific_options(self):
+        body = func_body("renderSourceSection")
+        self.assertIn("type: 'select'", body)
+        self.assertIn("camModal.availableSources.tello", body)
+
+    def test_detected_camera_locks_type_but_keeps_device_selectable(self):
+        self.assertIn("camTypeSel.disabled = true", func_body("openCameraModal"))
+        self.assertNotIn("sel.disabled = true", func_body("populateDevices"))
+
+    def test_device_options_populate_after_select_is_attached(self):
+        body = func_body("renderSourceSection")
+        self.assertLess(
+            body.index("holder.insertBefore(newRow"),
+            body.index("populateDevices().then(initSettingsFlow)"),
+        )
+
+
+class TestCalibrationClassChoices(unittest.TestCase):
+    def test_calibration_classes_are_selected_from_model_metadata(self):
+        body = func_body("buildCalibrationClassInput")
+        self.assertIn("document.createElement('select')", body)
+        self.assertIn("input.disabled = true", body)
+        self.assertNotIn("document.createElement('input')", body)
+
+    def test_ground_plane_height_explains_its_projection_plane(self):
+        body = func_body("renderGroundPlaneCalibration")
+        self.assertIn("window.ispyHelpHTML", body)
+        self.assertIn("horizontal plane at that elevation", body)
+
 
 if __name__ == "__main__":
     unittest.main()

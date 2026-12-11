@@ -7,8 +7,8 @@ import numpy as np
 
 @dataclass
 class Ray:
-    origin: np.ndarray  # (3,) robot-frame, inches
-    direction: np.ndarray  # (3,) unit vector, robot-frame
+    origin: np.ndarray  # (3,) world/camera frame, inches
+    direction: np.ndarray  # (3,) unit vector, world/camera frame
 
 
 def pixel_to_ray(
@@ -51,7 +51,47 @@ def pixel_to_ray(
     return Ray(origin=origin, direction=direction)
 
 
-def camera_point_to_robot(
+def world_to_pixel(
+    point,
+    img_w: int,
+    img_h: int,
+    focal_length_px: float,
+    camera_x: float,
+    camera_y: float,
+    camera_z: float,
+    yaw_deg: float,
+    pitch_deg: float,
+) -> tuple[float, float] | None:
+    """Project a native world point into the camera image.
+
+    Inverse of :func:`pixel_to_ray`, ignoring lens distortion. Returns
+    ``None`` when the point is behind the camera.
+    """
+    rx = float(point[0]) - camera_x
+    ry = float(point[1]) - camera_y
+    rz = float(point[2]) - camera_z
+
+    yaw = math.radians(yaw_deg)
+    cy, sy = math.cos(yaw), math.sin(yaw)
+    dx2 = rx * cy - ry * sy
+    dz2 = rx * sy + ry * cy
+
+    pitch = math.radians(pitch_deg)
+    cp, sp = math.cos(pitch), math.sin(pitch)
+    dy2 = -rz
+    dy = dy2 * cp - dz2 * sp
+    dz = dy2 * sp + dz2 * cp
+    if dz <= 1e-9:
+        return None
+
+    f = max(focal_length_px, 1e-6)
+    return (
+        img_w / 2.0 + (dx2 / dz) * f,
+        img_h / 2.0 + (dy / dz) * f,
+    )
+
+
+def camera_point_to_world(
     camera_point: tuple[float, float, float],
     camera_x: float,
     camera_y: float,
@@ -76,7 +116,33 @@ def camera_point_to_robot(
     )
 
 
-def camera_rotation_to_robot(
+def euler_to_matrix(roll: float, pitch: float, yaw: float) -> np.ndarray:
+    """ZYX Euler angles (radians) to a rotation matrix: Rz(yaw)Ry(pitch)Rx(roll)."""
+    cr, sr = math.cos(roll), math.sin(roll)
+    cp, sp = math.cos(pitch), math.sin(pitch)
+    cy, sy = math.cos(yaw), math.sin(yaw)
+    rx = np.array([[1, 0, 0], [0, cr, -sr], [0, sr, cr]], dtype=np.float64)
+    ry = np.array([[cp, 0, sp], [0, 1, 0], [-sp, 0, cp]], dtype=np.float64)
+    rz = np.array([[cy, -sy, 0], [sy, cy, 0], [0, 0, 1]], dtype=np.float64)
+    return rz @ ry @ rx
+
+
+def matrix_to_euler(rotation_matrix: np.ndarray) -> tuple[float, float, float]:
+    """Inverse of :func:`euler_to_matrix` (ZYX order, radians)."""
+    R = np.asarray(rotation_matrix, dtype=np.float64)
+    sy = math.sqrt(R[0, 0] ** 2 + R[1, 0] ** 2)
+    if sy > 1e-6:
+        roll = math.atan2(R[2, 1], R[2, 2])
+        pitch = math.atan2(-R[2, 0], sy)
+        yaw = math.atan2(R[1, 0], R[0, 0])
+    else:
+        roll = math.atan2(-R[1, 2], R[1, 1])
+        pitch = math.atan2(-R[2, 0], sy)
+        yaw = 0.0
+    return roll, pitch, yaw
+
+
+def camera_rotation_to_world(
     rotation_matrix: np.ndarray,
     yaw_deg: float,
     pitch_deg: float,
@@ -132,3 +198,9 @@ def closest_point_between_rays(
         return None
 
     return (p1 + p2) / 2.0, residual
+
+
+# Backwards-compatible aliases for the old robot-centric names.
+camera_point_to_robot = camera_point_to_world
+camera_rotation_to_robot = camera_rotation_to_world
+

@@ -4,7 +4,7 @@
 <h1>Cameras</h1>
 <div id="camera-controls" class="card controls-bar">
   <label class="controls-label">
-    Refresh interval
+    Rescan Interval
     <select id="refresh-rate" onchange="setRefreshRate()">
       <option value="500">500ms</option>
       <option value="1000" selected>1s</option>
@@ -27,7 +27,7 @@
     </div>
     <div class="camera-lightbox-body">
       <div class="camera-lightbox-feed">
-        <img id="lightbox-feed" src="" alt="" onclick="toggleLightboxMax()" title="Maximize">
+        <img id="lightbox-feed" src="" alt="" onclick="lightboxFeedClick(event)" title="Maximize">
       </div>
       <div class="camera-lightbox-tuning">
         <div class="tune-header">
@@ -35,12 +35,23 @@
           <button type="button" class="btn-sm" onclick="resetTuning()">Reset</button>
         </div>
         <div id="tune-sliders"></div>
+        <div id="pipeline-tune" style="display:none;">
+          <div class="tune-header" style="margin-top:14px;">
+            <strong>HSV tuning</strong>
+            <span>
+              <button type="button" class="btn-sm" onclick="toggleEyedropper()" id="eyedropper-btn">Eyedropper</button>
+              <button type="button" class="btn-sm" onclick="resetPipelineTuning()">Reset</button>
+            </span>
+          </div>
+          <div id="hsv-sample" style="display:none;"></div>
+          <div id="pipeline-tune-sliders"></div>
+        </div>
       </div>
     </div>
   </div>
 </div>
 
-<!-- shared add/edit modal, every field renders from the same schema so the two modes can never drift apart lol -->
+
 <div id="camera-modal" class="modal-overlay" style="display:none;" onclick="if(event.target===this)closeCameraModal()">
   <div class="modal camera-modal">
 <div id="camera-modal-header">
@@ -48,7 +59,7 @@
       <span id="camera-modal-note" class="restart-badge">Restart vision to apply</span>
       <span id="pipeline-warning" class="pill warning-pill hidden"></span>
 </div>
-    <!-- model-backed pipelines offer New/Load Profile: saved runs to copy, or a blank form -->
+    
     <div id="model-profile-tabs" class="settings-tabs" style="display:none;">
       <button type="button" class="settings-tab" id="profile-tab-new" onclick="setProfileTab('new')">New Profile</button>
       <button type="button" class="settings-tab" id="profile-tab-load" onclick="setProfileTab('load')">Load Profile</button>
@@ -61,7 +72,7 @@
   </div>
 </div>
 
-<!-- camera calibration wizard: known-object (focal/FOV) + ChArUco intrinsics -->
+
 <div id="calibration-modal" class="modal-overlay" style="display:none;" onclick="if(event.target===this)closeCalibrationWizard()">
   <div class="modal calibration-modal">
     <div id="calibration-header">
@@ -151,7 +162,7 @@
     max-height: 300px;
     overflow-y: auto;
     border: 1px solid var(--border);
-    border-radius: var(--radius);
+    border-radius: 8px;
     padding: 8px;
     margin: 8px 0;
   }
@@ -163,10 +174,10 @@
     margin: 2px 0;
     background: transparent;
     border: 1px solid transparent;
-    border-radius: var(--radius-sm);
+    border-radius: 6px;
     cursor: pointer;
   }
-  .folder-picker-item:hover { border-color: var(--accent); }
+  .folder-picker-item:hover { border-color: var(--border-light); }
   .picker-hint {
     font-size: 0.8rem;
     color: var(--text-dim);
@@ -174,23 +185,44 @@
     line-height: 1.4;
   }
 
+  .discovered-preview-badge {
+    position: absolute; top: 10px; left: 10px; z-index: 1;
+    padding: 3px 8px; border-radius: 999px;
+    background: var(--accent-dim); color: var(--accent-strong);
+    font-size: 0.75rem; font-weight: 700; text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  .discovered-preview-link {
+    border: 0; padding: 0; background: none; color: var(--accent-strong);
+    font: inherit; font-size: 0.9rem; font-weight: 600; cursor: pointer;
+  }
+  .discovered-preview-link:hover { color: var(--accent); }
+  .discovered-preview-link:disabled { opacity: 0.65; cursor: wait; }
+  .discovered-preview-feed-wrap { margin-top: 8px; }
+
   .camera-modal { max-width: 640px; width: 92%; }
   #camera-modal-header { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
   #camera-modal-header h3 { margin: 0; }
   #camera-modal-note { margin-left: auto; }
+  @keyframes camera-add-flash {
+    0%, 100% { box-shadow: none; }
+    50% { box-shadow: 0 0 0 4px var(--bad); }
+  }
+  .camera-add-flash { animation: camera-add-flash 0.35s ease-in-out 3; }
 
   .calibration-modal { max-width: 760px; width: 94%; }
   #calibration-header { display: flex; align-items: center; gap: 10px; margin-bottom: 0; padding-bottom: 14px; border-bottom: 1px solid var(--border); }
   #calibration-header h3 { margin: 0; font-size: 1rem; }
   #calibration-note { margin-left: auto; }
   .calib-pipeline-badge {
-    display: none; padding: 2px 8px; border-radius: var(--radius-sm);
-    background: var(--accent-dim); color: var(--accent);
+    display: none; padding: 2px 8px; border-radius: 4px;
+    background: var(--bg-surface); color: var(--text);
     font-size: 0.68rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em;
+    border: 1px solid var(--border);
   }
   .calib-pipeline-badge.visible { display: inline-block; }
   .calib-stage {
-    position: relative; border-radius: var(--radius); overflow: hidden;
+    position: relative; border-radius: 8px; overflow: hidden;
     background: #000; border: 1px solid var(--border);
   }
   .calib-stage img { width: 100%; display: block; aspect-ratio: 16/9; object-fit: contain; background: #000; }
@@ -204,7 +236,7 @@
   }
   .calib-section {
     background: var(--bg-surface); border: 1px solid var(--border);
-    border-radius: var(--radius); padding: 14px; margin-top: 12px;
+    border-radius: 8px; padding: 14px; margin-top: 12px;
   }
   .calib-section-title {
     font-size: 0.72rem; font-weight: 600; text-transform: uppercase;
@@ -229,7 +261,7 @@
   .calib-status.err { color: var(--bad); }
   .calib-result-card {
     background: var(--ok-dim); border: 1px solid var(--ok);
-    border-radius: var(--radius); padding: 12px 14px; margin-top: 10px;
+    border-radius: 8px; padding: 12px 14px; margin-top: 10px;
   }
   .calib-result-card.err {
     background: var(--bad-dim); border-color: var(--bad);
@@ -261,9 +293,9 @@
     transition: transform 0.15s;
   }
   .settings-section details[open] summary::before { transform: rotate(90deg); }
-  .settings-section details summary:hover { color: var(--accent); }
+  .settings-section details summary:hover { color: var(--accent-strong); }
   .settings-section.step-hidden { display: none; }
-  .settings-section.step-active { outline: 1px solid var(--accent); outline-offset: 4px; border-radius: var(--radius); }
+  .settings-section.step-active { outline: 1px solid var(--accent); outline-offset: 4px; border-radius: 8px; }
   .form-field.field-invalid input, .form-field.field-invalid select { border-color: var(--bad); }
 
   .form-field { margin-bottom: 10px; }
@@ -297,6 +329,117 @@
   .tune-slider-value { color: var(--text-dim); font-variant-numeric: tabular-nums; white-space: nowrap; }
   .tune-slider-row input[type="range"] { width: 100%; }
   .tune-slider-row input[type="checkbox"] { width: auto; margin-left: auto; }
+
+  /* Camera card actions. Built-ins get one fixed tone each, plugin actions get a
+     curated five-tone run, and anything past five hashes into the same palette so
+     colors stay stable between refreshes and never leave the theme. */
+  .cam-actions {
+    display: inline-flex; align-items: center; gap: 6px;
+    margin-left: 2px; padding-left: 8px; border-left: 1px solid var(--border);
+  }
+  .cam-action { white-space: nowrap; }
+  .cam-action:disabled { opacity: 0.6; cursor: default; }
+
+  .cam-tone {
+    background: var(--cam-bg, var(--bg-surface));
+    color: var(--cam-fg, var(--text));
+    box-shadow: inset 0 0 0 1px var(--cam-line, transparent);
+  }
+  .cam-tone:hover:not(:disabled) {
+    background: var(--cam-bg-hover, var(--cam-bg, var(--bg-surface)));
+    color: var(--cam-fg, var(--text));
+  }
+  .cam-tone-primary {
+    --cam-bg: var(--btn-bg); --cam-fg: var(--btn-text);
+    --cam-bg-hover: var(--btn-bg-hover); --cam-line: var(--btn-bg);
+  }
+  .cam-tone-neutral {
+    --cam-bg: var(--bg-surface); --cam-fg: var(--text);
+    --cam-bg-hover: var(--border); --cam-line: var(--border-light);
+  }
+  .cam-tone-danger {
+    --cam-bg: transparent; --cam-fg: var(--bad);
+    --cam-bg-hover: var(--bad-dim); --cam-line: var(--bad);
+  }
+  .cam-tone-ink {
+    --cam-bg: #242424; --cam-fg: #ffffff;
+    --cam-bg-hover: #3a3a3a; --cam-line: #242424;
+  }
+  .cam-tone-accent {
+    --cam-bg: var(--accent); --cam-fg: var(--on-accent);
+    --cam-bg-hover: var(--accent-hover); --cam-line: var(--accent);
+  }
+  .cam-tone-soft {
+    --cam-bg: var(--accent-dim); --cam-fg: var(--accent-strong);
+    --cam-bg-hover: rgba(227,82,5,0.20); --cam-line: var(--accent);
+  }
+  .cam-tone-warn {
+    --cam-bg: var(--warn); --cam-fg: var(--on-warn);
+    --cam-bg-hover: var(--warn-hover); --cam-line: var(--warn);
+  }
+  .cam-tone-ok {
+    --cam-bg: var(--ok); --cam-fg: var(--on-ok);
+    --cam-bg-hover: var(--ok); --cam-line: var(--ok);
+  }
+  .cam-tone-ok:hover:not(:disabled) { filter: brightness(0.92); }
+  html[data-theme="dark"] .cam-tone-ink {
+    --cam-bg: #e8e8e8; --cam-fg: #0a0a0a;
+    --cam-bg-hover: #ffffff; --cam-line: #e8e8e8;
+  }
+  html[data-theme="dark"] .cam-tone-soft {
+    --cam-bg-hover: rgba(227,82,5,0.28);
+  }
+  .cam-action.active {
+    background: var(--accent-dim); color: var(--accent-strong);
+    box-shadow: inset 0 0 0 1px var(--accent);
+  }
+  .cam-action.active:hover:not(:disabled) {
+    background: var(--accent-dim); color: var(--accent-strong);
+  }
+
+  /* dual thumb range field (range schema type) */
+  .range-field { display: flex; flex-direction: column; gap: 6px; flex: 1; min-width: 0; }
+  .range-track { position: relative; height: 22px; }
+  .range-track::before {
+    content: ''; position: absolute; left: 0; right: 0; top: 9px; height: 4px;
+    border-radius: 2px; background: var(--bg-surface);
+    border: 1px solid var(--border);
+  }
+  .range-track-hue::before {
+    border: none;
+    background: linear-gradient(to right, #ff0000 0%, #ffff00 16.7%, #00ff00 33.3%,
+      #00ffff 50%, #0000ff 66.7%, #ff00ff 83.3%, #ff0000 100%);
+  }
+  .range-fill {
+    position: absolute; top: 9px; height: 6px; border-radius: 3px;
+    background: var(--accent); opacity: 0.45; pointer-events: none;
+  }
+  .range-track-hue .range-fill { background: rgba(0,0,0,0.55); opacity: 1; }
+  .range-thumb {
+    position: absolute; left: 0; top: 0; width: 100%; height: 22px; margin: 0;
+    background: transparent; pointer-events: none;
+    -webkit-appearance: none; appearance: none;
+  }
+  .range-thumb::-webkit-slider-runnable-track { background: transparent; }
+  .range-thumb::-moz-range-track { background: transparent; }
+  .range-thumb::-webkit-slider-thumb {
+    pointer-events: auto; -webkit-appearance: none; appearance: none;
+    width: 14px; height: 14px; margin-top: 0; border-radius: 50%;
+    background: var(--accent); border: 2px solid var(--text);
+    box-shadow: var(--shadow); cursor: pointer;
+  }
+  .range-thumb::-moz-range-thumb {
+    pointer-events: auto; width: 12px; height: 12px; border-radius: 50%;
+    background: var(--accent); border: 2px solid var(--text); cursor: pointer;
+  }
+  .range-numbers { display: flex; align-items: center; gap: 6px; }
+  .range-num { width: 74px; }
+  .range-sep { color: var(--text-dim); }
+  .sample-tol { display: inline-flex; align-items: center; gap: 4px; font-size: 0.8rem; color: var(--text-dim); }
+  #hsv-sample { margin: 6px 0 10px; }
+  #hsv-sample .form-help { margin-left: 0; }
+  #hsv-sample .range-numbers { flex-wrap: wrap; margin: 6px 0; }
+  #eyedropper-btn.active { background: var(--accent-dim); color: var(--accent-strong); border: 1px solid var(--accent); }
   .tune-status { color: var(--text-dim); font-size: 0.8rem; }
   .tune-status.ok { color: var(--ok); }
   .tune-status.err { color: var(--bad); }
@@ -316,9 +459,10 @@
     width: 38px; height: 38px; padding: 0; line-height: 1; font-size: 1.5rem;
     background: var(--bg-surface); color: var(--text-dim);
     border: 1px solid var(--border); border-radius: 50%;
+    align-items: center; justify-content: center;
   }
   .lightbox-max-close:hover { color: var(--text); }
-  .camera-lightbox-max .lightbox-max-close { display: block; }
+  .camera-lightbox-max .lightbox-max-close { display: flex; }
   @media (max-width: 900px) {
     .camera-lightbox-body { flex-direction: column; }
     .camera-lightbox-feed { order: 1; }
@@ -337,6 +481,21 @@
   .profile-row .status-dot { margin-right: 6px; }
   .profile-details { font-size: .8rem; color: var(--text-dim); padding: 4px 8px; line-height: 1.5; }
   .profile-details .profile-detail { display: flex; justify-content: space-between; gap: 12px; }
+
+  /* raw snapshot action sits in the camera footer, clear of the video */
+  .camera-snap-btn {
+    flex: 0 0 auto; margin-left: auto;
+    width: 30px; height: 30px; padding: 0; border-radius: 50%;
+    display: inline-flex; align-items: center; justify-content: center;
+    background: var(--bg-surface); color: var(--text-dim);
+    border: 1px solid var(--border); box-shadow: none;
+    cursor: pointer;
+    transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+  }
+  .camera-snap-btn:hover { background: var(--bg-elevated); color: var(--text); border-color: var(--border-light); }
+  .camera-snap-btn:disabled { opacity: 0.55; cursor: default; }
+  .camera-snap-btn svg { width: 15px; height: 15px; }
+
 </style>
 
 <script>
@@ -344,11 +503,38 @@
 
 let refreshTimer = null;
 let currentRate = 1000;
+// the profile scales this page's refresh dropdown and pauses it while the tab is
+// hidden - the user's interval is kept, just stretched
+function refreshMs(base) {
+  const k = (window.ispyPerf && window.ispyPerf.ui_poll_multiplier) || 1;
+  return Math.max(1, Math.round(base * k));
+}
+
+function stopRefreshTimer() {
+  if (refreshTimer) {
+    clearInterval(refreshTimer);
+    refreshTimer = null;
+  }
+}
+
+function startRefreshTimer() {
+  stopRefreshTimer();
+  refreshTimer = setInterval(() => {
+    if (document.visibilityState === 'hidden' && window.ispyPerf.pause_poll_hidden) return;
+    refreshCameras();
+  }, refreshMs(currentRate));
+}
+
+document.addEventListener('ispy:performance', () => {
+  if (refreshTimer) startRefreshTimer();
+});
+
 let knownCameras = new Map();
 const camerasConn = connTracker(2);
 let pipelineSchemas = {};
-let cameraSchemas = {};   // camera_type -> config_schema() from /api/camera_schemas
-
+const CAMERA_ADMIN = {{ editor_admin | tojson }};
+let cameraSchemas = {}; // camera_type -> config_schema() from /api/camera_schemas
+let knownModels = [];   // /api/models cache - carries each model's detected class names
 const camModal = {
   mode: 'add',       // 'add' | 'edit'
   data: null,        // camera config entry (edit) or null (add)
@@ -357,31 +543,40 @@ const camModal = {
   flow: { index: 0 }, // index into the modal's stepped section flow
   profileTab: 'new', // 'new' | 'load' - model profile tabs on model-backed pipelines
   profiles: [],      // /api/model_profiles/<pipeline> items
+  classNames: [],    // detected classes of the camera's vision model
+  availableSources: {},
 };
 
 /* Common (non-schema) field definitions */
 
 const COMMON_SECTIONS = [
   { title: 'Mount & Location', fields: ['x', 'y', 'height', 'yaw', 'pitch'] },
-  { title: 'Capture', fields: ['subsystem', 'grayscale', 'capture_fps', 'exposure_time', 'gain', 'fps_cap'] },
+  { title: 'Capture', fields: ['subsystem', 'grayscale', 'exposure_time', 'gain', 'fps_cap'] },
 ];
 
-const _UNIT_LABELS = { inch:'in', inches:'in', foot:'ft', feet:'ft', meter:'m', meters:'m', centimeter:'cm', centimeters:'cm', frc:'in' };
 let _globalUnit = 'frc';
+let _globalUnitLabel = 'in';
 
-function _posUnit() { return _UNIT_LABELS[_globalUnit] || _globalUnit; }
+function _posUnit() { return _globalUnitLabel || _globalUnit; }
 
 async function _syncUnit() {
   try {
-    const d = await fetch('/api/settings').then(r => r.json());
-    if (d.config && d.config.unit) _globalUnit = d.config.unit;
+    const d = await fetch('/api/units').then(r => r.json());
+    const packs = d.packs || [];
+    const active = packs.find(p => p.key === d.active) ||
+      packs.find(p => (p.aliases || []).includes(d.active));
+    const pack = active || packs[0];
+    if (pack) {
+      _globalUnit = pack.key;
+      _globalUnitLabel = (pack.labels && pack.labels.input) || pack.input_unit || pack.key;
+    }
   } catch (_) {}
 }
 
 const COMMON_FIELDS = {
   device: { label: 'Device', type: 'device', required: true, help: 'A physical camera detected on this machine.' },
   source: { label: 'Source', type: 'text', required: true, help: 'Camera index (e.g. 0), a /dev/video path, or an RTSP / MJPEG URL.' },
-  camera_type: { label: 'Camera Type', type: 'select', required: true, default: 'opencv', options: ['opencv', 'tello'], help: 'Select the camera source type (most likely OpenCV). Replay cameras are not created here - use `ispy-boot --replay <session folder>`.' },
+  camera_type: { label: 'Camera Type', type: 'select', required: true, default: 'opencv', options: CAMERA_ADMIN ? ['opencv', 'tello'] : ['opencv'], help: 'Select the camera source type (most likely OpenCV). Replay cameras are not created here - use `ispy-boot --replay <session folder>`.' },
   name: { label: 'Name', type: 'text', required: true, default: '', help: 'Short unique name used on the dashboard and in code (e.g. front_cam).' },
   pipeline: { label: 'Pipeline', type: 'pipeline', required: true },
   replay_cam: { label: 'Recorded Camera', type: 'text', default: '', help: 'Which camera to replay out of a session folder. Leave blank to take the first one found.' },
@@ -390,17 +585,15 @@ const COMMON_FIELDS = {
   tello_ip: { label: 'Tello IP', type: 'text', default: '192.168.10.1', help: 'IP address of the Tello drone access point.' },
   tello_command_port: { label: 'Command Port', type: 'number', default: 8889, help: 'UDP port for Tello AT commands.' },
   tello_video_port: { label: 'Video Port', type: 'number', default: 11111, help: 'Local UDP port for Tello H.264 video stream.' },
-  x: { label: 'X offset', type: 'number', step: 0.01, unit: _posUnit(), default: 0 },
-  y: { label: 'Y offset', type: 'number', step: 0.01, unit: _posUnit(), default: 0 },
+  x: { label: 'X offset', type: 'number', step: 0.01, unit: _posUnit(), default: 0, help: 'Camera position in the active unit pack frame. With frc (WPILib): +X is forward. With metric/imperial: +X is right.' },
+  y: { label: 'Y offset', type: 'number', step: 0.01, unit: _posUnit(), default: 0, help: 'Camera position in the active unit pack frame. With frc (WPILib): +Y is left. With metric/imperial: +Y is forward.' },
   height: { label: 'Mount height', type: 'number', step: 0.01, unit: _posUnit(), default: 0, help: 'Height of the camera above the ground plane. Feeds the triangulation ray origin - this is the field pipelines actually use.' },
-  yaw: { label: 'Yaw', type: 'number', step: 0.1, unit: 'deg', default: 0, help: 'Horizontal rotation. Positive angles turn the camera right.' },
-  pitch: { label: 'Pitch', type: 'number', step: 0.1, unit: 'deg', default: 0, help: 'Vertical tilt. Positive tilts the camera down toward the field.' },
-  subsystem: { label: 'Subsystem', type: 'select', options: ['field', 'robot', 'other'], default: 'field' },
+  yaw: { label: 'Yaw', type: 'number', step: 0.1, unit: 'deg', default: 0, help: 'Horizontal rotation in the active unit pack\'s frame. With frc (WPILib): 0 faces forward (+X) and positive turns left (CCW). With metric/imperial: 0 faces forward (+Y) and positive turns right.' },
+  pitch: { label: 'Pitch', type: 'number', step: 0.1, unit: 'deg', default: 0, help: 'Vertical tilt. Positive tilts the camera down in every built-in pack.' },
   grayscale: { label: 'Grayscale', type: 'boolean', default: false, help: 'Convert frames to grayscale before processing (slightly faster).' },
   exposure_time: { label: 'Exposure', type: 'number', step: 1, unit: '\u00b5s', nullable: true, help: 'Fixed exposure in microseconds. Leave empty for the camera default.' },
   gain: { label: 'Gain', type: 'number', step: 1, nullable: true, help: 'Fixed sensor gain. Leave empty for the camera default.' },
   fps_cap: { label: 'FPS cap', type: 'number', step: 1, nullable: true, help: 'Hard cap on capture framerate. Leave empty for uncapped.' },
-  capture_fps: { label: 'Capture FPS', type: 'number', min: 1, max: 240, step: 1, default: 30, help: 'Request 1–240 FPS capture and preview. When supported modes can be listed, the best rate at or below your request is selected; otherwise the camera uses its accepted or default mode. Delivered FPS is shown on the camera card and Health page. Restart to apply.' },
 };
 
 function humanizePipelineName(name) {
@@ -442,13 +635,85 @@ function effectiveValue(key) {
 function modelValue(source) {
   if (!source) return '';
   if (typeof source === 'object') source = source.source_pt || source.file_path || '';
-  return String(source || '').split('/').pop();
+  return String(source || '').split(/[\\/]/).pop();
+}
+
+async function loadKnownModels() {
+  try {
+    const data = await fetch('/api/models').then(r => r.json());
+    knownModels = data.models || [];
+  } catch (e) {
+    knownModels = [];
+  }
+  return knownModels;
+}
+
+function classNamesFromModel(model) {
+  const names = model && model.names;
+  if (!names) return [];
+  const entries = Array.isArray(names)
+    ? names.map((name, i) => [i, name])
+    : Object.entries(names);
+  return entries
+    .sort((a, b) => Number(a[0]) - Number(b[0]))
+    .map(([, name]) => String(name || '').trim())
+    .filter(Boolean);
+}
+
+function classNamesForModel(ref) {
+  const candidates = (ref && typeof ref === 'object')
+    ? [ref.source_pt, ref.file_path]
+    : [ref];
+  for (const candidate of candidates) {
+    const name = modelValue(candidate);
+    const model = knownModels.find(m => m.name === name);
+    if (model) return classNamesFromModel(model);
+  }
+  return [];
+}
+
+function fillClassSelect(select, value) {
+  const classes = Array.isArray(select._classes) ? select._classes : [];
+  const selected = value == null ? '' : String(value);
+  select.innerHTML = '';
+  const placeholder = document.createElement('option');
+  placeholder.value = '';
+  placeholder.textContent = classes.length ? 'Select class...' : 'No model classes found';
+  select.appendChild(placeholder);
+  classes.forEach(name => {
+    const option = document.createElement('option');
+    option.value = name;
+    option.textContent = name;
+    select.appendChild(option);
+  });
+  let savedOption = false;
+  if (selected && !classes.includes(selected)) {
+    // Keep values from older configs visible even if the current model has
+    // no matching class (or no metadata at all).
+    const option = document.createElement('option');
+    option.value = selected;
+    option.textContent = selected + ' (saved)';
+    select.appendChild(option);
+    savedOption = true;
+  }
+  select.value = (classes.includes(selected) || savedOption) ? selected : '';
+}
+
+function refreshModalClassNames() {
+  const input = $id(fieldId('vision_model'));
+  camModal.classNames = classNamesForModel(
+    input && input.value ? input.value : effectiveValue('vision_model'));
+  document.querySelectorAll('#camera-modal-body select.list-cell[data-field="class_name"]')
+    .forEach(sel => { sel._classes = camModal.classNames.slice(); fillClassSelect(sel, sel.value); });
 }
 
 function splitSchema(schema) {
   const out = { model: [], pipeline: [], optimization: [] };
   Object.entries(schema || {}).forEach(([key, raw]) => {
     const def = Object.assign({}, raw || {});
+    // Calibration-only fields (e.g. per-class sizes) live in the Calibrate
+    // wizard, not in the pipeline settings flow.
+    if (def.calibration_only) return;
     if (def.type === 'model') { out.model.push([key, def]); return; }
     const isMasterToggle = def.type === 'toggle' && (def.optimize_toggle || def.quantization);
     if (isMasterToggle) { out.pipeline.push([key, def]); return; }
@@ -470,10 +735,54 @@ function syncOptimization() {
   body.querySelectorAll('[data-gated="optimization"]').forEach(node => {
     node.classList.toggle('camera-hidden', !on);
   });
-  // field-level gates: only show while their master toggle is checked
-  body.querySelectorAll('[data-gated-by]').forEach(node => {
-    const toggle = $id(fieldId(node.dataset.gatedBy));
-    node.classList.toggle('camera-hidden', !toggle || !toggle.checked);
+  syncFieldGates();
+}
+
+function gateFieldActive(key, seen = new Set()) {
+  const field = camModal.fields.get(key);
+  const def = field && field.def;
+  if (!def) return true;
+  if (seen.has(key)) return true;
+  const chain = new Set(seen).add(key);
+  const gates = [];
+  if (def.gated_by) {
+    (Array.isArray(def.gated_by) ? def.gated_by : [def.gated_by])
+      .forEach(name => { if (!gates.includes(name)) gates.push(name); });
+  }
+  const values = (def.gate_values && typeof def.gate_values === 'object')
+    ? def.gate_values : {};
+  Object.keys(values).forEach(name => { if (!gates.includes(name)) gates.push(name); });
+  if (!gates.length) return true;
+  return gates.every(name => {
+    // A hidden source field cannot keep later fields visible. A stale
+    // checked "Quantize model" must not reveal its folder after "Convert"
+    // switches to a target that cannot be quantized.
+    const source = camModal.fields.get(name);
+    if (source && (source.def.gated_by || source.def.gate_values) &&
+        !gateFieldActive(name, chain)) return false;
+    const actual = readField(name);
+    if (Object.prototype.hasOwnProperty.call(values, name)) {
+      const expected = values[name];
+      return Array.isArray(expected) ? expected.includes(actual) : expected === actual;
+    }
+    return !!actual;
+  });
+}
+
+// Field-level visibility: gated_by keeps the old truthy-toggle meaning, while
+// gate_values makes a field conditional on a select value (e.g. z_mode).
+function syncFieldGates() {
+  const body = $id('camera-modal-body');
+  if (!body) return;
+  body.querySelectorAll('[data-field-key]').forEach(row => {
+    const key = row.dataset.fieldKey;
+    const field = camModal.fields.get(key);
+    const def = field && field.def;
+    if (!def || !(def.gated_by || def.gate_values)) return;
+    const active = gateFieldActive(key);
+    row.classList.toggle('camera-hidden', !active);
+    const control = field.el;
+    if (control && 'disabled' in control) control.disabled = !active;
   });
 }
 
@@ -513,14 +822,22 @@ function appendSchemaListRow(tbody, key, rowData, fields) {
   Object.keys(fields).forEach(fk => {
     const fdef = fields[fk] || {};
     const td = document.createElement('td');
-    const input = document.createElement('input');
+    const v = rowData ? rowData[fk] : (fdef.default != null ? fdef.default : '');
+    let input;
+    if (fdef.classes && camModal.classNames.length) {
+      // Class names come from the selected model's metadata - no hand typing.
+      input = document.createElement('select');
+      input._classes = camModal.classNames.slice();
+      fillClassSelect(input, v);
+    } else {
+      input = document.createElement('input');
+      input.type = fdef.type === 'number' ? 'number' : 'text';
+      if (fdef.step != null) input.step = fdef.step;
+      input.value = v == null ? '' : String(v);
+    }
     input.className = 'form-input list-cell';
     input.dataset.field = fk;
-    input.dataset.fieldType = fdef.type || 'text';
-    input.type = fdef.type === 'number' ? 'number' : 'text';
-    if (fdef.step != null) input.step = fdef.step;
-    const v = rowData ? rowData[fk] : (fdef.default != null ? fdef.default : '');
-    input.value = v == null ? '' : String(v);
+    input.dataset.fieldType = fdef.classes ? 'select' : (fdef.type || 'text');
     td.appendChild(input);
     tr.appendChild(td);
   });
@@ -569,6 +886,132 @@ function confirmResetCalibration() {
     });
 }
 
+function buildRangeControl(def, value, onChange) {
+  const min = Number(def.min ?? 0);
+  const max = Number(def.max ?? 255);
+  const step = Number(def.step ?? 1);
+  const wrap = !!def.wrap;
+  const fallback = Array.isArray(def.default) ? def.default : [min, max];
+  const source = Array.isArray(value) ? value : fallback;
+  const clamp = v => Math.min(Math.max(Number(v), min), max);
+  let lo = clamp(source[0]);
+  let hi = clamp(source[1]);
+  if (!wrap && lo > hi) { const t = lo; lo = hi; hi = t; }
+
+  const holder = document.createElement('div');
+  holder.className = 'range-field';
+
+  const track = document.createElement('div');
+  track.className = 'range-track' + (def.gradient === 'hue' ? ' range-track-hue' : '');
+  const fillA = document.createElement('div');
+  fillA.className = 'range-fill';
+  const fillB = document.createElement('div');
+  fillB.className = 'range-fill';
+
+  const loInput = document.createElement('input');
+  loInput.type = 'range';
+  loInput.className = 'range-thumb';
+  loInput.min = min; loInput.max = max; loInput.step = step;
+  loInput.value = lo;
+  const hiInput = document.createElement('input');
+  hiInput.type = 'range';
+  hiInput.className = 'range-thumb';
+  hiInput.min = min; hiInput.max = max; hiInput.step = step;
+  hiInput.value = hi;
+
+  track.appendChild(fillA);
+  track.appendChild(fillB);
+  track.appendChild(loInput);
+  track.appendChild(hiInput);
+
+  const numbers = document.createElement('div');
+  numbers.className = 'range-numbers';
+  const loNum = document.createElement('input');
+  loNum.type = 'number'; loNum.className = 'form-input range-num';
+  loNum.min = min; loNum.max = max; loNum.step = step; loNum.value = lo;
+  const sep = document.createElement('span');
+  sep.className = 'range-sep'; sep.textContent = '-';
+  const hiNum = document.createElement('input');
+  hiNum.type = 'number'; hiNum.className = 'form-input range-num';
+  hiNum.min = min; hiNum.max = max; hiNum.step = step; hiNum.value = hi;
+  numbers.appendChild(loNum);
+  numbers.appendChild(sep);
+  numbers.appendChild(hiNum);
+
+  holder.appendChild(track);
+  holder.appendChild(numbers);
+
+  const paint = () => {
+    const span = Math.max(max - min, 1);
+    const low = Number(loInput.value);
+    const high = Number(hiInput.value);
+    const pct = v => ((v - min) / span) * 100;
+    if (low <= high) {
+      fillA.style.left = pct(low) + '%';
+      fillA.style.width = Math.max(0, pct(high) - pct(low)) + '%';
+      fillB.style.width = '0%';
+    } else {
+      // wrapped band - the track is split into lo..max and min..hi
+      fillA.style.left = pct(low) + '%';
+      fillA.style.width = (100 - pct(low)) + '%';
+      fillB.style.left = '0%';
+      fillB.style.width = pct(high) + '%';
+    }
+  };
+
+  const commit = changed => {
+    let low = Number(loInput.value);
+    let high = Number(hiInput.value);
+    if (!wrap && low > high) {
+      if (changed === 'lo') { low = high; loInput.value = low; }
+      else { high = low; hiInput.value = high; }
+    }
+    loNum.value = low;
+    hiNum.value = high;
+    paint();
+    if (onChange) onChange([low, high]);
+  };
+
+  loInput.addEventListener('input', () => commit('lo'));
+  hiInput.addEventListener('input', () => commit('hi'));
+  loNum.addEventListener('change', () => {
+    loInput.value = clamp(loNum.value === '' ? min : loNum.value);
+    commit('lo');
+  });
+  hiNum.addEventListener('change', () => {
+    hiInput.value = clamp(hiNum.value === '' ? max : hiNum.value);
+    commit('hi');
+  });
+
+  holder._range = { loInput, hiInput, loNum, hiNum, paint, def };
+  paint();
+  return holder;
+}
+
+function setRangeControlValue(el, value) {
+  const parts = el && el._range;
+  if (!parts) return;
+  const min = Number(parts.def.min ?? 0);
+  const max = Number(parts.def.max ?? 255);
+  const fallback = Array.isArray(parts.def.default) ? parts.def.default : [min, max];
+  const src = Array.isArray(value) ? value : fallback;
+  const clamp = v => Math.min(Math.max(Number(v), min), max);
+  let lo = clamp(src[0]);
+  let hi = clamp(src[1]);
+  if (!parts.def.wrap && lo > hi) { const t = lo; lo = hi; hi = t; }
+  parts.loInput.value = lo;
+  parts.hiInput.value = hi;
+  parts.loNum.value = lo;
+  parts.hiNum.value = hi;
+  parts.paint();
+}
+
+function readRangeControl(el) {
+  const parts = el && el._range;
+  if (!parts) return [0, 0];
+  return [Number(parts.loInput.value), Number(parts.hiInput.value)];
+}
+
 function buildField(key, def, source) {
   const row = document.createElement('div');
   row.className = 'form-field';
@@ -580,6 +1023,8 @@ function buildField(key, def, source) {
   label.className = 'form-label';
   label.innerHTML = escapeHtml(def.label || humanizeFieldName(key)) +
     (def.unit ? ` <span class="form-unit">${escapeHtml(def.unit)}</span>` : '');
+  const fieldHelp = def.help ? window.ispyHelp(def.help) : null;
+  if (fieldHelp) label.appendChild(fieldHelp);
   line.appendChild(label);
 
   let control;
@@ -625,8 +1070,6 @@ function buildField(key, def, source) {
     control.className = 'form-input';
     control.type = 'number';
     if (def.step != null) control.step = def.step;
-    if (def.min != null) control.min = def.min;
-    if (def.max != null) control.max = def.max;
   } else if (type === 'list') {
     control = buildSchemaList(key, def);
   } else {
@@ -654,7 +1097,7 @@ function buildField(key, def, source) {
   }
   row.appendChild(line);
 
-  if (def.help) {
+  if (def.help && !fieldHelp) {
     const help = document.createElement('div');
     help.className = 'form-help';
     help.textContent = def.help;
@@ -663,8 +1106,14 @@ function buildField(key, def, source) {
 
   if (def.gated_by) row.dataset.gatedBy = def.gated_by;
   row.dataset.fieldKey = key;
-  control.addEventListener('input', () => row.classList.remove('field-invalid'));
-  control.addEventListener('change', () => row.classList.remove('field-invalid'));
+  control.addEventListener('input', () => {
+    row.classList.remove('field-invalid');
+    syncFieldGates();
+  });
+  control.addEventListener('change', () => {
+    row.classList.remove('field-invalid');
+    syncFieldGates();
+  });
 
   camModal.fields.set(key, { el: control, def, source });
   return row;
@@ -709,6 +1158,8 @@ function setFieldValue(key, value) {
     el.value = (value == null || value === '') ? '' : Number(value);
   } else if (def.type === 'boolean') {
     el.value = (value === true || value === 'true') ? 'true' : 'false';
+  } else if (def.type === 'range') {
+    setRangeControlValue(el, value);
   } else if (def.type === 'list') {
     const tbody = el.querySelector('tbody');
     if (tbody) {
@@ -722,8 +1173,10 @@ function setFieldValue(key, value) {
   } else {
     el.value = value == null ? (def.default != null ? String(def.default) : '') : String(value);
   }
-  el.dataset.original = def.type === 'list'
-    ? JSON.stringify(Array.isArray(value) ? value : [])
+  el.dataset.original = (def.type === 'list' || def.type === 'range')
+    ? JSON.stringify(def.type === 'range'
+      ? readRangeControl(el)
+      : (Array.isArray(value) ? value : []))
     : String(value == null ? def.default ?? '' : value);
 }
 
@@ -737,6 +1190,7 @@ function readField(key) {
     return Number(el.value);
   }
   if (def.type === 'boolean') return el.value === 'true';
+  if (def.type === 'range') return readRangeControl(el);
   if (def.type === 'list') return readSchemaList(el, def);
   if (el.value === '' && def.default != null) return def.default;
   return el.value;
@@ -776,6 +1230,22 @@ async function loadCameraSchemas() {
   }
 }
 
+async function loadAvailableSources() {
+  const response = await fetch('/api/cameras/sources');
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || 'Failed to detect available cameras');
+  return data.sources || {};
+}
+
+function pulseAddCameraButton() {
+  const button = document.querySelector('#camera-controls .btn-ok');
+  if (!button) return;
+  button.classList.remove('camera-add-flash');
+  void button.offsetWidth;
+  button.classList.add('camera-add-flash');
+  setTimeout(() => button.classList.remove('camera-add-flash'), 1200);
+}
+
 function cameraFieldDef(key) {
   // backend config_schema() wins (labels/defaults/help/type), COMMON_FIELDS is the fallback
   const camType = camModal && camModal.camera_type;
@@ -792,6 +1262,7 @@ function populatePipelineSelect() {
   sel.innerHTML = '';
   const preferredOrder = [
     'object_detection',
+    'hsv_detection',
     'april_tag',
     'qr_code',
     'optical_flow',
@@ -829,10 +1300,12 @@ async function populateDevices(preselect) {
   if (!sel) return;
   sel.innerHTML = '<option value="" disabled>Detecting cameras...</option>';
   try {
-    const data = await fetch('/api/cameras/discover').then(r => r.json());
+    const editing = preselect !== undefined && preselect !== null;
+    const data = editing
+      ? await fetch('/api/cameras/discover').then(r => r.json())
+      : { devices: camModal.availableSources.opencv || [] };
     // edit mode has to keep the configured camera in the list even though its marked
     // active - rtsp:// streams, image files and unplugged indexes arent in discovery
-    const editing = preselect !== undefined && preselect !== null;
     const want = String(preselect ?? '');
     let available = (data.devices || []).filter(d => !d.active || (editing && String(d.path) === want));
     if (editing && !available.some(d => String(d.path) === want)) {
@@ -845,7 +1318,8 @@ async function populateDevices(preselect) {
     sel.innerHTML = available.map(d =>
       `<option value="${escapeHtml(d.path)}" data-device-id="${escapeHtml(d.device_id || '')}">${escapeHtml(d.name)}${d.resolution ? ' (' + escapeHtml(d.resolution) + ')' : ''}</option>`
     ).join('') || '<option value="" disabled>' + (editing ? 'No matching camera detected' : 'No unused cameras detected') + '</option>';
-    if (editing) sel.value = want;
+    const desired = camModal.discoverPath == null ? want : String(camModal.discoverPath);
+    if (editing || camModal.discoverPath != null) sel.value = desired;
     sel.onchange = onDeviceChanged;
     onDeviceChanged();
   } catch (e) {
@@ -869,7 +1343,6 @@ async function onDeviceChanged() {
     setFieldValue('height', profile.height ?? 0);
     setFieldValue('yaw', profile.yaw ?? 0);
     setFieldValue('pitch', profile.pitch ?? 0);
-    setFieldValue('subsystem', profile.subsystem || 'field');
     setFieldValue('grayscale', !!profile.grayscale);
   } catch (e) { /* no profile saved for this device yet */ }
 }
@@ -881,6 +1354,30 @@ async function openCameraModal(mode, arg) {
   COMMON_FIELDS.height.unit = _posUnit();
   camModal.mode = mode;
   camModal.data = null;
+  camModal.discoverPath = arg;
+  camModal.availableSources = {};
+  if (mode === 'add') {
+    try {
+      camModal.availableSources = await loadAvailableSources();
+    } catch (e) {
+      showToast(e.message || 'Failed to detect available cameras', 'error');
+      pulseAddCameraButton();
+      return;
+    }
+    const availableTypes = Object.keys(camModal.availableSources)
+      .filter(type => Array.isArray(camModal.availableSources[type]) &&
+        camModal.availableSources[type].length);
+    if (!availableTypes.length) {
+      showToast('No unused cameras detected. Connect a camera and refresh the list.', 'error');
+      pulseAddCameraButton();
+      return;
+    }
+    if (arg != null && !(camModal.availableSources.opencv || [])
+      .some(device => String(device.path) === String(arg))) {
+      showToast('That detected camera is no longer available. Refresh and try again.', 'error');
+      return;
+    }
+  }
   if (mode === 'edit') {
     if (!arg) return;
     const r = await fetch(`/api/cameras/config/${encodeURIComponent(arg)}`).then(r => r.json());
@@ -889,6 +1386,7 @@ async function openCameraModal(mode, arg) {
   }
   await loadPipelines();
   await loadCameraSchemas();
+  await loadKnownModels();
 
   $id('camera-modal-title').textContent = mode === 'add' ? 'Add Camera' : 'Edit Camera';
   $id('camera-modal-note').style.display = mode === 'add' ? 'none' : '';
@@ -899,7 +1397,21 @@ async function openCameraModal(mode, arg) {
 
   const identity = renderSection('Camera', {});
   const idKeys = mode === 'add' ? ['camera_type', 'device', 'name', 'pipeline'] : ['camera_type', 'source', 'name', 'pipeline'];
-  renderSectionBody(identity.body, idKeys.map(k => [k, COMMON_FIELDS[k]]), 'common');
+  const availableTypes = Object.keys(camModal.availableSources)
+    .filter(type => Array.isArray(camModal.availableSources[type]) &&
+      camModal.availableSources[type].length);
+  const typeOptions = arg != null ? ['opencv'] : availableTypes;
+  const cameraTypeDef = mode === 'add'
+    ? Object.assign({}, COMMON_FIELDS.camera_type, {
+      options: typeOptions,
+      default: typeOptions.includes('opencv') ? 'opencv' : typeOptions[0],
+    })
+    : COMMON_FIELDS.camera_type;
+  renderSectionBody(
+    identity.body,
+    idKeys.map(k => [k, k === 'camera_type' ? cameraTypeDef : COMMON_FIELDS[k]]),
+    'common',
+  );
   body.appendChild(identity.holder);
 
   const camTypeSel = $id(fieldId('camera_type'));
@@ -923,6 +1435,7 @@ async function openCameraModal(mode, arg) {
       camTypeSel.value = existing;
     }
     camModal.camera_type = camTypeSel.value;
+    if (mode === 'add' && arg != null) camTypeSel.disabled = true;
     renderSourceSection(camTypeSel.value);
   }
 
@@ -1011,6 +1524,7 @@ function renderSourceSection(cameraType) {
   const holder = camTypeRow.parentElement; // form-field row's parent is the section body
   const newRow = document.createElement('div');
   newRow.className = 'form-field';
+  let populateDeviceList = false;
 
   if (cameraType === 'opencv') {
     if (camModal.mode === 'edit') {
@@ -1028,22 +1542,36 @@ function renderSourceSection(cameraType) {
       const field = buildField('device', COMMON_FIELDS.device, 'common');
       newRow.appendChild(field);
       newRow.dataset.fieldKey = 'device';
+      populateDeviceList = true;
     }
   } else if (cameraType === 'tello') {
-    // Text input for Tello UDP source
-    const field = buildField('source', COMMON_FIELDS.source, 'common');
+    const choices = camModal.availableSources.tello || [];
+    const sourceDef = camModal.mode === 'add'
+      ? Object.assign({}, COMMON_FIELDS.source, {
+        type: 'select',
+        default: choices.length ? choices[0].path : '',
+        options: [],
+      })
+      : COMMON_FIELDS.source;
+    const field = buildField('source', sourceDef, 'common');
     newRow.appendChild(field);
     newRow.dataset.fieldKey = 'source';
-    // Pre-fill the Tello source URL
-    const sourceInput = $id(fieldId('source'));
-    if (sourceInput && !sourceInput.value) {
-      const videoPort = (camModal.data && camModal.data.tello_video_port) || 11111;
-      sourceInput.value = `udp://0.0.0.0:${videoPort}`;
+    if (camModal.mode === 'add') {
+      const sourceSelect = $id(fieldId('source'));
+      sourceSelect.innerHTML = '';
+      choices.forEach(choice => {
+        const option = document.createElement('option');
+        option.value = choice.path;
+        option.textContent = choice.name || choice.path;
+        sourceSelect.appendChild(option);
+      });
+      if (choices.length) sourceSelect.value = choices[0].path;
+      else sourceSelect.disabled = true;
     }
   }
   holder.insertBefore(newRow, camTypeRow.nextElementSibling);
-  if (cameraType === 'opencv' && camModal.mode === 'add') {
-    populateDevices().then(() => initSettingsFlow());
+  if (populateDeviceList) {
+    populateDevices().then(initSettingsFlow);
   }
 
   // tello_* keys were in COMMON_FIELDS and saved top-level but never rendered, so
@@ -1061,6 +1589,10 @@ function renderSourceSection(cameraType) {
       const row = buildField(key, d, 'common');
       sec.body.appendChild(row);
       setFieldValue(key, v);
+      if (camModal.mode === 'add' && key === 'tello_video_port') {
+        const input = row.querySelector('input');
+        if (input) input.readOnly = true;
+      }
     });
     body.insertBefore(sec.holder, newRow.nextElementSibling);
     initSettingsFlow();
@@ -1109,7 +1641,7 @@ function validateCurrentSection() {
     if (!field) return;
     const { el, def } = field;
     let ok = true;
-    if (def.type === 'toggle' || def.type === 'boolean' || def.type === 'select' || def.type === 'list') {
+    if (def.type === 'toggle' || def.type === 'boolean' || def.type === 'select' || def.type === 'list' || def.type === 'range') {
       ok = true; // always in a valid state (list rows manage their own contents)
     } else if (def.type === 'number') {
       ok = def.nullable || el.value !== '';
@@ -1176,6 +1708,7 @@ function renderPipelineSections() {
     setFieldValue(key, value == null ? schemaDef.default : value);
   });
   syncOptimization();
+  syncFieldGates();
 }
 
 function setFieldModelValue(key) {
@@ -1184,6 +1717,7 @@ function setFieldModelValue(key) {
   const name = modelValue(effectiveValue(key));
   input.value = name;
   input.dataset.original = name;
+  refreshModalClassNames();
 }
 
 /* model-backed pipelines offer New/Load Profile. both tabs share one form state,
@@ -1255,11 +1789,13 @@ function loadProfileByName(name) {
       if (!field) return;
       field.el.value = modelValue(v);
       field.el.dataset.original = field.el.value;
+      refreshModalClassNames();
     } else {
       setFieldValue(k, v);
     }
   });
   showToast(`Loaded profile "${name}"`, 'success');
+  syncFieldGates();
   setProfileTab('new');
   $id('camera-modal-body').scrollIntoView({ block: 'start' });
 }
@@ -1345,10 +1881,7 @@ function fillCommonValues() {
   setFieldValue('height', src.height ?? 0);
   setFieldValue('yaw', src.yaw ?? 0);
   setFieldValue('pitch', src.pitch ?? 0);
-  setFieldValue('subsystem', src.subsystem || 'field');
   setFieldValue('grayscale', src.grayscale ?? false);
-  setFieldValue('exposure_time', src.exposure_time);
-  setFieldValue('gain', src.gain);
   setFieldValue('fps_cap', src.fps_cap);
   setFieldValue('capture_fps', src.capture_fps ?? 30);
   if (camModal.mode === 'edit') {
@@ -1405,12 +1938,11 @@ async function submitCameraModal() {
   payload.name = name;
   payload.pipeline = { name: camModal.pipeline, settings: {} };
 
-  ['x', 'y', 'height', 'yaw', 'pitch', 'subsystem'].forEach(k => {
+  ['x', 'y', 'height', 'yaw', 'pitch'].forEach(k => {
     const v = readField(k);
     if (v != null) payload[k] = v;
   });
   payload.grayscale = !!readField('grayscale');
-  payload.capture_fps = Number(readField('capture_fps'));
   ['exposure_time', 'gain', 'fps_cap'].forEach(k => {
     const v = readField(k);
     payload[k] = (v === '' || v == null) ? null : Number(v);
@@ -1443,6 +1975,9 @@ function collectSchemaFields(payload) {
   const settings = payload.pipeline.settings;
   camModal.fields.forEach((field, key) => {
     if (field.source !== 'schema') return;
+    // A field hidden by its gate does not apply to the selected mode - don't
+    // write a stale value into settings just because the form rendered it.
+    if (!gateFieldActive(key)) return;
     const schemaDef = schema[key] || {};
     const modelPayload = modelPayloadField(field.el, schemaDef, camModal.mode === 'edit');
     if (modelPayload) { settings[key] = modelPayload; return; }
@@ -1452,9 +1987,12 @@ function collectSchemaFields(payload) {
     let value = readField(key);
     if (camModal.mode === 'edit') {
       const original = field.el.dataset.original;
-      const comparable = schemaDef.type === 'list'
-        ? JSON.stringify(Array.isArray(value) ? value : [])
-        : String(value);
+      let comparable;
+      if (schemaDef.type === 'list' || schemaDef.type === 'range') {
+        comparable = JSON.stringify(Array.isArray(value) ? value : []);
+      } else {
+        comparable = String(value);
+      }
       if (original !== undefined && comparable === original) return;
     }
     settings[key] = value;
@@ -1477,6 +2015,8 @@ function prefillFirstModel() {
     if (models.length) {
       input.value = models[0].name;
       input.dataset.original = models[0].name;
+      knownModels = models;
+      refreshModalClassNames();
     }
   }).catch(() => {});
 }
@@ -1634,6 +2174,7 @@ async function uploadModelFromPicker() {
     const target = $id(modelPickerTarget);
     if (target) {
       target.value = name;
+      refreshModalClassNames();
     }
     showToast('Model uploaded', 'success');
     closeModelPicker();
@@ -1673,6 +2214,7 @@ async function openModelPicker(inputId) {
         const input = $id(modelPickerTarget);
         if (input) {
           input.value = m.name;
+          refreshModalClassNames();
         }
         closeModelPicker();
       };
@@ -1720,7 +2262,7 @@ function updateCameraHeader(card, cam) {
 
 function updateCameraFooter(card, cam) {
   let footer = card.querySelector('.camera-footer');
-  if (cam.ready == null) {
+  if (!cam || cam.streaming !== true) {
     if (footer) footer.remove();
     return;
   }
@@ -1738,6 +2280,47 @@ function updateCameraFooter(card, cam) {
   // shared blink clock cant get it back in sync with the other dots
   footer.querySelector('.status-dot').className = 'status-dot ' + statusDotClass(cam);
   footer.querySelector('.cam-status').textContent = status;
+  updateCameraSnapshotButton(footer, cam);
+}
+
+function updateCameraSnapshotButton(footer, cam) {
+  let button = footer.querySelector('.camera-snap-btn');
+  if (!cam || cam.streaming !== true) {
+    if (button) button.remove();
+    return;
+  }
+  if (button) return;
+  button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'camera-snap-btn';
+  button.title = 'Save raw frame';
+  button.setAttribute('aria-label', 'Save raw frame');
+  button.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path><circle cx="12" cy="13" r="4"></circle></svg>';
+  button.addEventListener('click', event => saveCameraSnapshot(event, button));
+  footer.appendChild(button);
+}
+
+/* the first five plugin actions get fixed tones so a four- or five-button row
+   looks deliberate; later actions hash into the same theme-safe palette instead
+   of picking a new random color on every refresh */
+const CAM_ACTION_TONES = ['primary', 'neutral', 'danger', 'ink', 'accent', 'soft', 'warn', 'ok'];
+const CAM_PLUGIN_TONES = ['ink', 'accent', 'soft', 'warn', 'ok'];
+const CAM_FALLBACK_TONES = ['ink', 'accent', 'soft', 'warn', 'ok', 'neutral', 'primary'];
+
+function cameraToneFor(index, seed) {
+  if (index < CAM_PLUGIN_TONES.length) return CAM_PLUGIN_TONES[index];
+  const key = String(seed ?? index);
+  let hash = 2166136261;
+  for (let i = 0; i < key.length; i++) {
+    hash ^= key.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return CAM_FALLBACK_TONES[(hash >>> 0) % CAM_FALLBACK_TONES.length];
+}
+
+function setCameraTone(button, tone) {
+  CAM_ACTION_TONES.forEach(t => button.classList.remove('cam-tone-' + t));
+  button.classList.add('cam-tone', 'cam-tone-' + tone);
 }
 
 function buildCameraCard(name, isStreaming, ageText, cam) {
@@ -1749,14 +2332,15 @@ function buildCameraCard(name, isStreaming, ageText, cam) {
       <span class="status-dot ${cameraHeaderDotClass(isStreaming, cam)}"></span>
       <strong>${escapeHtml(name)}</strong>
       <span class="cam-meta">${escapeHtml(ageText)}</span>
-      <button class="btn-sm btn-ok" onclick="openCameraModal('edit', this.closest('.camera-card').dataset.camera)" style="margin-left:auto;">Edit</button>
-      <button class="btn-sm" onclick="openCalibrationWizardFor(this.closest('.camera-card').dataset.camera)">Calibrate</button>
-      <button class="btn-sm btn-bad" onclick="confirmRemoveCamera(this.closest('.camera-card').dataset.camera)">Remove</button>
+      <button class="btn-sm cam-tone cam-tone-primary" onclick="openCameraModal('edit', this.closest('.camera-card').dataset.camera)" style="margin-left:auto;">Edit</button>
+      <button class="btn-sm cam-tone cam-tone-neutral" onclick="openCalibrationWizardFor(this.closest('.camera-card').dataset.camera)">Calibrate</button>
+      <button class="btn-sm cam-tone cam-tone-danger" onclick="confirmRemoveCamera(this.closest('.camera-card').dataset.camera)">Remove</button>
+      <span class="cam-actions" style="display:none;"></span>
     </div>
     ${isStreaming
       ? `<div class="camera-feed-wrap">
           <img class="camera-feed" src="/video/${encodeURIComponent(name)}" alt="${escapeHtml(name)}"
-            onclick="openCameraLightbox(this.closest('.camera-card').dataset.camera)"
+            onclick="cameraFeedClick(this)"
             onload="this.closest('.camera-feed-wrap').classList.add('feed-ok')"
             onerror="this.classList.add('feed-error'); this.closest('.camera-feed-wrap').classList.remove('feed-ok')">
         </div>`
@@ -1764,14 +2348,88 @@ function buildCameraCard(name, isStreaming, ageText, cam) {
     }
   `;
   updateCameraFooter(card, cam);
+  updateCameraActions(card, cam);
   return card;
+}
+
+// reconcile action buttons by id in place - refreshCameras runs every second,
+// so rebuilding the header would yank the button out from under a click
+function updateCameraActions(card, cam) {
+  const holder = card.querySelector('.cam-actions');
+  if (!holder) return;
+  const actions = (cam && Array.isArray(cam.actions)) ? cam.actions : [];
+  const seen = new Set();
+  actions.forEach((action, index) => {
+    if (!action || !action.id) return;
+    const id = String(action.id);
+    seen.add(id);
+    let button = Array.from(holder.querySelectorAll('[data-action-id]'))
+      .find(b => b.dataset.actionId === id);
+    if (!button) {
+      button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'btn-sm cam-action';
+      button.dataset.actionId = id;
+      button.addEventListener('click', () => runCameraAction(button, id));
+      holder.appendChild(button);
+    }
+    setCameraTone(button, cameraToneFor(index, id));
+    const isToggle = action.kind === 'toggle';
+    button.classList.toggle('cam-action-toggle', isToggle);
+    button.classList.toggle('active', isToggle && !!action.value);
+    button.dataset.kind = isToggle ? 'toggle' : 'button';
+    button.dataset.value = isToggle && action.value ? '1' : '0';
+    // plugins only get to provide text, never markup
+    button.textContent = String(action.label || action.id);
+    button.title = String(action.title || '');
+  });
+  Array.from(holder.querySelectorAll('[data-action-id]')).forEach(button => {
+    if (!seen.has(button.dataset.actionId)) button.remove();
+  });
+  holder.style.display = actions.length ? '' : 'none';
+}
+
+async function runCameraAction(button, actionId) {
+  const card = button.closest('.camera-card');
+  const name = card && card.dataset.camera;
+  if (!name) return;
+  const isToggle = button.dataset.kind === 'toggle';
+  const next = isToggle ? button.dataset.value !== '1' : null;
+
+  // optimistic flip, then settle on whatever the server reports back
+  if (isToggle) {
+    button.dataset.value = next ? '1' : '0';
+    button.classList.toggle('active', !!next);
+  }
+  button.disabled = true;
+  try {
+    const r = await fetch(
+      `/api/cameras/${encodeURIComponent(name)}/actions/${encodeURIComponent(actionId)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ value: next }),
+      }
+    );
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.ok === false) throw new Error(j.error || 'Action failed');
+    if (Array.isArray(j.actions) && card) updateCameraActions(card, { actions: j.actions });
+  } catch (e) {
+    if (isToggle) {
+      button.dataset.value = next ? '0' : '1';
+      button.classList.toggle('active', !next);
+    }
+    showToast(e.message || 'Action failed', 'error');
+  } finally {
+    button.disabled = false;
+  }
 }
 
 function buildDiscoverCard(device) {
   const card = document.createElement('div');
   card.className = 'card camera-card';
-  card.dataset.discover = device.path;
-  card.style.borderLeft = '3px solid var(--accent)';
+  card.dataset.discover = String(device.path);
+  card.dataset.deviceId = device.device_id == null ? '' : String(device.device_id);
   card.innerHTML = `
     <div class="camera-header">
       <span class="status-dot status-ok"></span>
@@ -1779,9 +2437,58 @@ function buildDiscoverCard(device) {
       <span class="cam-meta">${escapeHtml(device.resolution || device.path)}</span>
       <button class="btn-sm btn-ok" onclick="openCameraModal('add', this.closest('.camera-card').dataset.discover)" style="margin-left:auto;">Add</button>
     </div>
-    <div class="camera-not-streaming">Discovered but not configured.</div>
+    <div class="camera-not-streaming">
+      Discovered but not configured.
+      <button type="button" class="discovered-preview-link">Preview</button>
+    </div>
+    <div class="camera-feed-wrap discovered-preview-feed-wrap" style="display:none;">
+      <span class="discovered-preview-badge">Preview</span>
+      <img class="camera-feed discovered-preview-feed" alt="${escapeHtml(device.name)} preview">
+    </div>
   `;
+  const previewButton = card.querySelector('.discovered-preview-link');
+  previewButton.addEventListener('click', () => toggleDiscoveredPreview(device, previewButton));
   return card;
+}
+
+function toggleDiscoveredPreview(device, button) {
+  const card = button.closest('.camera-card');
+  const wrap = card.querySelector('.discovered-preview-feed-wrap');
+  const feed = wrap.querySelector('.discovered-preview-feed');
+  if (feed.dataset.previewing === '1') {
+    stopDiscoveredPreview(card);
+    return;
+  }
+
+  const params = new URLSearchParams({ source: String(device.path) });
+  if (device.device_id) params.set('device_id', String(device.device_id));
+  button.textContent = 'Stop preview';
+  feed.dataset.previewing = '1';
+  wrap.style.display = '';
+  feed.onload = () => {
+    button.disabled = false;
+    button.textContent = 'Stop preview';
+    wrap.classList.add('feed-ok');
+  };
+  feed.onerror = () => {
+    showToast('Camera preview could not be opened. Check that the camera is still available.', 'error');
+    stopDiscoveredPreview(card);
+  };
+  feed.src = `/api/cameras/preview?${params.toString()}`;
+}
+
+function stopDiscoveredPreview(card) {
+  const wrap = card.querySelector('.discovered-preview-feed-wrap');
+  const feed = wrap.querySelector('.discovered-preview-feed');
+  const button = card.querySelector('.discovered-preview-link');
+  feed.onload = null;
+  feed.onerror = null;
+  feed.removeAttribute('src');
+  delete feed.dataset.previewing;
+  wrap.classList.remove('feed-ok');
+  wrap.style.display = 'none';
+  button.disabled = false;
+  button.textContent = 'Preview';
 }
 
 async function refreshCameras() {
@@ -1820,6 +2527,7 @@ async function refreshCameras() {
         if (meta) meta.textContent = age;
         updateCameraHeader(card, cam);
         updateCameraFooter(card, cam);
+        updateCameraActions(card, cam);
   // a feed <img> that errored never recovers, mjpeg needs a fresh element
   // (resumeCameraGridFeeds). rebuild the card, throttled so a dead camera
   // doesnt hammer the server every tick
@@ -1843,8 +2551,33 @@ async function refreshCameras() {
       }
     });
 
-    grid.querySelectorAll('[data-discover]').forEach(c => c.remove());
-    discovered.filter(d => !d.active).forEach(d => grid.appendChild(buildDiscoverCard(d)));
+    const existingDiscovered = new Map(
+      Array.from(grid.querySelectorAll('[data-discover]'))
+        .map(card => [card.dataset.discover, card])
+    );
+    discovered.filter(device => !device.active).forEach(device => {
+      const source = String(device.path);
+      let card = existingDiscovered.get(source);
+      const deviceId = device.device_id == null ? '' : String(device.device_id);
+      if (card && card.dataset.deviceId !== deviceId) {
+        stopDiscoveredPreview(card);
+        card.remove();
+        card = null;
+      }
+      if (!card) {
+        card = buildDiscoverCard(device);
+        grid.appendChild(card);
+      } else {
+        card.querySelector('.camera-header strong').textContent = device.name;
+        card.querySelector('.cam-meta').textContent =
+          device.resolution || device.path;
+      }
+      existingDiscovered.delete(source);
+    });
+    existingDiscovered.forEach(card => {
+      stopDiscoveredPreview(card);
+      card.remove();
+    });
   } catch (e) {
     console.error('Camera refresh failed', e);
     camerasConn.fail();
@@ -1858,21 +2591,67 @@ function confirmRemoveCamera(name) {
     .then(j => { showToast(j.success ? 'Camera removed.' : j.error, j.success ? 'success' : 'error'); refreshCameras(); });
 }
 
+function cameraFeedClick(img) {
+  const card = img.closest('.camera-card');
+  if (card) openCameraLightbox(card.dataset.camera);
+}
+
+async function saveCameraSnapshot(event, button) {
+  event.preventDefault();
+  event.stopPropagation();
+  const card = button.closest('.camera-card');
+  if (!card) return;
+  button.disabled = true;
+  try {
+    // The server still saves the raw frame under Outputs/SavedImages; asking
+    // for the JPEG as an attachment also drops a copy in the browser's
+    // configured Downloads folder.
+    const url = `/api/cameras/${encodeURIComponent(card.dataset.camera)}/snapshot?download=1`;
+    const r = await fetch(url, { method: 'POST' });
+    if (!r.ok) {
+      const data = await r.json().catch(() => ({}));
+      throw new Error(data.error || 'Snapshot failed');
+    }
+    const blob = await r.blob();
+    const filename = r.headers.get('X-Snapshot-Filename') || `camera_${Date.now()}.jpg`;
+    const objectUrl = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = objectUrl;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+    showToast(`Saved ${filename} (also downloaded)`, 'success');
+  } catch (e) {
+    showToast(e.message || 'Snapshot failed', 'error');
+  } finally {
+    button.disabled = false;
+  }
+}
+
 function openCameraLightbox(name) {
   $id('lightbox-title').textContent = name;
   $id('lightbox-feed').src = `/video/${encodeURIComponent(name)}`;
   $id('camera-lightbox').classList.remove('camera-lightbox-max');
   $id('camera-lightbox').style.display = 'flex';
   loadTuning(name);
+  loadPipelineTuning(name);
 }
 
 function closeCameraLightbox() {
   if (tuningTimer) { clearTimeout(tuningTimer); tuningTimer = null; }
+  if (pipelineTuneTimer) { clearTimeout(pipelineTuneTimer); pipelineTuneTimer = null; }
   if (tuningState.dirty) saveTuning();
   $id('camera-lightbox').style.display = 'none';
   $id('camera-lightbox').classList.remove('camera-lightbox-max');
   $id('lightbox-feed').src = '';
   tuningState.camera = null;
+  pipelineTuning.camera = null;
+  eyedropper.active = false;
+  const button = $id('eyedropper-btn');
+  if (button) button.classList.remove('active');
+  hidePipelineTuning();
 }
 
 function toggleLightboxMax() {
@@ -1900,9 +2679,18 @@ const TUNING_FIELDS = {
   white_balance: { label: 'White balance', type: 'slider', min: -100, max: 100, step: 1, default: 0, help: 'Fix a warm/yellow cast by sliding positive (adds blue, removes red). Negative warms the image.' },
   tint: { label: 'Tint', type: 'slider', min: -100, max: 100, step: 1, default: 0, help: 'Green/magenta balance. Positive adds magenta, negative adds green.' },
   gamma: { label: 'Gamma', type: 'slider', min: 0.3, max: 3.0, step: 0.05, default: 1.0, help: 'Gamma curve. 1.0 is neutral, lower brightens shadows, higher deepens them.' },
-  exposure_time: { label: 'Exposure', type: 'slider', min: 1, max: 100000, step: 1, default: 100, unit: '\u00b5s', help: 'Fixed exposure in microseconds.' },
-  gain: { label: 'Gain', type: 'slider', min: 0, max: 1024, step: 1, default: 200, help: 'Sensor gain. Higher brightens but adds noise.' },
 };
+
+// Driver-level exposure controls are deliberately not editable here. The
+// backend still honours them when hand-set in the config, so never round-trip
+// unknown tuning keys into a save.
+function tuningValuesFrom(data) {
+  const out = {};
+  Object.keys(TUNING_FIELDS).forEach(k => {
+    if (data && data[k] !== undefined) out[k] = data[k];
+  });
+  return out;
+}
 
 let tuningState = { camera: null, values: {}, dirty: false };
 let tuningTimer = null;
@@ -1926,12 +2714,14 @@ function renderTuning() {
     const row = document.createElement('div');
     row.className = 'tune-slider-row';
     const val = tuningState.values[key];
+    const fieldHelp = def.help ? window.ispyHelp(def.help) : null;
     if (def.type === 'boolean') {
       const line = document.createElement('div');
       line.className = 'form-row';
       const label = document.createElement('span');
       label.className = 'form-label';
       label.textContent = def.label;
+      if (fieldHelp) label.appendChild(fieldHelp);
       const toggle = document.createElement('input');
       toggle.type = 'checkbox';
       toggle.className = 'toggle-input';
@@ -1945,6 +2735,7 @@ function renderTuning() {
       label.className = 'tune-slider-label';
       const name = document.createElement('span');
       name.textContent = def.label;
+      if (fieldHelp) name.appendChild(fieldHelp);
       const value = document.createElement('span');
       value.className = 'tune-slider-value';
       value.id = 'tune-val-' + key;
@@ -1966,7 +2757,7 @@ function renderTuning() {
       row.appendChild(label);
       row.appendChild(slider);
     }
-    if (def.help) {
+    if (def.help && !fieldHelp) {
       const help = document.createElement('div');
       help.className = 'form-help';
       help.style.marginLeft = '0';
@@ -1992,7 +2783,7 @@ async function saveTuning() {
     const r = await fetch(`/api/cameras/tuning/${encodeURIComponent(tuningState.camera)}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(tuningState.values),
+      body: JSON.stringify(tuningValuesFrom(tuningState.values)),
     });
     const j = await r.json();
     if (!r.ok) throw new Error(j.error || 'Save failed');
@@ -2016,7 +2807,7 @@ async function loadTuning(camera) {
     if (!r.ok || !j.values) throw new Error(j.error || 'Failed to load tuning');
     // prefer the running camera's live values when present so the sliders
     // show what is actually applied right now
-    tuningState.values = Object.assign(tuningDefaults(), j.live || j.values);
+    tuningState.values = Object.assign(tuningDefaults(), tuningValuesFrom(j.live || j.values));
     renderTuning();
     if (status) { status.className = 'tune-status'; status.textContent = ''; }
   } catch (e) {
@@ -2034,17 +2825,267 @@ function resetTuning() {
   scheduleTuningSave();
 }
 
+/* HSV live tuning - ranges apply to the running pipeline, no restart */
+
+let pipelineTuning = { camera: null, schema: {}, values: {} };
+let pipelineTuneTimer = null;
+let eyedropper = { active: false, tolerance: { hue: 8, sat: 40, val: 40 } };
+
+function hidePipelineTuning() {
+  const panel = $id('pipeline-tune');
+  if (panel) panel.style.display = 'none';
+  const sample = $id('hsv-sample');
+  if (sample) { sample.style.display = 'none'; sample.innerHTML = ''; }
+  const sliders = $id('pipeline-tune-sliders');
+  if (sliders) sliders.innerHTML = '';
+}
+
+async function loadPipelineTuning(camera) {
+  pipelineTuning.camera = camera;
+  pipelineTuning.schema = {};
+  pipelineTuning.values = {};
+  hidePipelineTuning();
+  try {
+    const r = await fetch(`/api/cameras/${encodeURIComponent(camera)}/pipeline_settings`);
+    const j = await r.json();
+    if (!r.ok || !j.live_tunable) return;
+    pipelineTuning.schema = j.schema || {};
+    const source = j.live || j.settings || {};
+    Object.entries(pipelineTuning.schema).forEach(([key, def]) => {
+      if (def.type !== 'range') return;
+      const fallback = Array.isArray(def.default) ? def.default : [def.min ?? 0, def.max ?? 255];
+      pipelineTuning.values[key] = Array.isArray(source[key]) ? source[key].slice() : fallback.slice();
+    });
+    if (!Object.keys(pipelineTuning.values).length) return;
+    // keep the preset visible to the payload builder, even though only ranges render
+    if (source.preset != null) pipelineTuning.values.preset = source.preset;
+    renderPipelineTuning();
+    const panel = $id('pipeline-tune');
+    if (panel) panel.style.display = '';
+  } catch (e) {
+    hidePipelineTuning();
+  }
+}
+
+function renderPipelineTuning() {
+  const wrap = $id('pipeline-tune-sliders');
+  if (!wrap) return;
+  wrap.innerHTML = '';
+  Object.entries(pipelineTuning.schema).forEach(([key, def]) => {
+    if (def.type !== 'range') return;
+    const row = document.createElement('div');
+    row.className = 'tune-slider-row';
+    const fieldHelp = def.help ? window.ispyHelp(def.help) : null;
+    const label = document.createElement('div');
+    label.className = 'tune-slider-label';
+    const name = document.createElement('span');
+    name.textContent = def.label || humanizeFieldName(key);
+    if (fieldHelp) name.appendChild(fieldHelp);
+    const readout = document.createElement('span');
+    readout.className = 'tune-slider-value';
+    const current = pipelineTuning.values[key] || def.default || [def.min ?? 0, def.max ?? 255];
+    readout.textContent = current.join(' - ');
+    label.appendChild(name);
+    label.appendChild(readout);
+    const control = buildRangeControl(def, current, value => {
+      readout.textContent = value.join(' - ');
+      schedulePipelineTune(key, value);
+    });
+    row.appendChild(label);
+    row.appendChild(control);
+    if (def.help && !fieldHelp) {
+      const help = document.createElement('div');
+      help.className = 'form-help';
+      help.style.marginLeft = '0';
+      help.textContent = def.help;
+      row.appendChild(help);
+    }
+    wrap.appendChild(row);
+  });
+}
+
+function schedulePipelineTune(key, value) {
+  pipelineTuning.values[key] = value;
+  const status = $id('lightbox-tune-status');
+  if (status) { status.className = 'tune-status'; status.textContent = 'Applying...'; }
+  if (pipelineTuneTimer) clearTimeout(pipelineTuneTimer);
+  pipelineTuneTimer = setTimeout(() => {
+    pipelineTuneTimer = null;
+    const payload = { [key]: pipelineTuning.values[key] };
+    // touching a range means the sliders should win over a named preset
+    if ('preset' in pipelineTuning.schema && key.endsWith('_range')) {
+      payload.preset = 'custom';
+    }
+    postPipelineSettings(payload, 'Applied', false);
+  }, 180);
+}
+
+async function postPipelineSettings(values, note, rerender) {
+  if (!pipelineTuning.camera) return;
+  const status = $id('lightbox-tune-status');
+  try {
+    const r = await fetch(`/api/cameras/${encodeURIComponent(pipelineTuning.camera)}/pipeline_settings`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(values),
+    });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || 'Save failed');
+    Object.assign(pipelineTuning.values, j.applied || {});
+    if (rerender) renderPipelineTuning();
+    if (status) { status.className = 'tune-status ok'; status.textContent = note || 'Applied'; }
+  } catch (e) {
+    if (status) { status.className = 'tune-status err'; status.textContent = e.message || 'Save failed'; }
+  }
+}
+
+function resetPipelineTuning() {
+  const values = {};
+  Object.entries(pipelineTuning.schema).forEach(([key, def]) => {
+    if (def.type === 'range' && Array.isArray(def.default)) {
+      values[key] = def.default.slice();
+    }
+  });
+  if (!Object.keys(values).length) return;
+  if ('preset' in pipelineTuning.schema) values.preset = 'custom';
+  Object.assign(pipelineTuning.values, values);
+  renderPipelineTuning();
+  postPipelineSettings(values, 'Reset to defaults', false);
+}
+
+/* eyedropper - click the feed, then widen the sampled h/s/v into a range */
+
+function lightboxFeedClick(event) {
+  if (eyedropper.active) {
+    sampleFromLightbox(event);
+    return;
+  }
+  toggleLightboxMax();
+}
+
+function toggleEyedropper() {
+  eyedropper.active = !eyedropper.active;
+  const button = $id('eyedropper-btn');
+  if (button) button.classList.toggle('active', eyedropper.active);
+  const feed = $id('lightbox-feed');
+  if (feed) feed.style.cursor = eyedropper.active ? 'crosshair' : '';
+  if (!eyedropper.active) {
+    const sample = $id('hsv-sample');
+    if (sample) { sample.style.display = 'none'; sample.innerHTML = ''; }
+  }
+}
+
+async function sampleFromLightbox(event) {
+  const feed = $id('lightbox-feed');
+  if (!feed || !pipelineTuning.camera) return;
+  const rect = feed.getBoundingClientRect();
+  if (!rect.width || !rect.height) return;
+  const dispW = feed.naturalWidth || Math.round(rect.width);
+  const dispH = feed.naturalHeight || Math.round(rect.height);
+  const x = Math.round((event.clientX - rect.left) * dispW / rect.width);
+  const y = Math.round((event.clientY - rect.top) * dispH / rect.height);
+  if (x < 0 || y < 0 || x >= dispW || y >= dispH) return;
+
+  const status = $id('lightbox-tune-status');
+  if (status) { status.className = 'tune-status'; status.textContent = 'Sampling...'; }
+  try {
+    const r = await fetch(
+      `/api/cameras/${encodeURIComponent(pipelineTuning.camera)}/sample_hsv?x=${x}&y=${y}&w=${dispW}&h=${dispH}`
+    );
+    const j = await r.json();
+    if (!r.ok || !Array.isArray(j.hsv)) throw new Error(j.error || 'Sample failed');
+    showSampleOffer(j.hsv, x, y);
+    if (status) { status.className = 'tune-status'; status.textContent = ''; }
+  } catch (e) {
+    if (status) { status.className = 'tune-status err'; status.textContent = e.message || 'Sample failed'; }
+  }
+}
+
+function sampleToleranceInput(key, max) {
+  const wrap = document.createElement('label');
+  wrap.className = 'sample-tol';
+  wrap.textContent = '\u00b1' + key;
+  const input = document.createElement('input');
+  input.type = 'number';
+  input.className = 'form-input range-num';
+  input.min = 0;
+  input.max = max;
+  input.step = 1;
+  input.value = eyedropper.tolerance[key];
+  input.onchange = () => {
+    const value = Number(input.value);
+    eyedropper.tolerance[key] = Math.max(
+      0,
+      Math.min(Number.isFinite(value) ? value : 0, max)
+    );
+    input.value = eyedropper.tolerance[key];
+  };
+  wrap.appendChild(input);
+  return wrap;
+}
+
+function showSampleOffer(hsv, x, y) {
+  const box = $id('hsv-sample');
+  if (!box) return;
+  box.innerHTML = '';
+  box.style.display = '';
+  const info = document.createElement('div');
+  info.className = 'form-help';
+  info.textContent = `Sample H ${hsv[0]}, S ${hsv[1]}, V ${hsv[2]} at ${x},${y}`;
+  box.appendChild(info);
+  const row = document.createElement('div');
+  row.className = 'range-numbers';
+  row.appendChild(sampleToleranceInput('hue', 90));
+  row.appendChild(sampleToleranceInput('sat', 128));
+  row.appendChild(sampleToleranceInput('val', 128));
+  box.appendChild(row);
+  const apply = document.createElement('button');
+  apply.type = 'button';
+  apply.className = 'btn-sm btn-ok';
+  apply.textContent = 'Set ranges from sample';
+  apply.onclick = () => applySampledRanges(hsv);
+  box.appendChild(apply);
+}
+
+function clampChannel(value) {
+  return Math.max(0, Math.min(255, Math.round(Number(value))));
+}
+
+async function applySampledRanges(hsv) {
+  const tolerance = eyedropper.tolerance;
+  const h = Number(hsv[0]);
+  const s = Number(hsv[1]);
+  const v = Number(hsv[2]);
+  // hue lives on 0-179, so a sample next to red wraps back around
+  const hueLow = (((h - tolerance.hue) % 180) + 180) % 180;
+  const hueHigh = (((h + tolerance.hue) % 180) + 180) % 180;
+  const values = {
+    preset: 'custom',
+    hue_range: [Math.round(hueLow), Math.round(hueHigh)],
+    sat_range: [clampChannel(s - tolerance.sat), clampChannel(s + tolerance.sat)],
+    val_range: [clampChannel(v - tolerance.val), clampChannel(v + tolerance.val)],
+  };
+  Object.assign(pipelineTuning.values, values);
+  renderPipelineTuning();
+  await postPipelineSettings(
+    values,
+    hueLow > hueHigh ? 'Applied - hue wraps through 0' : 'Applied from sample',
+    false
+  );
+}
+
 function setRefreshRate() {
   currentRate = Number($id('refresh-rate').value);
-  clearInterval(refreshTimer);
-  refreshTimer = setInterval(refreshCameras, currentRate);
+  startRefreshTimer();
 }
 
 // camera calibration wizard
 const calibrationState = {
   camera: null,      // camera key (name) used for the API and the raw feed
   pipeline: null,    // camera's pipeline name - decides which wizard sections to run
-  sections: [],      // ['charuco' | 'focal' | 'pnp' | ...] enabled calibration tabs
+  data: null,        // settings/mount/unit data from the calibration GET
+  classNames: [],    // detected classes of this camera's vision model
+  sections: [],      // ['charuco' | 'focal' | 'pnp' | 'ground_plane' | ...] enabled tabs
   activeSection: null, // currently visible tab in the wizard
   frozen: false,
   frame: null,       // ImageData of the frozen frame (focal mode)
@@ -2076,6 +3117,7 @@ function calibrationSectionLabel(s) {
     charuco: 'ChArUco Intrinsics',
     focal: 'Focal / FOV',
     pnp: 'Pose Keypoints',
+    ground_plane: 'Ground Plane / Mount',
   }[s] || String(s);
 }
 
@@ -2143,11 +3185,16 @@ async function renderPnpSectionIfApplicable(body) {
 function pnpSectionHtml(info) {
   const note = info.has_intrinsics ? '' :
     '<div class="calib-status err" style="margin-bottom:8px;">Run ChArUco intrinsics on this camera first - PnP needs camera_matrix + dist_coeffs.</div>';
+  const desc = "3D position (meters) of each model keypoint in the object's own local frame. " +
+    "Matches however your pose model's keypoints were labeled during training.";
+  const help = window.ispyHelpHTML ? window.ispyHelpHTML(desc) : '';
+  const helpFallback = help ? '' :
+    `<div class="calib-auto-msg" style="margin-top:0;margin-bottom:8px;">${desc}</div>`;
   return `
     <div class="calib-section" style="margin-top:12px;">
-      <div class="calib-section-title">Pose PnP (${info.num_keypoints} keypoints)</div>
+      <div class="calib-section-title">Pose PnP (${info.num_keypoints} keypoints)${help}</div>
       ${note}
-      <div class="calib-auto-msg" style="margin-top:0;margin-bottom:8px;">3D position (meters) of each model keypoint in the object's own local frame. Matches however your pose model's keypoints were labeled during training.</div>
+      ${helpFallback}
       <div id="pnp-kpt-table"></div>
       <div class="form-row" style="margin-top:10px;">
         <span class="form-label">Min keypoint conf</span>
@@ -2357,13 +3404,26 @@ async function openCalibrationWizardFor(name) {
     if (pipeline && typeof pipeline === 'object') pipeline = pipeline.name;
     calibrationState.camera = name;
     calibrationState.pipeline = pipeline || 'object_detection';
-    // pipelineSchemas only loads when the Add/Edit modal opens - make sure we
-    // have the calibration_sections declared by the pipeline before building tabs.
-    if (!Object.keys(pipelineSchemas).length) await loadPipelines();
-    let sections = calibrationSectionsFor(calibrationState.pipeline);
-  // object_detection runs either a detector or a pose model. pose models want the
-  // keypoint xyz (pnp) tab instead of focal/fov, so ask the backend which applies
-    if (sections.includes('focal') || sections.includes('pnp')) {
+    // The backend knows the active depth mode, so it decides which tabs apply.
+    // Fall back to the static pipeline declaration for older backends.
+    let info = null;
+    try {
+      info = await fetch(`/api/cameras/calibration/${encodeURIComponent(name)}`).then(r => r.json());
+    } catch (e) {}
+    calibrationState.data = info || {};
+    await loadKnownModels();
+    calibrationState.classNames = classNamesForModel(
+      (info || {}).settings && info.settings.vision_model);
+    let sections = (info && Array.isArray(info.sections))
+      ? info.sections.slice()
+      : null;
+    if (!sections) {
+      if (!Object.keys(pipelineSchemas).length) await loadPipelines();
+      sections = calibrationSectionsFor(calibrationState.pipeline);
+    }
+    // object_detection runs either a detector or a pose model. pose models need
+    // the keypoint xyz (pnp) tab (and no focal/FOV tab), so ask the backend.
+    if (calibrationState.pipeline === 'object_detection') {
       try {
         const p = await fetch(`/api/cameras/calibration/${encodeURIComponent(name)}/pnp`).then(r => r.json());
         if (!p.model_error && p.num_keypoints) {
@@ -2385,14 +3445,13 @@ function openCalibrationWizard() {
   calibrationState.frozen = false;
 
   if (refreshTimer) {
-    clearInterval(refreshTimer);
-    refreshTimer = null;
+    stopRefreshTimer();
   }
   pauseCameraGridFeeds();
 
   $id('calibration-title').textContent = 'Calibrate ' + calibrationState.camera;
 
-  const pipelineNames = { object_detection: 'Object Detection', april_tag: 'AprilTag', qr_code: 'QR Code', optical_flow: 'Optical Flow' };
+  const pipelineNames = { object_detection: 'Object Detection', hsv_detection: 'HSV Color', april_tag: 'AprilTag', qr_code: 'QR Code', optical_flow: 'Optical Flow' };
   const badge = $id('calibration-pipeline-badge');
   badge.textContent = pipelineNames[calibrationState.pipeline] || calibrationState.pipeline;
   badge.classList.add('visible');
@@ -2430,6 +3489,9 @@ function openCalibrationWizard() {
 }
 
 function switchCalibrationSection(s) {
+  if (calibrationState.activeSection === 'ground_plane' && s !== 'ground_plane') {
+    window.calibration3d?.dispose();
+  }
   calibrationState.activeSection = s;
   document.querySelectorAll('#calibration-tabs .settings-tab').forEach(b => {
     b.classList.toggle('active', b.textContent === calibrationSectionLabel(s));
@@ -2449,6 +3511,8 @@ function renderCalibrationSection(s, panel) {
     renderFocalCalibration(panel);
   } else if (s === 'pnp') {
     renderPnpSectionIfApplicable(panel);
+  } else if (s === 'ground_plane') {
+    renderGroundPlaneCalibration(panel);
   } else {
     panel.innerHTML = '<div class="calib-section"><div class="calib-section-title">Not Applicable</div><div class="calib-status">This calibration section is not available.</div></div>';
   }
@@ -2458,9 +3522,12 @@ function closeCalibrationWizard() {
   const camera = calibrationState.camera;
   $id('calibration-modal').style.display = 'none';
   $id('calibration-body').innerHTML = '';
+  window.calibration3d?.dispose();
   $id('calibration-pipeline-badge').classList.remove('visible');
   calibrationState.camera = null;
   calibrationState.pipeline = null;
+  calibrationState.data = null;
+  calibrationState.classNames = [];
   calibrationState.sections = [];
   calibrationState.activeSection = null;
   calibrationState.canvas = null;
@@ -2470,11 +3537,39 @@ function closeCalibrationWizard() {
   stopAutoPolling();
   endCalibrationMode(camera);
   resumeCameraGridFeeds();
-  if (!refreshTimer) refreshTimer = setInterval(refreshCameras, currentRate);
+  if (!refreshTimer) startRefreshTimer();
 }
 
 function renderFocalCalibration(body) {
   body.innerHTML = focalKnownBody();
+  if (showFocalClassSizes()) {
+    focalClassSizeRows((calibrationState.data || {}).settings).forEach(row =>
+      appendFocalClassSizeRow(row.class_name, row.size_in));
+  }
+}
+
+// Object detection sizes are configured here, not in the pipeline editor.
+function showFocalClassSizes() {
+  const data = calibrationState.data || {};
+  return calibrationState.pipeline === 'object_detection' &&
+    (data.z_mode || 'ground_plane') === 'size_based';
+}
+
+function focalClassSizesHtml() {
+  return `
+    <div class="calib-section">
+      <div class="calib-section-title">Class sizes for distance <span class="form-unit">in</span></div>
+      <div class="calib-auto-msg">Real-world height of each detected class, used with the box height for size-based distance. Classes without a row use the calibrated object size above.</div>
+      <table class="schema-list" style="width:100%;">
+        <thead><tr><th>Class</th><th>Height (in)</th><th></th></tr></thead>
+        <tbody id="focal-size-rows"></tbody>
+      </table>
+      <div class="schema-list-actions">
+        <button type="button" class="btn-sm" onclick="appendFocalClassSizeRow('', '');">Add class</button>
+        <button type="button" class="btn-ok" onclick="saveFocalClassSizes()">Save class sizes</button>
+      </div>
+      <div class="calib-status" id="focal-size-status"></div>
+    </div>`;
 }
 
 function focalKnownBody() {
@@ -2502,11 +3597,11 @@ function focalKnownBody() {
     <div class="calib-section">
       <div class="calib-section-title">Object Details</div>
       <div class="form-row">
-        <span class="form-label">Object size <span class="form-unit">in</span></span>
+        <span class="form-label">Object size <span class="form-unit">${escapeHtml(_posUnit())}</span></span>
         <input type="number" step="0.1" class="form-input" id="focal-real-size" placeholder="e.g. 6.5">
       </div>
       <div class="form-row">
-        <span class="form-label">Distance <span class="form-unit">in</span></span>
+        <span class="form-label">Distance <span class="form-unit">${escapeHtml(_posUnit())}</span></span>
         <input type="number" step="0.1" class="form-input" id="focal-distance" placeholder="camera to object">
       </div>
       <div class="form-row">
@@ -2518,8 +3613,273 @@ function focalKnownBody() {
         <button type="button" class="btn-ok" onclick="computeFocalCalibration()">Compute &amp; save</button>
       </div>
     </div>
+    ${showFocalClassSizes() ? focalClassSizesHtml() : ''}
     <div id="focal-result"></div>
   `;
+}
+
+/* Ground-plane tab: mount geometry + per-class plane heights in a 3D preview.
+   Heights are always inches (schema field height_in); mount values use the
+   active unit pack and are converted to native geometry for the preview. */
+
+function classSizeRows(raw, valueKey) {
+  if (Array.isArray(raw)) return raw;
+  if (raw && typeof raw === 'object') {
+    return Object.entries(raw).map(([class_name, value]) => ({ class_name, [valueKey]: value }));
+  }
+  if (typeof raw === 'string' && raw) {
+    try { return classSizeRows(JSON.parse(raw), valueKey); } catch (_) { return []; }
+  }
+  return [];
+}
+
+function groundPlaneHeightRows(settings) {
+  return classSizeRows((settings || {}).object_heights, 'height_in');
+}
+
+function focalClassSizeRows(settings) {
+  return classSizeRows((settings || {}).object_sizes, 'size_in');
+}
+
+function buildCalibrationClassInput(className, cssClass) {
+  const input = document.createElement('select');
+  input._classes = calibrationState.classNames.slice();
+  fillClassSelect(input, className);
+  if (!input._classes.length) input.disabled = true;
+  input.className = 'form-input ' + cssClass;
+  return input;
+}
+
+// The focal tab owns per-class sizes in size_based mode; the pipeline editor
+// must not render the object_sizes field.
+function appendFocalClassSizeRow(className, size) {
+  const tbody = $id('focal-size-rows');
+  if (!tbody) return;
+  const tr = document.createElement('tr');
+
+  const nameCell = document.createElement('td');
+  nameCell.appendChild(buildCalibrationClassInput(className, 'focal-size-class'));
+
+  const sizeCell = document.createElement('td');
+  const sizeInput = document.createElement('input');
+  sizeInput.type = 'number';
+  sizeInput.step = '0.5';
+  sizeInput.className = 'form-input focal-size-value';
+  sizeInput.placeholder = 'in';
+  sizeInput.value = size == null ? '' : size;
+  sizeCell.appendChild(sizeInput);
+
+  const actionCell = document.createElement('td');
+  const remove = document.createElement('button');
+  remove.type = 'button';
+  remove.className = 'btn-sm btn-bad';
+  remove.textContent = 'Remove';
+  remove.onclick = () => tr.remove();
+  actionCell.appendChild(remove);
+
+  tr.append(nameCell, sizeCell, actionCell);
+  tbody.appendChild(tr);
+}
+
+function focalClassSizes() {
+  return Array.from(document.querySelectorAll('#focal-size-rows tr'))
+    .map(tr => ({
+      class_name: (tr.querySelector('.focal-size-class')?.value || '').trim(),
+      size_in: Number(tr.querySelector('.focal-size-value')?.value) || 0,
+    }))
+    .filter(row => row.class_name && row.size_in > 0);
+}
+
+async function saveFocalClassSizes() {
+  const status = $id('focal-size-status');
+  if (status) { status.className = 'calib-status'; status.textContent = 'Saving...'; }
+  const sizes = focalClassSizes();
+  try {
+    const r = await fetch(`/api/cameras/config/${encodeURIComponent(calibrationState.camera)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pipeline: { settings: { object_sizes: sizes } } }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || 'Save failed');
+    calibrationState.data = Object.assign({}, calibrationState.data, {
+      settings: Object.assign({}, (calibrationState.data || {}).settings, { object_sizes: sizes }),
+    });
+    if (status) { status.className = 'calib-status ok'; status.textContent = 'Saved - restart vision to apply.'; }
+    refreshCameras();
+  } catch (e) {
+    if (status) { status.className = 'calib-status err'; status.textContent = e.message || 'Save failed'; }
+  }
+}
+
+function appendGroundPlaneHeightRow(className, height) {
+  const tbody = $id('gp-height-rows');
+  if (!tbody) return;
+  const tr = document.createElement('tr');
+
+  const nameCell = document.createElement('td');
+  const nameInput = buildCalibrationClassInput(className, 'gp-height-class');
+  nameInput.addEventListener('input', updateGroundPlanePreview);
+  nameInput.addEventListener('change', updateGroundPlanePreview);
+  nameCell.appendChild(nameInput);
+
+  const heightCell = document.createElement('td');
+  const heightInput = document.createElement('input');
+  heightInput.type = 'number';
+  heightInput.step = '0.5';
+  heightInput.className = 'form-input gp-height-value';
+  heightInput.placeholder = 'in';
+  heightInput.value = height == null ? '' : height;
+  heightInput.addEventListener('input', updateGroundPlanePreview);
+  heightCell.appendChild(heightInput);
+
+  const actionCell = document.createElement('td');
+  const remove = document.createElement('button');
+  remove.type = 'button';
+  remove.className = 'btn-sm btn-bad';
+  remove.textContent = 'Remove';
+  remove.onclick = () => { tr.remove(); updateGroundPlanePreview(); };
+  actionCell.appendChild(remove);
+
+  tr.append(nameCell, heightCell, actionCell);
+  tbody.appendChild(tr);
+}
+
+function renderGroundPlaneCalibration(body) {
+  const data = calibrationState.data || {};
+  const unitLabel = data.input_unit || _posUnit();
+  const mount = Object.assign({ x: 0, y: 0, height: 0, yaw: 0, pitch: 0 }, data.mount || {});
+  const heightHelp = window.ispyHelpHTML
+    ? window.ispyHelpHTML(
+      'This is the class height above the floor. iSpy projects detections for this class onto a horizontal plane at that elevation.',
+    )
+    : '';
+  body.innerHTML = `
+    <div class="calib-section">
+      <div class="calib-section-title">Scene preview</div>
+      <div id="gp-3d" class="calib-3d" style="height:300px;border:1px solid var(--border);border-radius:8px;overflow:hidden;background:#0d1016;"></div>
+      <div class="calib-auto-msg">Drag to orbit, scroll to zoom. The camera frustum and each class plane are drawn in native geometry (+X right, +Y forward, +Z up).</div>
+    </div>
+    <div class="calib-section">
+      <div class="calib-section-title">Camera mount <span class="form-unit">${escapeHtml(unitLabel)}</span></div>
+      ${['x', 'y', 'height', 'yaw', 'pitch'].map(k => `
+        <div class="form-row">
+          <span class="form-label">${k === 'height' ? 'Mount height' : humanizeFieldName(k)}${k === 'yaw' || k === 'pitch' ? ' <span class="form-unit">deg</span>' : ''}</span>
+          <input type="number" step="0.01" class="form-input" id="gp-${k}">
+        </div>`).join('')}
+    </div>
+    <div class="calib-section">
+      <div class="calib-section-title">Object heights above ground <span class="form-unit">in</span>${heightHelp}</div>
+      <table class="schema-list" style="width:100%;">
+        <thead><tr><th>Class</th><th>Height (in)</th><th></th></tr></thead>
+        <tbody id="gp-height-rows"></tbody>
+      </table>
+      <div class="schema-list-actions">
+        <button type="button" class="btn-sm" onclick="appendGroundPlaneHeightRow('', '');">Add class</button>
+      </div>
+    </div>
+    <div class="calib-section">
+      <div class="form-row" style="margin-bottom:0;">
+        <span class="form-label"></span>
+        <button type="button" class="btn-ok" onclick="saveGroundPlaneSettings()">Save mount &amp; heights</button>
+      </div>
+      <div class="calib-status" id="gp-save-status"></div>
+    </div>`;
+
+  ['x', 'y', 'height', 'yaw', 'pitch'].forEach(k => {
+    const el = $id('gp-' + k);
+    if (el) {
+      el.value = mount[k] ?? 0;
+      el.addEventListener('input', updateGroundPlanePreview);
+    }
+  });
+  groundPlaneHeightRows(data.settings).forEach(row =>
+    appendGroundPlaneHeightRow(row.class_name, row.height_in));
+  updateGroundPlanePreview();
+}
+
+function groundPlaneSettings() {
+  const mount = {};
+  ['x', 'y', 'height', 'yaw', 'pitch'].forEach(k => {
+    mount[k] = Number(($id('gp-' + k) || {}).value) || 0;
+  });
+  const heights = Array.from(document.querySelectorAll('#gp-height-rows tr'))
+    .map(tr => ({
+      class_name: (tr.querySelector('.gp-height-class')?.value || '').trim(),
+      height_in: Number(tr.querySelector('.gp-height-value')?.value) || 0,
+    }))
+    .filter(row => row.class_name && row.height_in > 0);
+  return { mount, heights };
+}
+
+function nativeMountFromInputs(mount, frame) {
+  if (!frame) return null;
+  try {
+    const scale = Number(frame.input_scale) || 1;
+    const axis = frame.axis || {};
+    const m = frame.matrix;
+    const x = Number(mount.x) * scale * (axis.x ?? 1);
+    const y = Number(mount.y) * scale * (axis.y ?? 1);
+    const z = Number(mount.height) * scale * (axis.z ?? 1);
+    return {
+      x: m[0][0] * x + m[1][0] * y + m[2][0] * z,
+      y: m[0][1] * x + m[1][1] * y + m[2][1] * z,
+      height: m[0][2] * x + m[1][2] * y + m[2][2] * z,
+      yaw: Number(mount.yaw) * Number(frame.yaw_sign),
+      pitch: Number(mount.pitch) * Number(frame.pitch_sign),
+    };
+  } catch (_) {
+    return null;
+  }
+}
+
+function updateGroundPlanePreview() {
+  const container = $id('gp-3d');
+  const api = window.calibration3d;
+  if (!container || !api) return;
+  const data = calibrationState.data || {};
+  const { mount, heights } = groundPlaneSettings();
+  const native = nativeMountFromInputs(mount, data.frame) || data.native_mount || {};
+  const state = { native_mount: native, object_heights: heights };
+  if (api._module) {
+    api.update(state);
+    return;
+  }
+  if (calibrationState.ground3dPending) return;
+  calibrationState.ground3dPending = true;
+  api.mount(container, state)
+    .catch(e => {
+      console.warn('3D preview unavailable', e);
+      container.innerHTML = '<div class="empty-state">3D preview unavailable on this device.</div>';
+    })
+    .finally(() => { calibrationState.ground3dPending = false; });
+}
+
+async function saveGroundPlaneSettings() {
+  const status = $id('gp-save-status');
+  if (status) { status.className = 'calib-status'; status.textContent = 'Saving...'; }
+  const { mount, heights } = groundPlaneSettings();
+  try {
+    const r = await fetch(`/api/cameras/config/${encodeURIComponent(calibrationState.camera)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...mount,
+        pipeline: { settings: { object_heights: heights } },
+      }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || 'Save failed');
+    calibrationState.data = Object.assign({}, calibrationState.data, {
+      mount,
+      native_mount: nativeMountFromInputs(mount, (calibrationState.data || {}).frame) || mount,
+      settings: Object.assign({}, (calibrationState.data || {}).settings, { object_heights: heights }),
+    });
+    if (status) { status.className = 'calib-status ok'; status.textContent = 'Saved - restart vision to apply.'; }
+    refreshCameras();
+  } catch (e) {
+    if (status) { status.className = 'calib-status err'; status.textContent = e.message || 'Save failed'; }
+  }
 }
 
 function calibrationFeedReady() {
@@ -2643,7 +4003,7 @@ function drawCalibMeasure() {
   // measurement overlay uses the design system's ok color
   if (!calibrationState.measureColor) {
     calibrationState.measureColor =
-      getComputedStyle(document.documentElement).getPropertyValue('--ok').trim() || '#3fb950';
+      getComputedStyle(document.documentElement).getPropertyValue('--ok').trim() || '#1a7f37';
   }
   const okColor = calibrationState.measureColor;
   if (calibrationState.frame) ctx.putImageData(calibrationState.frame, 0, 0);
@@ -2775,13 +4135,17 @@ function charucoCaptureSectionHtml() {
 function renderCharucoCalibration(body) {
   calibrationState.overlayPattern = [7, 9];
   calibrationState.overlayDict = 0;
+  const desc = "Hold the printed ChArUco board in view. Green corners and marker outlines mean " +
+    "the board is detected. Auto capture is on - move the board around through varied angles. " +
+    "Press Pause when done, then calibrate.";
+  const help = window.ispyHelpHTML ? window.ispyHelpHTML(desc) : '';
   body.innerHTML = `
     <div class="calib-section">
-      <div class="calib-section-title">Live View</div>
+      <div class="calib-section-title">Live View${help}</div>
       <div class="calib-stage">
         <img id="calib-feed" src="${calibrationFeedUrl('charuco', calibrationState.overlayPattern, calibrationState.overlayDict)}" alt="live feed" onerror="calibrationFeedError()">
       </div>
-      <div class="calib-auto-msg" id="charuco-note">Hold the printed ChArUco board in view. Green corners and marker outlines mean the board is detected. Auto capture is on - move the board around through varied angles. Press Pause when done, then calibrate.</div>
+      <div class="calib-auto-msg" id="charuco-note"></div>
     </div>
     ${charucoCaptureSectionHtml()}
   `;
@@ -2814,7 +4178,21 @@ async function finishCharucoCalibration() {
   const container = $id('charuco-result');
   btn.disabled = true;
   btn.textContent = 'Calibrating...';
-  container.innerHTML = '<div class="calib-status">Calibrating - this can take a moment...</div>';
+  // Full-screen darken overlay, matching the connection-lost overlay style.
+  const overlay = document.createElement('div');
+  overlay.className = 'conn-overlay visible';
+  overlay.setAttribute('role', 'alert');
+  overlay.innerHTML = `
+    <div class="conn-overlay-content">
+      <img class="conn-overlay-icon" src="{{ loading_icon_src }}" alt="" />
+      <div class="conn-overlay-title">Calibrating</div>
+      <div class="conn-overlay-subtitle">
+        this may take a while<span class="loading-dots"><span>.</span><span>.</span><span>.</span></span>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(overlay);
+  document.body.classList.add('connection-lost');
   try {
     const r = await fetch(`/api/cameras/calibration/${encodeURIComponent(calibrationState.camera)}/charuco/finish`, {
       method: 'POST',
@@ -2843,6 +4221,8 @@ async function finishCharucoCalibration() {
         <div class="calib-result-body">${escapeHtml(e.message || 'Failed to run calibration')}</div>
       </div>`;
   } finally {
+    if (overlay && overlay.parentNode) overlay.parentNode.removeChild(overlay);
+    document.body.classList.remove('connection-lost');
     btn.disabled = false;
     btn.textContent = 'Calibrate Intrinsics';
   }
@@ -2873,7 +4253,7 @@ async function resetCalibration() {
       clearCalibrationSession('charuco');
       if (calibrationState.activeSection === 'charuco') startAutoCapture('charuco');
     }
-    if (calibrationState.activeSection === 'focal') {
+    if (['focal', 'ground_plane'].includes(calibrationState.activeSection)) {
       unfreezeCalibrationFrame();
     }
   } catch (e) {
@@ -2884,7 +4264,7 @@ async function resetCalibration() {
 document.addEventListener('keydown', lightboxKey);
 
 refreshCameras();
-refreshTimer = setInterval(refreshCameras, currentRate);
+startRefreshTimer();
 _syncUnit();
 
 /* one timer toggles the blink class on every dot at the same instant - per-element
@@ -2901,5 +4281,27 @@ if (!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)')
     document.querySelectorAll('.status-dot.status-bad').forEach(d => d.classList.toggle('status-hidden', badOn));
   }, 350);
 }
+</script>
+
+<script type="importmap">
+  {
+    "imports": {
+      "three": "/static/vendor/three.module.js",
+      "three/addons/": "/static/vendor/"
+    }
+  }
+</script>
+<script type="module">
+  // Load Three.js only when the ground-plane tab is actually opened.
+  window.calibration3d = {
+    _module: null,
+    mount: async (container, state) => {
+      const mod = await import('/static/js/calibration3d.js');
+      window.calibration3d._module = mod;
+      return mod.mountCalibration3D(container, state);
+    },
+    update: (state) => window.calibration3d._module?.updateCalibration3D(state),
+    dispose: () => window.calibration3d._module?.disposeCalibration3D(),
+  };
 </script>
 {% endblock %}
