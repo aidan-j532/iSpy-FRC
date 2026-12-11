@@ -194,6 +194,20 @@ html[data-theme="dark"] .sidebar .brand .brand-logo-dark { display: inline-block
   color: var(--sidebar-text-muted); font-size: 0.72rem; letter-spacing: 0.03em;
 }
 .sidebar-footer .footer-version { font-family: var(--mono); font-size: 0.68rem; }
+/* The toggle takes the free space above it so it sits at the bottom of the
+   sidebar, with the version footer directly underneath. */
+.sidebar-theme {
+  display: flex; align-items: center; gap: 10px;
+  padding: 8px 10px; margin-top: auto; border-radius: var(--radius);
+  color: var(--sidebar-text); font-size: 0.85rem; font-weight: 500;
+  cursor: pointer; user-select: none;
+  transition: background var(--transition), color var(--transition);
+}
+.sidebar-theme:hover { background: var(--sidebar-hover); color: var(--sidebar-text-strong); }
+.sidebar-theme svg { width: 16px; height: 16px; flex-shrink: 0; opacity: 0.8; }
+.sidebar-theme .switch { margin-left: auto; }
+.sidebar-theme input:focus-visible + .slider { outline: 2px solid var(--accent); outline-offset: 2px; }
+.sidebar-theme + .sidebar-footer { margin-top: 0; }
 
 .content { flex: 1; padding: 32px 40px 56px; overflow-x: auto; min-width: 0; }
 
@@ -984,7 +998,6 @@ body.connection-lost {
 .addon-settings-panel .form-row { margin-bottom: 12px; }
 .addon-settings-panel .form-row > span.form-label { margin-top: 6px; }
 .settings-toggle-row { display: flex; align-items: center; gap: 10px; }
-.theme-toggle-label { font-size: 0.88rem; font-weight: 600; }
 .addon-settings-actions { display: flex; gap: 8px; margin-top: 8px; }
 
 .addon-group { border: 1px solid var(--border); border-radius: var(--radius); margin-bottom: 12px; }
@@ -1137,6 +1150,9 @@ body.connection-lost {
   }
   .sidebar a svg { width: 18px; height: 18px; }
   .sidebar-footer { display: none; }
+  .sidebar-theme { justify-content: center; padding: 8px 0; }
+  .sidebar-theme svg, .sidebar-theme-label { display: none; }
+  .sidebar-theme .switch { margin-left: 0; }
   .content { padding: 16px; }
   .conn-banner { margin: -16px -16px 16px; }
   .form-row { flex-direction: column; align-items: stretch; gap: 4px; }

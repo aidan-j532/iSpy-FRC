@@ -52,35 +52,6 @@ block head %}
 
 <div id="tab-general" class="settings-tab-content">
   <div class="settings-section">
-    <h3>Appearance</h3>
-
-    <div class="form-row">
-      <span class="form-label"
-        >Theme<button
-          type="button"
-          class="help-tip"
-          data-help="Switch between the white and black interface. The choice is saved on this device."
-          aria-label="More information"
-        >?</button></span
-      >
-
-      <div class="settings-toggle-row">
-        <label class="switch">
-          <input
-            type="checkbox"
-            id="theme-toggle"
-            role="switch"
-            aria-label="Black theme"
-          />
-          <span class="slider"></span>
-        </label>
-
-        <span id="theme-mode-label" class="theme-toggle-label">White theme</span>
-      </div>
-    </div>
-  </div>
-
-  <div class="settings-section">
     <h3>
       Performance profile<button
         type="button"
@@ -1566,41 +1537,6 @@ block head %}
       /* the rest of the page still works without the profile */
     }
   }
-
-  const themeToggle = document.getElementById("theme-toggle");
-
-  function syncThemeToggle() {
-    const current =
-      (window.ispyTheme && window.ispyTheme.get()) ||
-      document.documentElement.getAttribute("data-theme") ||
-      "light";
-
-    if (themeToggle) themeToggle.checked = current === "dark";
-
-    const label = document.getElementById("theme-mode-label");
-
-    if (label) {
-      label.textContent = current === "dark" ? "Black theme" : "White theme";
-    }
-  }
-
-  if (themeToggle) {
-    themeToggle.addEventListener("change", () => {
-      const theme = themeToggle.checked ? "dark" : "light";
-
-      if (window.ispyTheme) {
-        window.ispyTheme.set(theme);
-      } else {
-        document.documentElement.setAttribute("data-theme", theme);
-      }
-
-      syncThemeToggle();
-    });
-  }
-
-  document.addEventListener("ispy:theme", syncThemeToggle);
-
-  syncThemeToggle();
 
   load();
   loadAbout();
