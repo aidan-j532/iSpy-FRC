@@ -400,7 +400,7 @@ const COMMON_FIELDS = {
   exposure_time: { label: 'Exposure', type: 'number', step: 1, unit: '\u00b5s', nullable: true, help: 'Fixed exposure in microseconds. Leave empty for the camera default.' },
   gain: { label: 'Gain', type: 'number', step: 1, nullable: true, help: 'Fixed sensor gain. Leave empty for the camera default.' },
   fps_cap: { label: 'FPS cap', type: 'number', step: 1, nullable: true, help: 'Hard cap on capture framerate. Leave empty for uncapped.' },
-  capture_fps: { label: 'Capture FPS', type: 'select', options: ['30', '60', '100'], default: '30', help: 'Request 30, 60, or 100 FPS capture and preview. High-speed USB cameras must support the selected rate at their capture resolution. Delivered FPS is shown on the camera card and Health page. Restart to apply.' },
+  capture_fps: { label: 'Capture FPS', type: 'number', min: 1, max: 240, step: 1, default: 30, help: 'Request 1–240 FPS capture and preview. When supported modes can be listed, the best rate at or below your request is selected; otherwise the camera uses its accepted or default mode. Delivered FPS is shown on the camera card and Health page. Restart to apply.' },
 };
 
 function humanizePipelineName(name) {
@@ -625,6 +625,8 @@ function buildField(key, def, source) {
     control.className = 'form-input';
     control.type = 'number';
     if (def.step != null) control.step = def.step;
+    if (def.min != null) control.min = def.min;
+    if (def.max != null) control.max = def.max;
   } else if (type === 'list') {
     control = buildSchemaList(key, def);
   } else {
@@ -1408,7 +1410,7 @@ async function submitCameraModal() {
     if (v != null) payload[k] = v;
   });
   payload.grayscale = !!readField('grayscale');
-  payload.capture_fps = Number(readField('capture_fps') || 30);
+  payload.capture_fps = Number(readField('capture_fps'));
   ['exposure_time', 'gain', 'fps_cap'].forEach(k => {
     const v = readField(k);
     payload[k] = (v === '' || v == null) ? null : Number(v);

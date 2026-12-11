@@ -1,12 +1,31 @@
+import math
+
+
+MIN_CAPTURE_FPS = 1
+MAX_CAPTURE_FPS = 240
+
+
 def capture_rate(value=30):
-    if isinstance(value, bool) or value not in (30, 60, 100):
-        raise ValueError("Capture FPS must be 30, 60, or 100.")
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not MIN_CAPTURE_FPS <= value <= MAX_CAPTURE_FPS
+        or not math.isfinite(value)
+        or int(value) != value
+    ):
+        raise ValueError(
+            f"Capture FPS must be a whole number from {MIN_CAPTURE_FPS} "
+            f"to {MAX_CAPTURE_FPS}."
+        )
     return int(value)
 
 
 def preview_rate(entry):
     value = (entry or {}).get("capture_fps", 20)
-    return value if value in (20, 30, 60, 100) else 20
+    try:
+        return capture_rate(value)
+    except ValueError:
+        return 20
 
 
 def configure_macos_rate(source, width, height, fps):
@@ -25,18 +44,27 @@ def configure_macos_rate(source, width, height, fps):
         dims = CMVideoFormatDescriptionGetDimensions(fmt.formatDescription())
         if (dims.width, dims.height) != (width, height):
             continue
-        if any(rate.minFrameRate() <= fps <= rate.maxFrameRate() for rate in fmt.videoSupportedFrameRateRanges()):
-            supported.append(fmt)
+        for rate in fmt.videoSupportedFrameRateRanges():
+            minimum = float(rate.minFrameRate())
+            maximum = float(rate.maxFrameRate())
+            if not math.isfinite(minimum) or not math.isfinite(maximum):
+                continue
+            selected_rate = min(float(fps), maximum)
+            if selected_rate >= minimum:
+                supported.append((selected_rate, fmt))
     if not supported:
         return False
+    selected_rate, selected_format = max(supported, key=lambda item: item[0])
     locked, error = device.lockForConfiguration_(None)
     if not locked:
         raise RuntimeError(f"Could not configure camera frame rate: {error}")
     try:
-        device.setActiveFormat_(supported[-1])
-        duration = CMTimeMake(1, fps)
+        device.setActiveFormat_(selected_format)
+        duration = CMTimeMake(
+            1_000_000, round(1_000_000 * selected_rate)
+        )
         device.setActiveVideoMinFrameDuration_(duration)
         device.setActiveVideoMaxFrameDuration_(duration)
     finally:
         device.unlockForConfiguration()
-    return True
+    return selected_rate
