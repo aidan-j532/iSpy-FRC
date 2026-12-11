@@ -1,0 +1,80 @@
+import {test, expect} from 'bun:test';
+import {readFileSync} from 'node:fs';
+import {runInNewContext} from 'node:vm';
+
+const code = readFileSync(new URL('../iSpy/web/static/js/connection.js', import.meta.url), 'utf8');
+const flush = () => new Promise(resolve => setTimeout(resolve, 0));
+const response = (data: object, ok = true) => ({ok, json: async () => data});
+function setup(fetch: Function) {
+  const classes = () => {
+    const values = new Set<string>();
+    return {add: (s: string) => values.add(s), remove: (s: string) => values.delete(s), contains: (s: string) => values.has(s)};
+  };
+  const timers = new Map<number, Function>();
+  let timerId = 0;
+  const overlays: any[] = [];
+  const body = {classList: classes(), appendChild(node: any) {overlays.push(node);}};
+  const image = {src: 'http://localhost:5800/video/default_cam'};
+  const window: any = {dispatchEvent() {}};
+  const context = {window, document: {body, createElement: () => {const node = {classList: classes(), setAttribute() {}, innerHTML: '', remove() {overlays.splice(overlays.indexOf(node), 1);}}; return node;}, querySelectorAll: (selector: string) => selector === '.conn-overlay' ? [...overlays] : [image]},
+    location: {href: 'http://localhost:5800/cameras', origin: 'http://localhost:5800'}, URL, Date, Event, AbortSignal, fetch,
+    setTimeout: (callback: Function) => {timers.set(++timerId, callback); return timerId;}, clearTimeout: (id: number) => timers.delete(id), showToast() {}};
+  runInNewContext(code, context);
+  return {window, body, timers, image, overlays, async retry() {const [id, callback] = [...timers][0]; timers.delete(id); callback(); await flush();}};
+}
+
+test('a healthy tracker clears an overlay raised by another tracker', () => {
+  const s = setup(() => new Promise(() => {}));
+  const a = s.window.connTracker();
+  const b = s.window.connTracker();
+  a.fail(); a.fail();
+  expect(s.body.classList.contains('connection-lost')).toBe(true);
+  b.ok();
+  expect(s.body.classList.contains('connection-lost')).toBe(false);
+});
+
+test('server recovery clears the overlay and reconnects video without page activity', async () => {
+  const s = setup(async () => response({runtime_id: 'running', restarting: false}));
+  s.window.connLost();
+  await flush();
+  expect(s.body.classList.contains('connection-lost')).toBe(false);
+  expect(s.image.src).toContain('_reconnect=');
+  expect(s.timers.size).toBe(0);
+  expect(s.overlays.length).toBe(0);
+});
+
+test('restart waits for a new runtime, rejecting old SSE successes and duplicate clicks', async () => {
+  let runtime = 'old'; let posts = 0;
+  const s = setup(async (url: string) => {
+    if (url === '/api/restart') {posts++; return response({runtime_id: 'old'});}
+    return response({runtime_id: runtime, restarting: false});
+  });
+  const button = {disabled: false, textContent: 'Restart iSpy'};
+  await s.window.restartISpy(button); await flush();
+  s.window.connOk();
+  await s.window.restartISpy(button);
+  expect(posts).toBe(1);
+  expect(s.body.classList.contains('connection-lost')).toBe(true);
+  runtime = 'new'; await s.retry();
+  expect(s.body.classList.contains('connection-lost')).toBe(false);
+  expect(button.disabled).toBe(false);
+});
+
+test('failed recovery retries once and malformed responses cannot clear the overlay', async () => {
+  let calls = 0;
+  const s = setup(async () => {calls++; return response({});});
+  s.window.connLost(); s.window.connLost();
+  await flush();
+  expect(calls).toBe(1);
+  expect(s.timers.size).toBe(1);
+  expect(s.body.classList.contains('connection-lost')).toBe(true);
+  await s.retry(); expect(calls).toBe(2);
+});
+
+test('rejected restart restores the button without claiming it is restarting', async () => {
+  const s = setup(async () => response({error: 'Still starting'}, false));
+  const button = {disabled: false, textContent: 'Restart iSpy'};
+  await s.window.restartISpy(button);
+  expect(button.disabled).toBe(false);
+  expect(s.body.classList.contains('connection-lost')).toBe(false);
+});

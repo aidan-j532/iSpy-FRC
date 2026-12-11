@@ -47,6 +47,16 @@ def _patched_boot(tmp: Path):
 
 
 class ReplayBootTests(unittest.TestCase):
+    def test_game_loop_restarts_only_for_an_explicit_restart_request(self):
+        from iSpy.core import game_loop
+
+        with mock.patch.object(game_loop, "iSpy") as spy, mock.patch.object(game_loop.os, "execv") as replace, mock.patch.object(game_loop.logging, "shutdown"):
+            game_loop.main(config=mock.Mock())
+            replace.assert_not_called()
+            spy.return_value.restart_requested = True
+            game_loop.main(config=mock.Mock())
+            replace.assert_called_once_with(game_loop.sys.executable, [game_loop.sys.executable, "-m", "iSpy.core.game_loop"])
+
     def test_game_loop_main_accepts_a_prebuilt_config(self):
         from iSpy.core import game_loop
 

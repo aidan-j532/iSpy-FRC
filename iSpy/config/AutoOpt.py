@@ -381,11 +381,11 @@ def recommend_format(
         return "tflite"
 
     # apple ecosystem
-    if has_apple_silicon() and runtime_supported:
+    if has_apple_silicon():
         logger.info(
             "Apple Silicon detected - using Core ML format for hardware acceleration."
         )
-        return "coreml"
+        return "coreml" if runtime_supported else "onnx"
 
     # google TPU - pytorch via XLA
     if has_tpu() or (ignore_dependencies and has_tpu_hardware()):

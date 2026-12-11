@@ -30,6 +30,8 @@ _CAMERA_CORE_KEYS = {
     "exposure_time",
     "gain",
     "fps_cap",
+    "capture_fps",
+    "label_text_scale",
     "brightness",
     "contrast",
     "saturation",
@@ -282,6 +284,8 @@ class iSpyConfig:
             "temperature_warning": 80,
             
             "device": 0,
+            "onnx_cpu_threads": 0,
+            "onnx_backend": "auto",
             # "frc" = FRC/WPILib convention: outputs in meters (what robot code
             # expects, matches Limelight/PhotonVision), calibration inputs in inches.
             "unit": "frc",

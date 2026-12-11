@@ -59,3 +59,8 @@ jobs:
       # .pt models, which are downloaded on first use and aren't in the repo.
       - name: Run tests
         run: pytest -q -rs
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Test connection recovery
+        run: bun test tests/connection.test.ts
