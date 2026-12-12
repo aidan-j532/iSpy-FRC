@@ -70,7 +70,17 @@ def run_unit_tests() -> bool:
     import unittest
     import logging
 
+    from iSpy.core import network_policy
+
+    # The tests run inside the booting process and assume they start online;
+    # several also switch offline mode off when they finish. Run them from a
+    # clean state and put back what the config (or Game Mode) armed, so
+    # offline_mode: true neither fails boot nor gets silently dropped.
+    was_offline = network_policy.is_offline()
+    offline_reason = network_policy.offline_reason()
+
     logging.disable(logging.ERROR)
+    network_policy.set_offline(False)
     try:
         loader = unittest.TestLoader()
         suite = loader.discover(
@@ -81,6 +91,9 @@ def run_unit_tests() -> bool:
             runner = unittest.TextTestRunner(verbosity=0, stream=devnull)
             result = runner.run(suite)
     finally:
+        network_policy.set_offline(False)
+        if was_offline:
+            network_policy.set_offline(True, offline_reason)
         logging.disable(logging.NOTSET)
         _unit_tests_running = False
 
