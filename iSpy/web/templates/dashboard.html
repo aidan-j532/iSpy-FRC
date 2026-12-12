@@ -43,7 +43,11 @@
       <h3>System</h3>
       <div class="sys-grid" id="sys-grid">
         <div class="sys-item"><span class="sys-label">CPU</span><span class="sys-val" id="sys-cpu">--</span></div>
-        <div class="sys-item"><span class="sys-label">Memory</span><span class="sys-val" id="sys-mem">--</span></div>
+        <div class="sys-item" tabindex="0">
+          <span class="sys-label">Memory</span>
+          <span class="sys-val" id="sys-mem" aria-describedby="sys-mem-detail">--</span>
+          <span class="sys-detail" id="sys-mem-detail" role="tooltip"></span>
+        </div>
         <div class="sys-item">
           <span class="sys-label">Temp</span>
           <span class="sys-val" id="sys-temp">--</span>
@@ -378,7 +382,16 @@ function applyTempGraph(sys) {
 
 function applySystem(sys) {
   document.getElementById('sys-cpu').textContent = sys.cpu_percent != null ? sys.cpu_percent + '%' : '--';
-  document.getElementById('sys-mem').textContent = sys.memory_percent != null ? `${sys.memory_percent}% (${sys.memory_used_mb}/${sys.memory_total_mb} MB)` : '--';
+  const memEl = document.getElementById('sys-mem');
+  memEl.textContent = sys.memory_percent != null ? `${sys.memory_percent}%` : '--';
+  // Exact usage is shown on hover/focus so the percentage fits the larger
+  // text. Not a title attribute: the browser drops a native tooltip whenever
+  // its text changes, and this updates with every live event.
+  const hasMemDetail = sys.memory_used_mb != null && sys.memory_total_mb != null;
+  document.getElementById('sys-mem-detail').textContent = hasMemDetail
+    ? `${sys.memory_used_mb} / ${sys.memory_total_mb} MB used`
+    : '';
+  memEl.parentElement.classList.toggle('sys-has-detail', hasMemDetail);
   applyTempGraph(sys);
 
   const cpuBarWrap = document.getElementById('cpu-bar-wrap');
