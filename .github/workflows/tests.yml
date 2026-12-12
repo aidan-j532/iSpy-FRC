@@ -52,8 +52,8 @@ jobs:
       - name: Install torch (CPU)
         run: pip install torch --index-url https://download.pytorch.org/whl/cpu
 
-      - name: Install pytest
-        run: pip install pytest
+      - name: Install pytest and matplotlib
+        run: pip install pytest matplotlib
 
       # -rs lists skip reasons: the ~14 skips here are tests needing default
       # .pt models, which are downloaded on first use and aren't in the repo.
@@ -93,8 +93,8 @@ jobs:
       - name: Install torch (CPU)
         run: pip install torch --index-url https://download.pytorch.org/whl/cpu
 
-      - name: Install pytest
-        run: pip install pytest
+      - name: Install pytest and matplotlib
+        run: pip install pytest matplotlib
 
       - name: Run tests
         run: pytest -q -rs

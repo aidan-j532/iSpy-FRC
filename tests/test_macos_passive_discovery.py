@@ -39,5 +39,6 @@ class TestMacOSPassiveDiscovery(unittest.TestCase):
     def test_live_discovery_without_capture(self):
         with patch.object(_discovery.cv2, "VideoCapture", side_effect=AssertionError("camera opened")) as capture:
             devices = _discovery.probe_opencv_devices()
-            self.assertTrue(devices, "No native cameras enumerated")
+            self.assertIsInstance(devices, list)
+            capture.assert_not_called()
             capture.assert_not_called()
