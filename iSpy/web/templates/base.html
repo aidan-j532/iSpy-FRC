@@ -420,20 +420,11 @@
         }, 3000);
       }
 
-      window.ispyDottedTextHTML = function (text) {
-        text = String(text || "");
-        if (!/\.\.\.$/.test(text)) return null;
-        const prefix = document.createElement("div");
-        prefix.textContent = text.slice(0, -3);
-        return (
-          prefix.innerHTML +
-          '<span class="loading-dots" aria-hidden="true">' +
-          "<span>.</span><span>.</span><span>.</span></span>"
-        );
-      };
 
       (function () {
         let el = null;
+        const reasons = new Set();
+
         function ensure() {
           if (!el) {
             el = document.createElement("div");
@@ -442,10 +433,7 @@
 
             el.innerHTML = `
                 <div class="conn-overlay-content">
-                    <svg class="conn-overlay-icon" viewBox="0 0 64 64" aria-hidden="true">
-                        <!-- your favicon SVG -->
-                    </svg>
-
+                    <img class="conn-overlay-icon" src="{{ loading_icon_src }}" alt="" />
                     <div class="conn-overlay-title">Connection Lost</div>
                     <div class="conn-overlay-subtitle">
                         Reconnecting<span class="loading-dots">
@@ -458,25 +446,49 @@
           }
           return el;
         }
-        window.connLost = function (title, subtitle) {
-            document.body.classList.add("connection-lost");
-            const overlay = ensure();
-            if (title) overlay.querySelector(".conn-overlay-title").textContent = title;
-            if (subtitle) {
-              const subtitleElement = overlay.querySelector(".conn-overlay-subtitle");
-              const dotted = window.ispyDottedTextHTML(subtitle);
-              if (dotted) subtitleElement.innerHTML = dotted;
-              else subtitleElement.textContent = subtitle;
-            }
-            overlay.classList.add("visible");
+
+        window.ispyDottedTextHTML = function (text) {
+          text = String(text || "");
+          if (!/\.\.\.$/.test(text)) return null;
+          const prefix = document.createElement("div");
+          prefix.textContent = text.slice(0, -3);
+          return (
+            prefix.innerHTML +
+            '<span class="loading-dots" aria-hidden="true">' +
+            "<span>.</span><span>.</span><span>.</span></span>"
+          );
         };
 
-        window.connOk = function () {
-            if (el) {
-                el.classList.remove("visible");
-                document.body.classList.remove("connection-lost");
-            }
+        function setText(title, subtitle) {
+          if (!title && !subtitle) return;
+          const box = ensure();
+          const titleEl = box.querySelector(".conn-overlay-title");
+          const subEl = box.querySelector(".conn-overlay-subtitle");
+          if (title && titleEl) titleEl.textContent = title;
+          if (subtitle && subEl) {
+            const dotted = window.ispyDottedTextHTML(subtitle);
+            if (dotted) subEl.innerHTML = dotted;
+            else subEl.textContent = subtitle;
+          }
+        }
+
+        window.connLost = function (title, subtitle, reason) {
+          reason = reason || "generic";
+          reasons.add(reason);
+          setText(title, subtitle);
+          document.body.classList.add("connection-lost");
+          ensure().classList.add("visible");
         };
+
+        window.connOk = function (reason) {
+          reason = reason || "generic";
+          reasons.delete(reason);
+          if (reasons.size === 0 && el) {
+            el.classList.remove("visible");
+            document.body.classList.remove("connection-lost");
+          }
+        };
+
         window.connTracker = function (threshold) {
           threshold = threshold || 2;
           let fails = 0;
@@ -493,10 +505,7 @@
           };
         };
       })();
-    </script>
-    <script src="{{ url_for('static', filename='js/connection.js') }}"></script>
-    {% if supervisor_enabled %}
-    <script>
+
       (function () {
         let unhealthy = false;
         let firstPoll = true;
@@ -509,33 +518,34 @@
           crash_loop_stopped: ["iSpy stopped", "Repeated crashes stopped the auto-restart loop."],
           idle: ["iSpy is stopped", "Start it from Settings or the status page on port 5000."],
         };
+
         async function pollSupervisor() {
           try {
-            const response = await fetch("/api/supervisor/state", {
-              cache: "no-store",
-            });
-            if (!response.ok) throw new Error("HTTP " + response.status);
-            const state = await response.json();
-            if (!state || state.state !== "running") {
+            const r = await fetch("/api/supervisor/state", { cache: "no-store" });
+            if (!r.ok) throw new Error("HTTP " + r.status);
+            const j = await r.json();
+
+            if (!j || j.state !== "running") {
               unhealthy = true;
-              const [title, subtitle] = copy[state && state.state] || [
+              const [title, subtitle] = copy[j && j.state] || [
                 "iSpy is unavailable",
                 "Waiting for the supervisor...",
               ];
               window.connLost(
                 title,
-                state && state.phase ? state.phase : subtitle,
+                (j && j.phase) ? j.phase : subtitle,
                 "supervisor"
               );
               return;
             }
+
             window.connOk("supervisor");
             if (unhealthy && !firstPoll) {
               window.location.reload();
               return;
             }
             unhealthy = false;
-          } catch (error) {
+          } catch (e) {
             unhealthy = true;
             window.connLost(
               "Connection Lost",
@@ -546,11 +556,12 @@
             firstPoll = false;
           }
         }
+
         pollSupervisor();
         setInterval(pollSupervisor, 2000);
       })();
     </script>
-    {% endif %}
+
     <script>
       (function () {
         window.ispyPerf = {
@@ -821,45 +832,63 @@
             ></path></svg
           >Settings</a
         >
+
+        <a
+          href="{{ '/offline-docs' if offline_docs_available else 'https://aidan-j532.github.io/iSpy-FRC/' }}"
+          target="_blank"
+          rel="noopener"
+          title="iSpy documentation (opens in a new tab)"
+          ><svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.7"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path>
+            <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path></svg
+          >Docs</a
+        >
+        {% if admin %}
+        <a href="/support"
+          ><svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.7"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M12 16v-4"></path><path d="M12 8h.01"></path></svg
+          >Support (Pre-Alpha)</a
+        >
+        {% endif %}
+        </div>
+
         <div class="sidebar-bottom">
           <button type="button" class="sidebar-restart" id="restart-ispy" onclick="restartISpy(this)" title="Restart iSpy" aria-label="Restart iSpy">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M20 7v5h-5M20 12a8 8 0 1 0-2.3 5.7"/></svg>
             <span data-restart-label>Restart iSpy</span>
           </button>
-          <a class="sidebar-sub" href="/settings?tab=about" title="About iSpy"
-            ><svg
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.7"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-            >
-              <circle cx="12" cy="12" r="10"></circle>
-              <line x1="12" y1="16" x2="12" y2="11"></line>
-              <line x1="12" y1="8" x2="12.01" y2="8"></line></svg
-            >About</a
-          >
-          {% if admin %}
-          <a href="/support"
-            ><svg
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.7"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-            >
-              <circle cx="12" cy="12" r="3"></circle>
-              <path d="M12 16v-4"></path><path d="M12 8h.01"></path></svg
-            >Support (Pre-Alpha)</a
-          >
-          {% endif %}
         </div>
+
+        <label class="sidebar-theme" title="Dark mode">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
+          <span class="sidebar-theme-label">Dark mode</span>
+          <span class="switch">
+            <input type="checkbox" id="theme-toggle" role="switch" aria-label="Dark mode" />
+            <span class="slider"></span>
+          </span>
+        </label>
+
         <div class="sidebar-footer">
           <span>iSpy</span>
           <span class="footer-version" id="ispy-version"></span>
-        </div>
+          <span class="footer-sep" aria-hidden="true">&middot;</span>
+          <a class="footer-about" href="/settings?tab=about" title="About iSpy">About</a>
         </div>
       </nav>
       <main class="content">
@@ -928,7 +957,7 @@
           path === "/settings" &&
           new URLSearchParams(location.search).get("tab") === "about";
         document.querySelectorAll(".sidebar a").forEach((a) => {
-          if (a.classList.contains("sidebar-sub")) {
+          if (a.classList.contains("footer-about")) {
             if (aboutView && a.search.indexOf("tab=about") !== -1) {
               a.classList.add("active");
             }
@@ -938,6 +967,22 @@
             a.classList.add("active");
           }
         });
+      })();
+
+      (function () {
+        const toggle = document.getElementById("theme-toggle");
+        if (!toggle) return;
+        // Read the applied attribute so the switch also follows changes made
+        // in another tab (ispyTheme re-applies on the storage event).
+        const sync = () => {
+          toggle.checked =
+            document.documentElement.getAttribute("data-theme") === "dark";
+        };
+        toggle.addEventListener("change", () => {
+          window.ispyTheme.set(toggle.checked ? "dark" : "light");
+        });
+        document.addEventListener("ispy:theme", sync);
+        sync();
       })();
 
 
@@ -1056,22 +1101,17 @@
       })();
     </script>
     <script>
-      // showTimeWarning blocks the page behind a dark overlay until the
-      // countdown finishes: showTimeWarning({header, duration, description,
-      // continueMessage, onClose, onCancel}). onClose runs only when the user
-      // clicks the confirmation button; Escape and the returned close()
-      // cancel the warning and run onCancel instead.
+      // showConfirmDialog blocks the page behind a dark overlay and asks the
+      // user to confirm: showConfirmDialog({header, description,
+      // continueMessage, onClose, onCancel}). With an onClose action it shows
+      // Cancel beside the confirm button and focuses Cancel, so a reflexive
+      // Enter never runs a risky action; without one it is a notice with a
+      // single acknowledge button. onClose runs only on the confirm button;
+      // Cancel, Escape and the returned close() run onCancel instead.
       (function () {
         const queue = [];
         let overlay = null;
-        let tick = null;
         let currentOpts = null;
-
-        function fmt(s) {
-          if (s >= 60)
-            return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
-          return s + "s";
-        }
 
         function next() {
           const opts = queue.shift();
@@ -1080,10 +1120,6 @@
         }
 
         function dismiss(opts, confirmed) {
-          if (tick) {
-            clearInterval(tick);
-            tick = null;
-          }
           if (overlay) {
             overlay.remove();
             overlay = null;
@@ -1099,72 +1135,49 @@
         }
 
         function render(opts) {
-          const duration = Math.max(0, parseInt(opts.duration, 10) || 0);
           currentOpts = opts;
-          const header = opts.header || "Please wait";
-          const description = opts.description || "";
-          const continueMessage = opts.continueMessage || "Continue";
+          const hasAction = typeof opts.onClose === "function";
 
           overlay = document.createElement("div");
-          overlay.className = "time-warning-overlay";
-          overlay.setAttribute("role", "dialog");
+          overlay.className = "confirm-dialog-overlay";
+          overlay.setAttribute("role", "alertdialog");
           overlay.setAttribute("aria-modal", "true");
 
           const card = document.createElement("div");
-          card.className = "time-warning-card";
+          card.className = "confirm-dialog-card";
           card.innerHTML =
-            '<div class="time-warning-icon">' +
-            '<svg viewBox="0 0 24 24" width="44" height="44" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>' +
+            '<div class="confirm-dialog-icon">' +
+            '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>' +
             "</div>" +
-            '<h3 class="time-warning-header"></h3>' +
-            '<p class="time-warning-desc"></p>' +
-            '<div class="time-warning-timer"></div>' +
-            '<div class="time-warning-bar"><i></i></div>' +
-            '<div class="time-warning-hint">Press Esc to cancel</div>' +
-            '<div class="time-warning-actions">' +
-            '<button class="btn-ok" disabled></button>' +
-            "</div>";
-          card.querySelector(".time-warning-header").textContent = header;
-          card.querySelector(".time-warning-desc").textContent = description;
+            '<h3 class="confirm-dialog-header"></h3>' +
+            '<p class="confirm-dialog-desc"></p>' +
+            '<div class="confirm-dialog-actions"></div>';
+          card.querySelector(".confirm-dialog-header").textContent =
+            opts.header || "Are you sure?";
+          card.querySelector(".confirm-dialog-desc").textContent =
+            opts.description || "";
 
-          const timerEl = card.querySelector(".time-warning-timer");
-          const barEl = card.querySelector(".time-warning-bar i");
-          const btn = card.querySelector("button");
+          const actions = card.querySelector(".confirm-dialog-actions");
+          let cancelBtn = null;
+          if (hasAction) {
+            cancelBtn = document.createElement("button");
+            cancelBtn.type = "button";
+            cancelBtn.className = "btn-secondary";
+            cancelBtn.textContent = "Cancel";
+            cancelBtn.addEventListener("click", () => dismiss(opts, false));
+            actions.appendChild(cancelBtn);
+          }
+          const confirmBtn = document.createElement("button");
+          confirmBtn.type = "button";
+          confirmBtn.className = "btn-ok";
+          confirmBtn.textContent = opts.continueMessage || "Continue";
+          confirmBtn.addEventListener("click", () => dismiss(opts, true));
+          actions.appendChild(confirmBtn);
 
           overlay.appendChild(card);
-          document.body.appendChild(overlay);
-
-          let remaining = duration;
-          const finish = () => dismiss(opts, true);
-
           overlay.addEventListener("click", (e) => e.stopPropagation());
-
-          const endTime = Date.now() + duration * 1000;
-
-          function update() {
-            const remainingMs = Math.max(0, endTime - Date.now());
-            const remaining = Math.ceil(remainingMs / 1000);
-
-            timerEl.textContent = fmt(remaining);
-            barEl.style.width = duration
-              ? (remainingMs / (duration * 1000)) * 100 + "%"
-              : "0%";
-
-            if (remainingMs <= 0) {
-              timerEl.textContent = "0s";
-              barEl.style.width = "0%";
-              btn.disabled = false;
-              btn.textContent = continueMessage;
-              clearInterval(tick);
-              tick = null;
-              btn.focus();
-            }
-          }
-
-          btn.addEventListener("click", finish);
-
-          update();
-          if (duration > 0) tick = setInterval(update, 100);
+          document.body.appendChild(overlay);
+          (cancelBtn || confirmBtn).focus();
         }
 
         document.addEventListener("keydown", function (event) {
@@ -1174,10 +1187,10 @@
           }
         });
 
-        window.showTimeWarning = function (opts) {
+        window.showConfirmDialog = function (opts) {
           opts = opts || {};
           queue.push(opts);
-          if (!overlay && !tick) next();
+          if (!overlay) next();
           return { close: () => dismiss(opts, false) };
         };
       })();

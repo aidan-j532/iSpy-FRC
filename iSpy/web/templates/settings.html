@@ -52,35 +52,6 @@ block head %}
 
 <div id="tab-general" class="settings-tab-content">
   <div class="settings-section">
-    <h3>Appearance</h3>
-
-    <div class="form-row">
-      <span class="form-label"
-        >Theme<button
-          type="button"
-          class="help-tip"
-          data-help="Switch between the white and black interface. The choice is saved on this device."
-          aria-label="More information"
-        >?</button></span
-      >
-
-      <div class="settings-toggle-row">
-        <label class="switch">
-          <input
-            type="checkbox"
-            id="theme-toggle"
-            role="switch"
-            aria-label="Black theme"
-          />
-          <span class="slider"></span>
-        </label>
-
-        <span id="theme-mode-label" class="theme-toggle-label">White theme</span>
-      </div>
-    </div>
-  </div>
-
-  <div class="settings-section">
     <h3>
       Performance profile<button
         type="button"
@@ -140,15 +111,15 @@ block head %}
         style="margin-left: 8px; font-size: 0.8rem"
       >
       </span>
+    </div>
 
-      <div class="form-row">
-        <span class="form-label">Temperature</span>
+    <div class="form-row">
+      <span class="form-label">Temperature</span>
 
-        <select class="form-input" data-key="temperature_unit">
-          <option value="celsius">Celsius (°C)</option>
-          <option value="fahrenheit">Fahrenheit (°F)</option>
-        </select>
-      </div>
+      <select class="form-input" data-key="temperature_unit">
+        <option value="celsius">Celsius (°C)</option>
+        <option value="fahrenheit">Fahrenheit (°F)</option>
+      </select>
     </div>
   </div>
 
@@ -243,21 +214,19 @@ block head %}
     <div class="form-row">
       <span class="form-label">Metrics</span>
 
-      <select class="form-input" data-key="metrics">
-        <option value="true">Enabled</option>
-
-        <option value="false">Disabled</option>
-      </select>
+      <label class="switch">
+        <input type="checkbox" role="switch" data-key="metrics" aria-label="Metrics" />
+        <span class="slider"></span>
+      </label>
     </div>
 
     <div class="form-row">
       <span class="form-label">Debug Mode</span>
 
-      <select class="form-input" data-key="debug_mode">
-        <option value="true">Enabled</option>
-
-        <option value="false">Disabled</option>
-      </select>
+      <label class="switch">
+        <input type="checkbox" role="switch" data-key="debug_mode" aria-label="Debug Mode" />
+        <span class="slider"></span>
+      </label>
     </div>
 
     <div class="form-row">
@@ -270,11 +239,10 @@ block head %}
         >?</button></span
       >
 
-      <select class="form-input" data-key="offline_mode" data-restart="true">
-        <option value="true">Enabled</option>
-
-        <option value="false">Disabled</option>
-      </select>
+      <label class="switch">
+        <input type="checkbox" role="switch" data-key="offline_mode" data-restart="true" aria-label="Offline Mode" />
+        <span class="slider"></span>
+      </label>
 
       <span class="restart-badge" style="display: none">restart required</span>
     </div>
@@ -289,11 +257,10 @@ block head %}
         >?</button></span
       >
 
-      <select class="form-input" data-key="admin">
-        <option value="true">Enabled</option>
-
-        <option value="false">Disabled</option>
-      </select>
+      <label class="switch">
+        <input type="checkbox" role="switch" data-key="admin" aria-label="Admin Mode" />
+        <span class="slider"></span>
+      </label>
     </div>
 
     <div class="form-row">
@@ -333,7 +300,7 @@ block head %}
 
     <div class="form-row">
       <span class="form-label"
-        >Health Stale Threshold (s)<button
+        >Health Stale Threshold<button
           type="button"
           class="help-tip"
           data-help="Seconds without a fresh frame before /health reports degraded."
@@ -341,14 +308,18 @@ block head %}
         >?</button></span
       >
 
-      <input
-        class="form-input"
-        type="number"
-        data-key="health_stale_threshold"
-        step="0.1"
-        min="0"
-        placeholder="1.0"
-      />
+      <span class="form-input-group">
+        <input
+          class="form-input"
+          type="number"
+          data-key="health_stale_threshold"
+          step="0.1"
+          min="0"
+          placeholder="1.0"
+          aria-label="Health stale threshold in seconds"
+        />
+        <span class="form-input-unit" aria-hidden="true">s</span>
+      </span>
     </div>
 
     <div class="form-row">
@@ -452,24 +423,6 @@ block head %}
           class="text-dim"
           >https://github.com/aidan-j532/iSpy-FRC</a
         >
-      </div>
-
-      <div class="form-row">
-        <span class="form-label">Documentation</span>
-
-        <span>
-          {% if offline_docs_available %}
-          <a href="/offline-docs" class="text-dim">Open local docs (offline)</a>
-          {% else %}
-          <a
-            href="https://aidan-j532.github.io/iSpy-FRC/"
-            target="_blank"
-            rel="noopener"
-            class="text-dim"
-            >https://aidan-j532.github.io/iSpy-FRC/</a
-          >
-          {% endif %}
-        </span>
       </div>
     </div>
   </div>
@@ -785,6 +738,8 @@ block head %}
   }
 
   function parseValue(el) {
+    if (el.type === "checkbox") return el.checked;
+
     const val = el.value;
 
     if (val === "true") return true;
@@ -836,16 +791,15 @@ block head %}
 
     const open = () => openRawEditor();
 
-    if (typeof showTimeWarning !== "function") {
+    if (typeof showConfirmDialog !== "function") {
       open();
       return;
     }
 
-    // Same full-screen countdown used by the Max FPS warning. Escape cancels
-    // without opening the editor; only the confirmation button calls onClose.
-    showTimeWarning({
+    // Same confirmation dialog used by the Max FPS warning. Cancel or Escape
+    // closes it without opening the editor; only the confirm button calls onClose.
+    showConfirmDialog({
       header: "Open the raw JSON editor?",
-      duration: 5,
       description:
         "Editing raw JSON can break your config if done incorrectly. A " +
         "restore point is saved automatically before your first edit in " +
@@ -912,7 +866,10 @@ block head %}
         (j.changed || []).forEach((key) => {
           const el = document.querySelector(`[data-key="${key}"]`);
 
-          const badge = el && el.parentElement.querySelector(".restart-badge");
+          // closest(): a switch's input sits inside its <label class="switch">
+          const row = el && el.closest(".form-row");
+
+          const badge = row && row.querySelector(".restart-badge");
 
           if (badge) badge.style.display = "";
         });
@@ -1036,7 +993,9 @@ block head %}
 
       if (val === undefined) return;
 
-      if (el.tagName === "SELECT") {
+      if (el.type === "checkbox") {
+        el.checked = val === true || val === "true";
+      } else if (el.tagName === "SELECT") {
         el.value = String(val);
       } else {
         el.value = val;
@@ -1048,7 +1007,7 @@ block head %}
 
   function syncSidebarAbout(active) {
     const aboutLink = document.querySelector(
-      '.sidebar a.sidebar-sub[href*="tab=about"]',
+      '.sidebar a.footer-about',
     );
 
     const settingsLink = document.querySelector('.sidebar a[href="/settings"]');
@@ -1299,11 +1258,9 @@ block head %}
 
       setTimeout(() => (unitWarning.textContent = ""), 8000);
 
-      if (typeof showTimeWarning === "function") {
-        showTimeWarning({
+      if (typeof showConfirmDialog === "function") {
+        showConfirmDialog({
           header: "Units changed",
-
-          duration: 5,
 
           description:
             "Changing units means you have to change how you process the data coming from iSpy.",
@@ -1536,14 +1493,13 @@ block head %}
       if (target === 0) {
         // Max FPS takes the web UI away at the next restart, so the warning
         // has to be read before it commits. Snap the knob back now and only
-        // commit inside onClose, which fires when the user confirms after the
-        // countdown. Escape or navigating away saves nothing.
+        // commit inside onClose, which fires when the user confirms. Cancel,
+        // Escape or navigating away saves nothing.
         perfSlider.value = String(perfState.configured);
         renderPerfDesc(perfState.configured);
-        if (typeof showTimeWarning !== "function") return;
-        showTimeWarning({
+        if (typeof showConfirmDialog !== "function") return;
+        showConfirmDialog({
           header: "Switch to Max FPS?",
-          duration: 5,
           description:
             "At the next restart the web UI turns off. Also off: rollback " +
             "recording, vision metrics, FPS console print and annotated " +
@@ -1583,6 +1539,7 @@ block head %}
     }
   }
 
+<<<<<<< HEAD
   const themeToggle = document.getElementById("theme-toggle");
 
   function syncThemeToggle() {
@@ -1634,6 +1591,44 @@ block head %}
   }
   loadOnnxRuntime();
   window.addEventListener('ispy:reconnected', loadOnnxRuntime);
+||||||| parent of a0ccd68 (UI improvements (#18))
+  const themeToggle = document.getElementById("theme-toggle");
+
+  function syncThemeToggle() {
+    const current =
+      (window.ispyTheme && window.ispyTheme.get()) ||
+      document.documentElement.getAttribute("data-theme") ||
+      "light";
+
+    if (themeToggle) themeToggle.checked = current === "dark";
+
+    const label = document.getElementById("theme-mode-label");
+
+    if (label) {
+      label.textContent = current === "dark" ? "Black theme" : "White theme";
+    }
+  }
+
+  if (themeToggle) {
+    themeToggle.addEventListener("change", () => {
+      const theme = themeToggle.checked ? "dark" : "light";
+
+      if (window.ispyTheme) {
+        window.ispyTheme.set(theme);
+      } else {
+        document.documentElement.setAttribute("data-theme", theme);
+      }
+
+      syncThemeToggle();
+    });
+  }
+
+  document.addEventListener("ispy:theme", syncThemeToggle);
+
+  syncThemeToggle();
+
+=======
+>>>>>>> a0ccd68 (UI improvements (#18))
   load();
   loadAbout();
   loadAboutMe();

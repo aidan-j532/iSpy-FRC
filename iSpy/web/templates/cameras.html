@@ -3,15 +3,6 @@
 {% block content %}
 <h1>Cameras</h1>
 <div id="camera-controls" class="card controls-bar">
-  <label class="controls-label">
-    Rescan Interval
-    <select id="refresh-rate" onchange="setRefreshRate()">
-      <option value="500">500ms</option>
-      <option value="1000" selected>1s</option>
-      <option value="2000">2s</option>
-      <option value="5000">5s</option>
-    </select>
-  </label>
   <button onclick="refreshCameras()" class="btn-refresh">Refresh</button>
   <button onclick="openCameraModal('add')" class="btn-ok" style="margin-left:auto;">+ Add Camera</button>
 </div>
@@ -295,7 +286,6 @@
   .settings-section details[open] summary::before { transform: rotate(90deg); }
   .settings-section details summary:hover { color: var(--accent-strong); }
   .settings-section.step-hidden { display: none; }
-  .settings-section.step-active { outline: 1px solid var(--accent); outline-offset: 4px; border-radius: 8px; }
   .form-field.field-invalid input, .form-field.field-invalid select { border-color: var(--bad); }
 
   .form-field { margin-bottom: 10px; }
@@ -502,9 +492,8 @@
 /* one schema-driven form powers add + edit so they cant drift apart */
 
 let refreshTimer = null;
-let currentRate = 1000;
-// the profile scales this page's refresh dropdown and pauses it while the tab is
-// hidden - the user's interval is kept, just stretched
+const CAMERA_REFRESH_MS = 2000;
+// the profile stretches the refresh interval and pauses it while the tab is hidden
 function refreshMs(base) {
   const k = (window.ispyPerf && window.ispyPerf.ui_poll_multiplier) || 1;
   return Math.max(1, Math.round(base * k));
@@ -522,7 +511,7 @@ function startRefreshTimer() {
   refreshTimer = setInterval(() => {
     if (document.visibilityState === 'hidden' && window.ispyPerf.pause_poll_hidden) return;
     refreshCameras();
-  }, refreshMs(currentRate));
+  }, refreshMs(CAMERA_REFRESH_MS));
 }
 
 document.addEventListener('ispy:performance', () => {
@@ -877,9 +866,8 @@ function readSchemaList(el, def) {
 }
 
 function confirmResetCalibration() {
-    showTimeWarning({
+    showConfirmDialog({
         header: 'Reset calibration',
-        duration: 5,
         description: 'Resetting calibration will remove your current calibration data. This cannot be undone.',
         continueMessage: 'Reset calibration',
         onClose: resetCalibration
@@ -1467,10 +1455,9 @@ async function openCameraModal(mode, arg) {
     const pipeline = camModal.pipeline || '';
     const warnEl = document.getElementById('pipeline-warning');
     if (pipeline === 'yolo_world') {
-      if (typeof showTimeWarning === 'function') {
-        showTimeWarning({
+      if (typeof showConfirmDialog === 'function') {
+        showConfirmDialog({
           header: 'YOLO World selected',
-          duration: 5,
           description: 'YOLO World is not recommended for gameplay - detection may be poor, and latency may be high.',
           continueMessage: 'I understand',
         });
@@ -1508,7 +1495,7 @@ function flowSections() {
 function initSettingsFlow() {
   camModal.flow.index = 0;
   const sections = flowSections();
-  sections.forEach(s => s.classList.remove('step-hidden', 'step-active'));
+  sections.forEach(s => s.classList.remove('step-hidden'));
   showFlowSection(sections[0]);
   updateSubmitLabel();
 }
@@ -1603,7 +1590,6 @@ function showFlowSection(holder) {
   flowSections().forEach(sec => {
     const on = sec === holder;
     sec.classList.toggle('step-hidden', !on);
-    sec.classList.toggle('step-active', on);
     const d = sec.querySelector('details');
     if (d) d.open = on;
   });
@@ -1801,9 +1787,8 @@ function loadProfileByName(name) {
 }
 
 function confirmDeleteProfile(name) {
-  showTimeWarning({
+  showConfirmDialog({
     header: 'Delete profile',
-    duration: 5,
     description: `Delete the saved profile "${name}"? This cannot be undone.`,
     continueMessage: 'Delete profile',
     onClose: () => deleteProfile(name),
@@ -3072,11 +3057,6 @@ async function applySampledRanges(hsv) {
     hueLow > hueHigh ? 'Applied - hue wraps through 0' : 'Applied from sample',
     false
   );
-}
-
-function setRefreshRate() {
-  currentRate = Number($id('refresh-rate').value);
-  startRefreshTimer();
 }
 
 // camera calibration wizard
