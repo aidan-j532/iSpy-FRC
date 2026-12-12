@@ -474,6 +474,16 @@ class TestSettingsFieldLayout(unittest.TestCase):
         self.assertIn("</div>", between)
 
 
+class TestCameraModalSections(unittest.TestCase):
+    CAMERAS = read("cameras.html")
+
+    def test_current_step_section_has_no_orange_outline(self):
+        # The step flow already hides every other section, so the current one
+        # needs no highlight; it used to get an accent-coloured outline.
+        self.assertNotIn("step-active", self.CAMERAS)
+        self.assertIn("sec.classList.toggle('step-hidden', !on);", self.CAMERAS)
+
+
 class TestAnimatedWaitingDots(unittest.TestCase):
     BASE = read("base.html")
     SETTINGS = read("settings.html")
