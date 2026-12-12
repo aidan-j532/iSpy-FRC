@@ -295,7 +295,6 @@
   .settings-section details[open] summary::before { transform: rotate(90deg); }
   .settings-section details summary:hover { color: var(--accent-strong); }
   .settings-section.step-hidden { display: none; }
-  .settings-section.step-active { outline: 1px solid var(--accent); outline-offset: 4px; border-radius: 8px; }
   .form-field.field-invalid input, .form-field.field-invalid select { border-color: var(--bad); }
 
   .form-field { margin-bottom: 10px; }
@@ -1509,7 +1508,7 @@ function flowSections() {
 function initSettingsFlow() {
   camModal.flow.index = 0;
   const sections = flowSections();
-  sections.forEach(s => s.classList.remove('step-hidden', 'step-active'));
+  sections.forEach(s => s.classList.remove('step-hidden'));
   showFlowSection(sections[0]);
   updateSubmitLabel();
 }
@@ -1604,7 +1603,6 @@ function showFlowSection(holder) {
   flowSections().forEach(sec => {
     const on = sec === holder;
     sec.classList.toggle('step-hidden', !on);
-    sec.classList.toggle('step-active', on);
     const d = sec.querySelector('details');
     if (d) d.open = on;
   });
