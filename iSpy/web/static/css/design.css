@@ -397,6 +397,8 @@ pre {
   padding: 10px 0;
   border-bottom: 1px solid var(--border);
 }
+/* a carded toolbar keeps the card's side padding so controls clear its border */
+.card.controls-bar { padding: 10px 16px; }
 .controls-label {
   display: flex; align-items: center; gap: 6px; color: var(--text-dim); font-size: 0.85rem;
 }
