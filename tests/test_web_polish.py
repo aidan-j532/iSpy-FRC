@@ -502,6 +502,26 @@ class TestCameraModalSections(unittest.TestCase):
         self.assertIn("sec.classList.toggle('step-hidden', !on);", self.CAMERAS)
 
 
+class TestCameraToolbar(unittest.TestCase):
+    CAMERAS = read("cameras.html")
+    CSS = (STATIC / "css" / "design.css").read_text(encoding="utf-8")
+
+    def test_refresh_interval_is_fixed_with_a_manual_refresh_button(self):
+        self.assertNotIn('id="refresh-rate"', self.CAMERAS)
+        self.assertNotIn("setRefreshRate", self.CAMERAS)
+        self.assertIn("const CAMERA_REFRESH_MS = 2000;", self.CAMERAS)
+        self.assertIn("refreshMs(CAMERA_REFRESH_MS)", self.CAMERAS)
+        self.assertIn(
+            '<button onclick="refreshCameras()" class="btn-refresh">Refresh</button>',
+            self.CAMERAS,
+        )
+
+    def test_carded_toolbar_keeps_side_padding(self):
+        # .controls-bar zeroes side padding for bare toolbars; inside a card
+        # that left the buttons touching the card border.
+        self.assertIn(".card.controls-bar { padding: 10px 16px; }", self.CSS)
+
+
 class TestAnimatedWaitingDots(unittest.TestCase):
     BASE = read("base.html")
     SETTINGS = read("settings.html")

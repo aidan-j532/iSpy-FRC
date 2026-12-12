@@ -3,15 +3,6 @@
 {% block content %}
 <h1>Cameras</h1>
 <div id="camera-controls" class="card controls-bar">
-  <label class="controls-label">
-    Rescan Interval
-    <select id="refresh-rate" onchange="setRefreshRate()">
-      <option value="500">500ms</option>
-      <option value="1000" selected>1s</option>
-      <option value="2000">2s</option>
-      <option value="5000">5s</option>
-    </select>
-  </label>
   <button onclick="refreshCameras()" class="btn-refresh">Refresh</button>
   <button onclick="openCameraModal('add')" class="btn-ok" style="margin-left:auto;">+ Add Camera</button>
 </div>
@@ -501,9 +492,8 @@
 /* one schema-driven form powers add + edit so they cant drift apart */
 
 let refreshTimer = null;
-let currentRate = 1000;
-// the profile scales this page's refresh dropdown and pauses it while the tab is
-// hidden - the user's interval is kept, just stretched
+const CAMERA_REFRESH_MS = 2000;
+// the profile stretches the refresh interval and pauses it while the tab is hidden
 function refreshMs(base) {
   const k = (window.ispyPerf && window.ispyPerf.ui_poll_multiplier) || 1;
   return Math.max(1, Math.round(base * k));
@@ -521,7 +511,7 @@ function startRefreshTimer() {
   refreshTimer = setInterval(() => {
     if (document.visibilityState === 'hidden' && window.ispyPerf.pause_poll_hidden) return;
     refreshCameras();
-  }, refreshMs(currentRate));
+  }, refreshMs(CAMERA_REFRESH_MS));
 }
 
 document.addEventListener('ispy:performance', () => {
@@ -3064,11 +3054,6 @@ async function applySampledRanges(hsv) {
     hueLow > hueHigh ? 'Applied - hue wraps through 0' : 'Applied from sample',
     false
   );
-}
-
-function setRefreshRate() {
-  currentRate = Number($id('refresh-rate').value);
-  startRefreshTimer();
 }
 
 // camera calibration wizard
