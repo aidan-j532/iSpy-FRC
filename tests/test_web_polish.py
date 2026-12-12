@@ -320,13 +320,31 @@ class TestSharedWarningAndCodeEditors(unittest.TestCase):
             "const callback = confirmed ? opts.onClose : opts.onCancel;", self.BASE
         )
         self.assertIn("dismiss(currentOpts, false);", self.BASE)
-        self.assertIn("Press Esc to cancel", self.BASE)
+        # Cancel is its own button, and it takes focus so a reflexive Enter
+        # never runs the risky action.
+        self.assertIn('cancelBtn.addEventListener("click", () => dismiss(opts, false));', self.BASE)
+        self.assertIn("(cancelBtn || confirmBtn).focus();", self.BASE)
 
-    def test_raw_gate_uses_the_shared_five_second_warning(self):
+    def test_confirm_dialog_has_no_countdown(self):
+        self.assertIn("window.showConfirmDialog = function (opts)", self.BASE)
+        for gone in ("showTimeWarning", "setInterval(update", "confirmBtn.disabled", "time-warning"):
+            with self.subTest(gone=gone):
+                self.assertNotIn(gone, self.BASE + self.CSS)
+        for page in ("settings.html", "cameras.html"):
+            with self.subTest(page=page):
+                html = read(page)
+                self.assertNotIn("showTimeWarning", html)
+                self.assertNotIn("duration: 5", html)
+
+    def test_notice_without_an_action_has_only_one_button(self):
+        self.assertIn('const hasAction = typeof opts.onClose === "function";', self.BASE)
+        self.assertIn("if (hasAction) {\n            cancelBtn = document.createElement(\"button\");", self.BASE)
+
+    def test_raw_gate_uses_the_shared_confirm_dialog(self):
         gate_start = self.SETTINGS.index("function onContinueClick()")
         gate = self.SETTINGS[gate_start : gate_start + 900]
-        self.assertIn("showTimeWarning({", gate)
-        self.assertIn("duration: 5", gate)
+        self.assertIn("showConfirmDialog({", gate)
+        self.assertNotIn("duration", gate)
         self.assertIn('header: "Open the raw JSON editor?"', gate)
         self.assertIn('continueMessage: "Continue (Risky)"', gate)
         self.assertIn("onClose: open", gate)

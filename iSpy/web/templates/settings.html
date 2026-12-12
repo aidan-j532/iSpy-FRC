@@ -775,16 +775,15 @@ block head %}
 
     const open = () => openRawEditor();
 
-    if (typeof showTimeWarning !== "function") {
+    if (typeof showConfirmDialog !== "function") {
       open();
       return;
     }
 
-    // Same full-screen countdown used by the Max FPS warning. Escape cancels
-    // without opening the editor; only the confirmation button calls onClose.
-    showTimeWarning({
+    // Same confirmation dialog used by the Max FPS warning. Cancel or Escape
+    // closes it without opening the editor; only the confirm button calls onClose.
+    showConfirmDialog({
       header: "Open the raw JSON editor?",
-      duration: 5,
       description:
         "Editing raw JSON can break your config if done incorrectly. A " +
         "restore point is saved automatically before your first edit in " +
@@ -1243,11 +1242,9 @@ block head %}
 
       setTimeout(() => (unitWarning.textContent = ""), 8000);
 
-      if (typeof showTimeWarning === "function") {
-        showTimeWarning({
+      if (typeof showConfirmDialog === "function") {
+        showConfirmDialog({
           header: "Units changed",
-
-          duration: 5,
 
           description:
             "Changing units means you have to change how you process the data coming from iSpy.",
@@ -1480,14 +1477,13 @@ block head %}
       if (target === 0) {
         // Max FPS takes the web UI away at the next restart, so the warning
         // has to be read before it commits. Snap the knob back now and only
-        // commit inside onClose, which fires when the user confirms after the
-        // countdown. Escape or navigating away saves nothing.
+        // commit inside onClose, which fires when the user confirms. Cancel,
+        // Escape or navigating away saves nothing.
         perfSlider.value = String(perfState.configured);
         renderPerfDesc(perfState.configured);
-        if (typeof showTimeWarning !== "function") return;
-        showTimeWarning({
+        if (typeof showConfirmDialog !== "function") return;
+        showConfirmDialog({
           header: "Switch to Max FPS?",
-          duration: 5,
           description:
             "At the next restart the web UI turns off. Also off: rollback " +
             "recording, vision metrics, FPS console print and annotated " +

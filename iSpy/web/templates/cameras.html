@@ -875,9 +875,8 @@ function readSchemaList(el, def) {
 }
 
 function confirmResetCalibration() {
-    showTimeWarning({
+    showConfirmDialog({
         header: 'Reset calibration',
-        duration: 5,
         description: 'Resetting calibration will remove your current calibration data. This cannot be undone.',
         continueMessage: 'Reset calibration',
         onClose: resetCalibration
@@ -1467,10 +1466,9 @@ async function openCameraModal(mode, arg) {
     const pipeline = camModal.pipeline || '';
     const warnEl = document.getElementById('pipeline-warning');
     if (pipeline === 'yolo_world') {
-      if (typeof showTimeWarning === 'function') {
-        showTimeWarning({
+      if (typeof showConfirmDialog === 'function') {
+        showConfirmDialog({
           header: 'YOLO World selected',
-          duration: 5,
           description: 'YOLO World is not recommended for gameplay - detection may be poor, and latency may be high.',
           continueMessage: 'I understand',
         });
@@ -1800,9 +1798,8 @@ function loadProfileByName(name) {
 }
 
 function confirmDeleteProfile(name) {
-  showTimeWarning({
+  showConfirmDialog({
     header: 'Delete profile',
-    duration: 5,
     description: `Delete the saved profile "${name}"? This cannot be undone.`,
     continueMessage: 'Delete profile',
     onClose: () => deleteProfile(name),
