@@ -41,15 +41,26 @@ class TestOfflineDocs(unittest.TestCase):
                     self.client.get("/offline-docs/docs/intro").status_code, 404
                 )
 
-    def test_about_link_follows_availability(self):
+    def test_sidebar_docs_link_follows_availability(self):
+        online = 'href="https://aidan-j532.github.io/iSpy-FRC/"'
+
         performance.set_level_for_run(4)
-        html = self.client.get("/settings?tab=about").get_data(as_text=True)
+        html = self.client.get("/dashboard").get_data(as_text=True)
         self.assertIn('href="/offline-docs"', html)
+        self.assertNotIn(online, html)
+        self.assertIn(">Docs</a", html)
 
         performance.set_level_for_run(2)
-        html = self.client.get("/settings?tab=about").get_data(as_text=True)
-        self.assertIn("https://aidan-j532.github.io/iSpy-FRC/", html)
+        html = self.client.get("/dashboard").get_data(as_text=True)
+        self.assertIn(online, html)
         self.assertNotIn('href="/offline-docs"', html)
+
+    def test_about_page_no_longer_links_docs(self):
+        performance.set_level_for_run(4)
+        html = self.client.get("/settings?tab=about").get_data(as_text=True)
+        self.assertNotIn(">Documentation<", html)
+        # The only docs link left is the sidebar item.
+        self.assertEqual(html.count('href="/offline-docs"'), 1)
 
 
 if __name__ == "__main__":

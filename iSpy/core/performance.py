@@ -161,12 +161,12 @@ PROFILES: dict[int, Profile] = {
 LEVEL_NOTES: dict[int, tuple[str, ...]] = {
     4: (
         "Everything on - the full web UI, live previews, overlays and recording.",
-        "Offline documentation is available from Settings - About.",
+        "Offline documentation is available from Docs in the sidebar.",
         "This is the default; nothing is trimmed.",
     ),
     3: (
         "UI polling 1.5x slower, paused while the browser tab is hidden.",
-        "Offline documentation is available from Settings - About.",
+        "Offline documentation is available from Docs in the sidebar.",
         "Web modules updated at most 20 times a second.",
         "Web payloads skipped while no browser is connected.",
         "System metrics cached for a second.",
