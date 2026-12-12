@@ -194,6 +194,14 @@ html[data-theme="dark"] .sidebar .brand .brand-logo-dark { display: inline-block
   color: var(--sidebar-text-muted); font-size: 0.72rem; letter-spacing: 0.03em;
 }
 .sidebar-footer .footer-version { font-family: var(--mono); font-size: 0.68rem; }
+/* A plain text link, not a nav item: undo the .sidebar a row styling. */
+.sidebar .sidebar-footer a {
+  display: inline; padding: 0; border-radius: 0;
+  color: inherit; font-size: inherit; font-weight: 500;
+}
+.sidebar .sidebar-footer a:hover { background: none; color: var(--sidebar-text-strong); text-decoration: underline; }
+.sidebar .sidebar-footer a.active { background: none; color: var(--accent); }
+.sidebar .sidebar-footer a.active::before { display: none; }
 /* The toggle takes the free space above it so it sits at the bottom of the
    sidebar, with the version footer directly underneath. */
 .sidebar-theme {
@@ -1149,7 +1157,10 @@ body.connection-lost {
     white-space: normal; overflow-wrap: anywhere;
   }
   .sidebar a svg { width: 18px; height: 18px; }
-  .sidebar-footer { display: none; }
+  /* No room for the version here; keep only the About link reachable. */
+  .sidebar-footer { justify-content: center; padding: 4px 0 0; }
+  .sidebar-footer > span { display: none; }
+  .sidebar .sidebar-footer a { width: auto; min-height: 0; padding: 6px 0; font-size: 0.62rem; }
   .sidebar-theme { justify-content: center; padding: 8px 0; }
   .sidebar-theme svg, .sidebar-theme-label { display: none; }
   .sidebar-theme .switch { margin-left: 0; }
