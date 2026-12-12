@@ -828,20 +828,6 @@
             ></path></svg
           >Settings</a
         >
-        <a class="sidebar-sub" href="/settings?tab=about" title="About iSpy"
-          ><svg
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.7"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          >
-            <circle cx="12" cy="12" r="10"></circle>
-            <line x1="12" y1="16" x2="12" y2="11"></line>
-            <line x1="12" y1="8" x2="12.01" y2="8"></line></svg
-          >About</a
-        >
         {% if admin %}
         <a href="/support"
           ><svg
@@ -878,6 +864,8 @@
         <div class="sidebar-footer">
           <span>iSpy</span>
           <span class="footer-version" id="ispy-version"></span>
+          <span class="footer-sep" aria-hidden="true">&middot;</span>
+          <a class="footer-about" href="/settings?tab=about" title="About iSpy">About</a>
         </div>
       </nav>
       <main class="content">
@@ -946,7 +934,7 @@
           path === "/settings" &&
           new URLSearchParams(location.search).get("tab") === "about";
         document.querySelectorAll(".sidebar a").forEach((a) => {
-          if (a.classList.contains("sidebar-sub")) {
+          if (a.classList.contains("footer-about")) {
             if (aboutView && a.search.indexOf("tab=about") !== -1) {
               a.classList.add("active");
             }

@@ -350,15 +350,23 @@ class TestAboutSidebarEntry(unittest.TestCase):
     SETTINGS = read("settings.html")
     CSS = (STATIC / "css" / "design.css").read_text(encoding="utf-8")
 
-    def test_about_is_a_sub_item_under_settings(self):
-        self.assertIn('href="/settings?tab=about"', self.BASE)
-        self.assertIn('class="sidebar-sub"', self.BASE)
-        self.assertLess(
-            self.BASE.index(">Settings</a"),
-            self.BASE.index('href="/settings?tab=about"'),
-        )
-        # It sits directly below Settings, not indented like a nested menu.
-        self.assertNotIn(".sidebar a.sidebar-sub", self.CSS)
+    def test_about_is_linked_next_to_the_version(self):
+        footer = self.BASE[
+            self.BASE.index('<div class="sidebar-footer">') : self.BASE.index("</nav>")
+        ]
+        self.assertIn('id="ispy-version"', footer)
+        self.assertIn('class="footer-about" href="/settings?tab=about"', footer)
+        self.assertLess(footer.index('id="ispy-version"'), footer.index("footer-about"))
+        # It is no longer a nav item, and the scripts that highlight it follow it.
+        self.assertEqual(self.BASE.count('href="/settings?tab=about"'), 1)
+        self.assertNotIn("sidebar-sub", self.BASE + self.SETTINGS)
+        self.assertIn('a.classList.contains("footer-about")', self.BASE)
+        self.assertIn("'.sidebar a.footer-about'", self.SETTINGS)
+
+    def test_about_stays_reachable_on_narrow_screens(self):
+        narrow = self.CSS[self.CSS.index("@media (max-width: 768px) {\n  .sidebar {") :]
+        self.assertNotIn(".sidebar-footer { display: none; }", narrow)
+        self.assertIn(".sidebar-footer > span { display: none; }", narrow)
 
     def test_about_is_no_longer_a_settings_tab(self):
         self.assertNotIn('switchTab(\'about\', this)', self.SETTINGS)
