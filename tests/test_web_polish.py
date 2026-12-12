@@ -422,6 +422,58 @@ class TestDashboardSystemStats(unittest.TestCase):
         self.assertIn("font-size: 1.35rem; font-weight: 600;", self.CSS[self.CSS.index(".sys-val {") :])
 
 
+class TestAdvancedSettingsSwitches(unittest.TestCase):
+    SETTINGS = read("settings.html")
+    ON_OFF_KEYS = ("metrics", "debug_mode", "offline_mode", "admin")
+
+    def test_on_off_settings_are_switches(self):
+        advanced = self.SETTINGS[
+            self.SETTINGS.index('id="tab-advanced"') : self.SETTINGS.index('id="tab-about"')
+        ]
+        for key in self.ON_OFF_KEYS:
+            with self.subTest(key=key):
+                self.assertRegex(
+                    advanced, rf'<input type="checkbox" role="switch" data-key="{key}"[^>]*aria-label='
+                )
+                self.assertNotIn(f'<select class="form-input" data-key="{key}"', advanced)
+        # No Enabled/Disabled dropdown is left on the Advanced tab.
+        self.assertNotIn('<option value="true">Enabled</option>', advanced)
+
+    def test_form_code_reads_and_writes_checkboxes(self):
+        self.assertIn('if (el.type === "checkbox") return el.checked;', self.SETTINGS)
+        self.assertIn('el.checked = val === true || val === "true";', self.SETTINGS)
+        # The restart badge must be found from inside <label class="switch">.
+        self.assertIn('const row = el && el.closest(".form-row");', self.SETTINGS)
+        self.assertNotIn('el.parentElement.querySelector(".restart-badge")', self.SETTINGS)
+
+
+class TestSettingsFieldLayout(unittest.TestCase):
+    SETTINGS = read("settings.html")
+    CSS = (STATIC / "css" / "design.css").read_text(encoding="utf-8")
+
+    def test_health_threshold_unit_sits_next_to_the_input(self):
+        row = self.SETTINGS[self.SETTINGS.index(">Health Stale Threshold<") :]
+        row = row[: row.index("</div>")]
+        self.assertIn('<span class="form-input-group">', row)
+        self.assertIn('data-key="health_stale_threshold"', row)
+        self.assertIn('<span class="form-input-unit" aria-hidden="true">s</span>', row)
+        self.assertNotIn("Health Stale Threshold (s)", self.SETTINGS)
+
+    def test_settings_fields_do_not_span_the_page(self):
+        wide = self.CSS[self.CSS.index("@media (min-width: 769px) {\n  /* Dropdowns") :]
+        wide = wide[: wide.index("\n}\n")]
+        self.assertIn("select.form-input { flex: 0 1 auto; min-width: 220px;", wide)
+        self.assertIn('input[type="number"].form-input { flex: 0 1 120px;', wide)
+
+    def test_temperature_is_its_own_row(self):
+        units = self.SETTINGS[self.SETTINGS.index("<h3>Units</h3>") : self.SETTINGS.index("<h3>Performance</h3>")]
+        temp_row_start = units.index('<span class="form-label">Temperature</span>')
+        # The Unit row closes before the Temperature row opens (no nested rows).
+        self.assertGreater(temp_row_start, units.index('id="unit-warning"'))
+        between = units[units.index('id="unit-warning"') : temp_row_start]
+        self.assertIn("</div>", between)
+
+
 class TestAnimatedWaitingDots(unittest.TestCase):
     BASE = read("base.html")
     SETTINGS = read("settings.html")

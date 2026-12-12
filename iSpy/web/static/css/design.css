@@ -610,6 +610,19 @@ pre {
 .form-row { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
 .form-label { min-width: 180px; font-size: 0.88rem; color: var(--text-dim); }
 .form-input { flex: 1; }
+/* An input with its unit right after it, e.g. "[ 1.0 ] s"; kept on one line. */
+.form-input-group { display: flex; align-items: center; gap: 6px; }
+.form-input-group .form-input { flex: 1; min-width: 0; }
+.form-input-unit { color: var(--text-dim); font-size: 0.85rem; }
+/* Settings page: size fields to their content instead of stretching across
+   the page. Wide screens only; narrow screens stack each row vertically. */
+@media (min-width: 769px) {
+  /* Dropdowns fit their longest option, with a common minimum. */
+  .settings-tab-content .form-row > select.form-input { flex: 0 1 auto; min-width: 220px; max-width: 100%; }
+  .settings-tab-content .form-row > input[type="number"].form-input { flex: 0 1 120px; min-width: 0; }
+  .settings-tab-content .form-row > .form-input-group { flex: 0 1 auto; }
+  .settings-tab-content .form-input-group > input[type="number"].form-input { flex: 0 1 120px; }
+}
 .toggle-input {
   flex: none; width: 44px; height: 22px; appearance: none; cursor: pointer; position: relative;
   background: var(--bg-surface); border: 1px solid var(--border); border-radius: 11px;

@@ -111,15 +111,15 @@ block head %}
         style="margin-left: 8px; font-size: 0.8rem"
       >
       </span>
+    </div>
 
-      <div class="form-row">
-        <span class="form-label">Temperature</span>
+    <div class="form-row">
+      <span class="form-label">Temperature</span>
 
-        <select class="form-input" data-key="temperature_unit">
-          <option value="celsius">Celsius (°C)</option>
-          <option value="fahrenheit">Fahrenheit (°F)</option>
-        </select>
-      </div>
+      <select class="form-input" data-key="temperature_unit">
+        <option value="celsius">Celsius (°C)</option>
+        <option value="fahrenheit">Fahrenheit (°F)</option>
+      </select>
     </div>
   </div>
 
@@ -198,21 +198,19 @@ block head %}
     <div class="form-row">
       <span class="form-label">Metrics</span>
 
-      <select class="form-input" data-key="metrics">
-        <option value="true">Enabled</option>
-
-        <option value="false">Disabled</option>
-      </select>
+      <label class="switch">
+        <input type="checkbox" role="switch" data-key="metrics" aria-label="Metrics" />
+        <span class="slider"></span>
+      </label>
     </div>
 
     <div class="form-row">
       <span class="form-label">Debug Mode</span>
 
-      <select class="form-input" data-key="debug_mode">
-        <option value="true">Enabled</option>
-
-        <option value="false">Disabled</option>
-      </select>
+      <label class="switch">
+        <input type="checkbox" role="switch" data-key="debug_mode" aria-label="Debug Mode" />
+        <span class="slider"></span>
+      </label>
     </div>
 
     <div class="form-row">
@@ -225,11 +223,10 @@ block head %}
         >?</button></span
       >
 
-      <select class="form-input" data-key="offline_mode" data-restart="true">
-        <option value="true">Enabled</option>
-
-        <option value="false">Disabled</option>
-      </select>
+      <label class="switch">
+        <input type="checkbox" role="switch" data-key="offline_mode" data-restart="true" aria-label="Offline Mode" />
+        <span class="slider"></span>
+      </label>
 
       <span class="restart-badge" style="display: none">restart required</span>
     </div>
@@ -244,11 +241,10 @@ block head %}
         >?</button></span
       >
 
-      <select class="form-input" data-key="admin">
-        <option value="true">Enabled</option>
-
-        <option value="false">Disabled</option>
-      </select>
+      <label class="switch">
+        <input type="checkbox" role="switch" data-key="admin" aria-label="Admin Mode" />
+        <span class="slider"></span>
+      </label>
     </div>
 
     <div class="form-row">
@@ -288,7 +284,7 @@ block head %}
 
     <div class="form-row">
       <span class="form-label"
-        >Health Stale Threshold (s)<button
+        >Health Stale Threshold<button
           type="button"
           class="help-tip"
           data-help="Seconds without a fresh frame before /health reports degraded."
@@ -296,14 +292,18 @@ block head %}
         >?</button></span
       >
 
-      <input
-        class="form-input"
-        type="number"
-        data-key="health_stale_threshold"
-        step="0.1"
-        min="0"
-        placeholder="1.0"
-      />
+      <span class="form-input-group">
+        <input
+          class="form-input"
+          type="number"
+          data-key="health_stale_threshold"
+          step="0.1"
+          min="0"
+          placeholder="1.0"
+          aria-label="Health stale threshold in seconds"
+        />
+        <span class="form-input-unit" aria-hidden="true">s</span>
+      </span>
     </div>
 
     <div class="form-row">
@@ -722,6 +722,8 @@ block head %}
   }
 
   function parseValue(el) {
+    if (el.type === "checkbox") return el.checked;
+
     const val = el.value;
 
     if (val === "true") return true;
@@ -849,7 +851,10 @@ block head %}
         (j.changed || []).forEach((key) => {
           const el = document.querySelector(`[data-key="${key}"]`);
 
-          const badge = el && el.parentElement.querySelector(".restart-badge");
+          // closest(): a switch's input sits inside its <label class="switch">
+          const row = el && el.closest(".form-row");
+
+          const badge = row && row.querySelector(".restart-badge");
 
           if (badge) badge.style.display = "";
         });
@@ -973,7 +978,9 @@ block head %}
 
       if (val === undefined) return;
 
-      if (el.tagName === "SELECT") {
+      if (el.type === "checkbox") {
+        el.checked = val === true || val === "true";
+      } else if (el.tagName === "SELECT") {
         el.value = String(val);
       } else {
         el.value = val;
