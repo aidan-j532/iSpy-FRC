@@ -1539,7 +1539,6 @@ block head %}
     }
   }
 
-<<<<<<< HEAD
   const themeToggle = document.getElementById("theme-toggle");
 
   function syncThemeToggle() {
@@ -1591,44 +1590,6 @@ block head %}
   }
   loadOnnxRuntime();
   window.addEventListener('ispy:reconnected', loadOnnxRuntime);
-||||||| parent of a0ccd68 (UI improvements (#18))
-  const themeToggle = document.getElementById("theme-toggle");
-
-  function syncThemeToggle() {
-    const current =
-      (window.ispyTheme && window.ispyTheme.get()) ||
-      document.documentElement.getAttribute("data-theme") ||
-      "light";
-
-    if (themeToggle) themeToggle.checked = current === "dark";
-
-    const label = document.getElementById("theme-mode-label");
-
-    if (label) {
-      label.textContent = current === "dark" ? "Black theme" : "White theme";
-    }
-  }
-
-  if (themeToggle) {
-    themeToggle.addEventListener("change", () => {
-      const theme = themeToggle.checked ? "dark" : "light";
-
-      if (window.ispyTheme) {
-        window.ispyTheme.set(theme);
-      } else {
-        document.documentElement.setAttribute("data-theme", theme);
-      }
-
-      syncThemeToggle();
-    });
-  }
-
-  document.addEventListener("ispy:theme", syncThemeToggle);
-
-  syncThemeToggle();
-
-=======
->>>>>>> a0ccd68 (UI improvements (#18))
   load();
   loadAbout();
   loadAboutMe();
