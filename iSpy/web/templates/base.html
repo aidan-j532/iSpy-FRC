@@ -1095,22 +1095,17 @@
       })();
     </script>
     <script>
-      // showTimeWarning blocks the page behind a dark overlay until the
-      // countdown finishes: showTimeWarning({header, duration, description,
-      // continueMessage, onClose, onCancel}). onClose runs only when the user
-      // clicks the confirmation button; Escape and the returned close()
-      // cancel the warning and run onCancel instead.
+      // showConfirmDialog blocks the page behind a dark overlay and asks the
+      // user to confirm: showConfirmDialog({header, description,
+      // continueMessage, onClose, onCancel}). With an onClose action it shows
+      // Cancel beside the confirm button and focuses Cancel, so a reflexive
+      // Enter never runs a risky action; without one it is a notice with a
+      // single acknowledge button. onClose runs only on the confirm button;
+      // Cancel, Escape and the returned close() run onCancel instead.
       (function () {
         const queue = [];
         let overlay = null;
-        let tick = null;
         let currentOpts = null;
-
-        function fmt(s) {
-          if (s >= 60)
-            return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
-          return s + "s";
-        }
 
         function next() {
           const opts = queue.shift();
@@ -1119,10 +1114,6 @@
         }
 
         function dismiss(opts, confirmed) {
-          if (tick) {
-            clearInterval(tick);
-            tick = null;
-          }
           if (overlay) {
             overlay.remove();
             overlay = null;
@@ -1138,72 +1129,49 @@
         }
 
         function render(opts) {
-          const duration = Math.max(0, parseInt(opts.duration, 10) || 0);
           currentOpts = opts;
-          const header = opts.header || "Please wait";
-          const description = opts.description || "";
-          const continueMessage = opts.continueMessage || "Continue";
+          const hasAction = typeof opts.onClose === "function";
 
           overlay = document.createElement("div");
-          overlay.className = "time-warning-overlay";
-          overlay.setAttribute("role", "dialog");
+          overlay.className = "confirm-dialog-overlay";
+          overlay.setAttribute("role", "alertdialog");
           overlay.setAttribute("aria-modal", "true");
 
           const card = document.createElement("div");
-          card.className = "time-warning-card";
+          card.className = "confirm-dialog-card";
           card.innerHTML =
-            '<div class="time-warning-icon">' +
-            '<svg viewBox="0 0 24 24" width="44" height="44" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>' +
+            '<div class="confirm-dialog-icon">' +
+            '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>' +
             "</div>" +
-            '<h3 class="time-warning-header"></h3>' +
-            '<p class="time-warning-desc"></p>' +
-            '<div class="time-warning-timer"></div>' +
-            '<div class="time-warning-bar"><i></i></div>' +
-            '<div class="time-warning-hint">Press Esc to cancel</div>' +
-            '<div class="time-warning-actions">' +
-            '<button class="btn-ok" disabled></button>' +
-            "</div>";
-          card.querySelector(".time-warning-header").textContent = header;
-          card.querySelector(".time-warning-desc").textContent = description;
+            '<h3 class="confirm-dialog-header"></h3>' +
+            '<p class="confirm-dialog-desc"></p>' +
+            '<div class="confirm-dialog-actions"></div>';
+          card.querySelector(".confirm-dialog-header").textContent =
+            opts.header || "Are you sure?";
+          card.querySelector(".confirm-dialog-desc").textContent =
+            opts.description || "";
 
-          const timerEl = card.querySelector(".time-warning-timer");
-          const barEl = card.querySelector(".time-warning-bar i");
-          const btn = card.querySelector("button");
+          const actions = card.querySelector(".confirm-dialog-actions");
+          let cancelBtn = null;
+          if (hasAction) {
+            cancelBtn = document.createElement("button");
+            cancelBtn.type = "button";
+            cancelBtn.className = "btn-secondary";
+            cancelBtn.textContent = "Cancel";
+            cancelBtn.addEventListener("click", () => dismiss(opts, false));
+            actions.appendChild(cancelBtn);
+          }
+          const confirmBtn = document.createElement("button");
+          confirmBtn.type = "button";
+          confirmBtn.className = "btn-ok";
+          confirmBtn.textContent = opts.continueMessage || "Continue";
+          confirmBtn.addEventListener("click", () => dismiss(opts, true));
+          actions.appendChild(confirmBtn);
 
           overlay.appendChild(card);
-          document.body.appendChild(overlay);
-
-          let remaining = duration;
-          const finish = () => dismiss(opts, true);
-
           overlay.addEventListener("click", (e) => e.stopPropagation());
-
-          const endTime = Date.now() + duration * 1000;
-
-          function update() {
-            const remainingMs = Math.max(0, endTime - Date.now());
-            const remaining = Math.ceil(remainingMs / 1000);
-
-            timerEl.textContent = fmt(remaining);
-            barEl.style.width = duration
-              ? (remainingMs / (duration * 1000)) * 100 + "%"
-              : "0%";
-
-            if (remainingMs <= 0) {
-              timerEl.textContent = "0s";
-              barEl.style.width = "0%";
-              btn.disabled = false;
-              btn.textContent = continueMessage;
-              clearInterval(tick);
-              tick = null;
-              btn.focus();
-            }
-          }
-
-          btn.addEventListener("click", finish);
-
-          update();
-          if (duration > 0) tick = setInterval(update, 100);
+          document.body.appendChild(overlay);
+          (cancelBtn || confirmBtn).focus();
         }
 
         document.addEventListener("keydown", function (event) {
@@ -1213,10 +1181,10 @@
           }
         });
 
-        window.showTimeWarning = function (opts) {
+        window.showConfirmDialog = function (opts) {
           opts = opts || {};
           queue.push(opts);
-          if (!overlay && !tick) next();
+          if (!overlay) next();
           return { close: () => dismiss(opts, false) };
         };
       })();
