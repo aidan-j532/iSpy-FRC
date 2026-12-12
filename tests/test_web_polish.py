@@ -404,6 +404,24 @@ class TestSidebarDarkModeSwitch(unittest.TestCase):
         self.assertNotIn("<h3>Appearance</h3>", self.SETTINGS)
 
 
+class TestDashboardSystemStats(unittest.TestCase):
+    DASHBOARD = read("dashboard.html")
+    CSS = (STATIC / "css" / "design.css").read_text(encoding="utf-8")
+
+    def test_memory_shows_percent_with_exact_usage_on_hover(self):
+        self.assertIn("memEl.textContent = sys.memory_percent != null ? `${sys.memory_percent}%` : '--';", self.DASHBOARD)
+        self.assertIn('class="sys-detail" id="sys-mem-detail" role="tooltip"', self.DASHBOARD)
+        self.assertIn("`${sys.memory_used_mb} / ${sys.memory_total_mb} MB used`", self.DASHBOARD)
+        self.assertIn(".sys-has-detail:hover .sys-detail", self.CSS)
+        self.assertNotIn("MB)` : '--'", self.DASHBOARD)
+        # A title attribute would be dropped by the browser on every live update.
+        self.assertNotIn("parentElement.title", self.DASHBOARD)
+
+    def test_cpu_memory_temp_values_match_stat_card_size(self):
+        self.assertIn(".stats-grid .stat-value { font-size: 1.35rem; }", self.CSS)
+        self.assertIn("font-size: 1.35rem; font-weight: 600;", self.CSS[self.CSS.index(".sys-val {") :])
+
+
 class TestAnimatedWaitingDots(unittest.TestCase):
     BASE = read("base.html")
     SETTINGS = read("settings.html")

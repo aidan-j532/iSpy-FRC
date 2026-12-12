@@ -460,10 +460,24 @@ pre {
 }
 
 .sys-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; margin-bottom: 12px; }
-.sys-item { display: flex; flex-direction: column; gap: 2px; }
+.sys-item { display: flex; flex-direction: column; gap: 4px; }
+.sys-has-detail { cursor: help; }
+.sys-item:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius); }
+/* Hover/focus detail for a system stat, styled like #ispy-help-pop. */
+.sys-detail {
+  position: absolute; left: 0; top: 100%; z-index: 5; margin-top: 4px;
+  padding: 6px 9px; border: 1px solid var(--border-light); border-radius: 8px;
+  background: var(--bg-elevated); color: var(--text); box-shadow: var(--shadow-lg);
+  font-family: var(--mono); font-size: 0.78rem; white-space: nowrap;
+  pointer-events: none; opacity: 0; visibility: hidden;
+  transition: opacity 0.12s ease;
+}
+.sys-has-detail:hover .sys-detail,
+.sys-has-detail:focus .sys-detail { opacity: 1; visibility: visible; }
 .sys-item-wide { grid-column: 1 / -1; }
-.sys-label { color: var(--text-dim); font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.05em; }
-.sys-val { font-family: var(--mono); font-size: 0.9rem; }
+.sys-label { color: var(--text-dim); font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.05em; }
+/* Same size as the stat cards at the top of the dashboard. */
+.sys-val { font-family: var(--mono); font-size: 1.35rem; font-weight: 600; letter-spacing: -0.01em; }
 
 
 .hw-list { display: flex; flex-direction: column; margin-top: 12px; gap: 10px; }
