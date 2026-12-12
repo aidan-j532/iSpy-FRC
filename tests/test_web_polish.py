@@ -320,13 +320,31 @@ class TestSharedWarningAndCodeEditors(unittest.TestCase):
             "const callback = confirmed ? opts.onClose : opts.onCancel;", self.BASE
         )
         self.assertIn("dismiss(currentOpts, false);", self.BASE)
-        self.assertIn("Press Esc to cancel", self.BASE)
+        # Cancel is its own button, and it takes focus so a reflexive Enter
+        # never runs the risky action.
+        self.assertIn('cancelBtn.addEventListener("click", () => dismiss(opts, false));', self.BASE)
+        self.assertIn("(cancelBtn || confirmBtn).focus();", self.BASE)
 
-    def test_raw_gate_uses_the_shared_five_second_warning(self):
+    def test_confirm_dialog_has_no_countdown(self):
+        self.assertIn("window.showConfirmDialog = function (opts)", self.BASE)
+        for gone in ("showTimeWarning", "setInterval(update", "confirmBtn.disabled", "time-warning"):
+            with self.subTest(gone=gone):
+                self.assertNotIn(gone, self.BASE + self.CSS)
+        for page in ("settings.html", "cameras.html"):
+            with self.subTest(page=page):
+                html = read(page)
+                self.assertNotIn("showTimeWarning", html)
+                self.assertNotIn("duration: 5", html)
+
+    def test_notice_without_an_action_has_only_one_button(self):
+        self.assertIn('const hasAction = typeof opts.onClose === "function";', self.BASE)
+        self.assertIn("if (hasAction) {\n            cancelBtn = document.createElement(\"button\");", self.BASE)
+
+    def test_raw_gate_uses_the_shared_confirm_dialog(self):
         gate_start = self.SETTINGS.index("function onContinueClick()")
         gate = self.SETTINGS[gate_start : gate_start + 900]
-        self.assertIn("showTimeWarning({", gate)
-        self.assertIn("duration: 5", gate)
+        self.assertIn("showConfirmDialog({", gate)
+        self.assertNotIn("duration", gate)
         self.assertIn('header: "Open the raw JSON editor?"', gate)
         self.assertIn('continueMessage: "Continue (Risky)"', gate)
         self.assertIn("onClose: open", gate)
@@ -350,15 +368,23 @@ class TestAboutSidebarEntry(unittest.TestCase):
     SETTINGS = read("settings.html")
     CSS = (STATIC / "css" / "design.css").read_text(encoding="utf-8")
 
-    def test_about_is_a_sub_item_under_settings(self):
-        self.assertIn('href="/settings?tab=about"', self.BASE)
-        self.assertIn('class="sidebar-sub"', self.BASE)
-        self.assertLess(
-            self.BASE.index(">Settings</a"),
-            self.BASE.index('href="/settings?tab=about"'),
-        )
-        # It sits directly below Settings, not indented like a nested menu.
-        self.assertNotIn(".sidebar a.sidebar-sub", self.CSS)
+    def test_about_is_linked_next_to_the_version(self):
+        footer = self.BASE[
+            self.BASE.index('<div class="sidebar-footer">') : self.BASE.index("</nav>")
+        ]
+        self.assertIn('id="ispy-version"', footer)
+        self.assertIn('class="footer-about" href="/settings?tab=about"', footer)
+        self.assertLess(footer.index('id="ispy-version"'), footer.index("footer-about"))
+        # It is no longer a nav item, and the scripts that highlight it follow it.
+        self.assertEqual(self.BASE.count('href="/settings?tab=about"'), 1)
+        self.assertNotIn("sidebar-sub", self.BASE + self.SETTINGS)
+        self.assertIn('a.classList.contains("footer-about")', self.BASE)
+        self.assertIn("'.sidebar a.footer-about'", self.SETTINGS)
+
+    def test_about_stays_reachable_on_narrow_screens(self):
+        narrow = self.CSS[self.CSS.index("@media (max-width: 768px) {\n  .sidebar {") :]
+        self.assertNotIn(".sidebar-footer { display: none; }", narrow)
+        self.assertIn(".sidebar-footer > span { display: none; }", narrow)
 
     def test_about_is_no_longer_a_settings_tab(self):
         self.assertNotIn('switchTab(\'about\', this)', self.SETTINGS)
@@ -370,6 +396,130 @@ class TestAboutSidebarEntry(unittest.TestCase):
             'heading.textContent = name === "about" ? "About" : "Settings"',
             self.SETTINGS,
         )
+
+
+class TestSidebarDarkModeSwitch(unittest.TestCase):
+    BASE = read("base.html")
+    SETTINGS = read("settings.html")
+    CSS = (STATIC / "css" / "design.css").read_text(encoding="utf-8")
+
+    def test_switch_sits_between_last_link_and_footer(self):
+        toggle = self.BASE.index('class="sidebar-theme"')
+        self.assertGreater(toggle, self.BASE.index(">Support (Pre-Alpha)</a"))
+        self.assertLess(toggle, self.BASE.index('<div class="sidebar-footer">'))
+        self.assertIn('id="theme-toggle"', self.BASE)
+        self.assertIn('role="switch"', self.BASE)
+        self.assertIn(">Dark mode<", self.BASE)
+        # margin-top: auto is what pins it to the bottom of the sidebar.
+        self.assertIn("padding: 8px 10px; margin-top: auto;", self.CSS)
+
+    def test_switch_uses_shared_theme_api(self):
+        self.assertIn('window.ispyTheme.set(toggle.checked ? "dark" : "light")', self.BASE)
+        self.assertIn('document.addEventListener("ispy:theme", sync)', self.BASE)
+
+    def test_settings_page_no_longer_has_its_own_switch(self):
+        self.assertNotIn('id="theme-toggle"', self.SETTINGS)
+        self.assertNotIn("<h3>Appearance</h3>", self.SETTINGS)
+
+
+class TestDashboardSystemStats(unittest.TestCase):
+    DASHBOARD = read("dashboard.html")
+    CSS = (STATIC / "css" / "design.css").read_text(encoding="utf-8")
+
+    def test_memory_shows_percent_with_exact_usage_on_hover(self):
+        self.assertIn("memEl.textContent = sys.memory_percent != null ? `${sys.memory_percent}%` : '--';", self.DASHBOARD)
+        self.assertIn('class="sys-detail" id="sys-mem-detail" role="tooltip"', self.DASHBOARD)
+        self.assertIn("`${sys.memory_used_mb} / ${sys.memory_total_mb} MB used`", self.DASHBOARD)
+        self.assertIn(".sys-has-detail:hover .sys-detail", self.CSS)
+        self.assertNotIn("MB)` : '--'", self.DASHBOARD)
+        # A title attribute would be dropped by the browser on every live update.
+        self.assertNotIn("parentElement.title", self.DASHBOARD)
+
+    def test_cpu_memory_temp_values_match_stat_card_size(self):
+        self.assertIn(".stats-grid .stat-value { font-size: 1.35rem; }", self.CSS)
+        self.assertIn("font-size: 1.35rem; font-weight: 600;", self.CSS[self.CSS.index(".sys-val {") :])
+
+
+class TestAdvancedSettingsSwitches(unittest.TestCase):
+    SETTINGS = read("settings.html")
+    ON_OFF_KEYS = ("metrics", "debug_mode", "offline_mode", "admin")
+
+    def test_on_off_settings_are_switches(self):
+        advanced = self.SETTINGS[
+            self.SETTINGS.index('id="tab-advanced"') : self.SETTINGS.index('id="tab-about"')
+        ]
+        for key in self.ON_OFF_KEYS:
+            with self.subTest(key=key):
+                self.assertRegex(
+                    advanced, rf'<input type="checkbox" role="switch" data-key="{key}"[^>]*aria-label='
+                )
+                self.assertNotIn(f'<select class="form-input" data-key="{key}"', advanced)
+        # No Enabled/Disabled dropdown is left on the Advanced tab.
+        self.assertNotIn('<option value="true">Enabled</option>', advanced)
+
+    def test_form_code_reads_and_writes_checkboxes(self):
+        self.assertIn('if (el.type === "checkbox") return el.checked;', self.SETTINGS)
+        self.assertIn('el.checked = val === true || val === "true";', self.SETTINGS)
+        # The restart badge must be found from inside <label class="switch">.
+        self.assertIn('const row = el && el.closest(".form-row");', self.SETTINGS)
+        self.assertNotIn('el.parentElement.querySelector(".restart-badge")', self.SETTINGS)
+
+
+class TestSettingsFieldLayout(unittest.TestCase):
+    SETTINGS = read("settings.html")
+    CSS = (STATIC / "css" / "design.css").read_text(encoding="utf-8")
+
+    def test_health_threshold_unit_sits_next_to_the_input(self):
+        row = self.SETTINGS[self.SETTINGS.index(">Health Stale Threshold<") :]
+        row = row[: row.index("</div>")]
+        self.assertIn('<span class="form-input-group">', row)
+        self.assertIn('data-key="health_stale_threshold"', row)
+        self.assertIn('<span class="form-input-unit" aria-hidden="true">s</span>', row)
+        self.assertNotIn("Health Stale Threshold (s)", self.SETTINGS)
+
+    def test_settings_fields_do_not_span_the_page(self):
+        wide = self.CSS[self.CSS.index("@media (min-width: 769px) {\n  /* Dropdowns") :]
+        wide = wide[: wide.index("\n}\n")]
+        self.assertIn("select.form-input { flex: 0 1 auto; min-width: 220px;", wide)
+        self.assertIn('input[type="number"].form-input { flex: 0 1 120px;', wide)
+
+    def test_temperature_is_its_own_row(self):
+        units = self.SETTINGS[self.SETTINGS.index("<h3>Units</h3>") : self.SETTINGS.index("<h3>Performance</h3>")]
+        temp_row_start = units.index('<span class="form-label">Temperature</span>')
+        # The Unit row closes before the Temperature row opens (no nested rows).
+        self.assertGreater(temp_row_start, units.index('id="unit-warning"'))
+        between = units[units.index('id="unit-warning"') : temp_row_start]
+        self.assertIn("</div>", between)
+
+
+class TestCameraModalSections(unittest.TestCase):
+    CAMERAS = read("cameras.html")
+
+    def test_current_step_section_has_no_orange_outline(self):
+        # The step flow already hides every other section, so the current one
+        # needs no highlight; it used to get an accent-coloured outline.
+        self.assertNotIn("step-active", self.CAMERAS)
+        self.assertIn("sec.classList.toggle('step-hidden', !on);", self.CAMERAS)
+
+
+class TestCameraToolbar(unittest.TestCase):
+    CAMERAS = read("cameras.html")
+    CSS = (STATIC / "css" / "design.css").read_text(encoding="utf-8")
+
+    def test_refresh_interval_is_fixed_with_a_manual_refresh_button(self):
+        self.assertNotIn('id="refresh-rate"', self.CAMERAS)
+        self.assertNotIn("setRefreshRate", self.CAMERAS)
+        self.assertIn("const CAMERA_REFRESH_MS = 2000;", self.CAMERAS)
+        self.assertIn("refreshMs(CAMERA_REFRESH_MS)", self.CAMERAS)
+        self.assertIn(
+            '<button onclick="refreshCameras()" class="btn-refresh">Refresh</button>',
+            self.CAMERAS,
+        )
+
+    def test_carded_toolbar_keeps_side_padding(self):
+        # .controls-bar zeroes side padding for bare toolbars; inside a card
+        # that left the buttons touching the card border.
+        self.assertIn(".card.controls-bar { padding: 10px 16px; }", self.CSS)
 
 
 class TestAnimatedWaitingDots(unittest.TestCase):

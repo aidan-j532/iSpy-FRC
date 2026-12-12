@@ -194,17 +194,6 @@ html[data-theme="dark"] .sidebar .brand .brand-logo-dark { display: inline-block
   color: var(--sidebar-text-muted); font-size: 0.72rem; letter-spacing: 0.03em;
 }
 .sidebar-footer .footer-version { font-family: var(--mono); font-size: 0.68rem; }
-.sidebar-bottom { margin-top: auto; padding-top: 18px; }
-.sidebar-bottom .sidebar-footer { margin-top: 0; }
-.sidebar-restart {
-  display: flex; align-items: center; gap: 10px; width: 100%;
-  padding: 10px; border: 1px solid var(--border); border-radius: var(--radius);
-  background: var(--bg-surface); color: var(--text-dim); cursor: pointer;
-  font: inherit; font-size: 0.85rem; text-align: left;
-}
-.sidebar-restart:hover { color: var(--text); border-color: var(--accent); }
-.sidebar-restart:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.sidebar-restart svg { width: 16px; height: 16px; flex-shrink: 0; }
 
 .content { flex: 1; padding: 32px 40px 56px; overflow-x: auto; min-width: 0; }
 
@@ -386,6 +375,8 @@ pre {
   padding: 10px 0;
   border-bottom: 1px solid var(--border);
 }
+/* a carded toolbar keeps the card's side padding so controls clear its border */
+.card.controls-bar { padding: 10px 16px; }
 .controls-label {
   display: flex; align-items: center; gap: 6px; color: var(--text-dim); font-size: 0.85rem;
 }
@@ -449,10 +440,24 @@ pre {
 }
 
 .sys-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; margin-bottom: 12px; }
-.sys-item { display: flex; flex-direction: column; gap: 2px; }
+.sys-item { display: flex; flex-direction: column; gap: 4px; }
+.sys-has-detail { cursor: help; }
+.sys-item:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius); }
+/* Hover/focus detail for a system stat, styled like #ispy-help-pop. */
+.sys-detail {
+  position: absolute; left: 0; top: 100%; z-index: 5; margin-top: 4px;
+  padding: 6px 9px; border: 1px solid var(--border-light); border-radius: 8px;
+  background: var(--bg-elevated); color: var(--text); box-shadow: var(--shadow-lg);
+  font-family: var(--mono); font-size: 0.78rem; white-space: nowrap;
+  pointer-events: none; opacity: 0; visibility: hidden;
+  transition: opacity 0.12s ease;
+}
+.sys-has-detail:hover .sys-detail,
+.sys-has-detail:focus .sys-detail { opacity: 1; visibility: visible; }
 .sys-item-wide { grid-column: 1 / -1; }
-.sys-label { color: var(--text-dim); font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.05em; }
-.sys-val { font-family: var(--mono); font-size: 0.9rem; }
+.sys-label { color: var(--text-dim); font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.05em; }
+/* Same size as the stat cards at the top of the dashboard. */
+.sys-val { font-family: var(--mono); font-size: 1.35rem; font-weight: 600; letter-spacing: -0.01em; }
 
 
 .hw-list { display: flex; flex-direction: column; margin-top: 12px; gap: 10px; }
@@ -548,33 +553,24 @@ pre {
 .modal-warning { color: var(--warn); font-size: 0.82rem; }
 .modal-danger-text { color: var(--bad); font-size: 0.82rem; }
 
-.time-warning-overlay {
+.confirm-dialog-overlay {
   position: fixed; inset: 0; background: rgba(0,0,0,0.55); z-index: 10500;
   display: flex; align-items: center; justify-content: center;
   backdrop-filter: none;
 }
-.time-warning-card {
+.confirm-dialog-card {
   background: var(--bg-elevated); border: 1px solid var(--border); border-radius: var(--radius);
   padding: 24px; max-width: 460px; width: 90%; box-shadow: var(--shadow-lg);
   text-align: center;
 }
-.time-warning-icon {
+.confirm-dialog-icon {
   margin: 0 auto 12px; width: 44px; height: 44px; border-radius: 50%;
   background: var(--accent-dim); color: var(--accent);
   display: flex; align-items: center; justify-content: center;
 }
-.time-warning-header { font-size: 1.15rem; font-weight: 600; margin: 0 0 8px 0; }
-.time-warning-desc { color: var(--text-dim); font-size: 0.9rem; line-height: 1.5; margin: 0 0 16px 0; }
-.time-warning-timer {
-  font-family: var(--mono); font-size: 2.2rem; font-weight: 600;
-  color: var(--warn); letter-spacing: 0.02em; line-height: 1.2;
-}
-.time-warning-bar {
-  height: 4px; border-radius: 2px; background: var(--border); overflow: hidden; margin: 10px 0 18px;
-}
-.time-warning-bar i { display: block; height: 100%; width: 100%; background: var(--warn); transition: width 0.95s linear; }
-.time-warning-hint { color: var(--text-dim); font-size: 0.78rem; margin: -6px 0 14px; }
-.time-warning-actions { display: flex; justify-content: center; }
+.confirm-dialog-header { font-size: 1.15rem; font-weight: 600; margin: 0 0 8px 0; }
+.confirm-dialog-desc { color: var(--text-dim); font-size: 0.9rem; line-height: 1.5; margin: 0 0 20px 0; }
+.confirm-dialog-actions { display: flex; justify-content: center; gap: 10px; }
 
 .settings-tab-content { display: block; }
 .settings-section { margin-bottom: 24px; }
@@ -585,6 +581,19 @@ pre {
 .form-row { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
 .form-label { min-width: 180px; font-size: 0.88rem; color: var(--text-dim); }
 .form-input { flex: 1; }
+/* An input with its unit right after it, e.g. "[ 1.0 ] s"; kept on one line. */
+.form-input-group { display: flex; align-items: center; gap: 6px; }
+.form-input-group .form-input { flex: 1; min-width: 0; }
+.form-input-unit { color: var(--text-dim); font-size: 0.85rem; }
+/* Settings page: size fields to their content instead of stretching across
+   the page. Wide screens only; narrow screens stack each row vertically. */
+@media (min-width: 769px) {
+  /* Dropdowns fit their longest option, with a common minimum. */
+  .settings-tab-content .form-row > select.form-input { flex: 0 1 auto; min-width: 220px; max-width: 100%; }
+  .settings-tab-content .form-row > input[type="number"].form-input { flex: 0 1 120px; min-width: 0; }
+  .settings-tab-content .form-row > .form-input-group { flex: 0 1 auto; }
+  .settings-tab-content .form-input-group > input[type="number"].form-input { flex: 0 1 120px; }
+}
 .toggle-input {
   flex: none; width: 44px; height: 22px; appearance: none; cursor: pointer; position: relative;
   background: var(--bg-surface); border: 1px solid var(--border); border-radius: 11px;
@@ -995,7 +1004,6 @@ body.connection-lost {
 .addon-settings-panel .form-row { margin-bottom: 12px; }
 .addon-settings-panel .form-row > span.form-label { margin-top: 6px; }
 .settings-toggle-row { display: flex; align-items: center; gap: 10px; }
-.theme-toggle-label { font-size: 0.88rem; font-weight: 600; }
 .addon-settings-actions { display: flex; gap: 8px; margin-top: 8px; }
 
 .addon-group { border: 1px solid var(--border); border-radius: var(--radius); margin-bottom: 12px; }
@@ -1147,12 +1155,28 @@ body.connection-lost {
     white-space: normal; overflow-wrap: anywhere;
   }
   .sidebar a svg { width: 18px; height: 18px; }
-  .sidebar-footer { display: none; }
+  /* Keep About reachable on mobile. */
+  .sidebar-footer { justify-content: center; padding: 4px 0 0; }
+  .sidebar-footer > span { display: none; }
+  .sidebar .sidebar-footer a {
+    width: auto;
+    min-height: 0;
+    padding: 6px 0;
+    font-size: 0.62rem;
+  }
+  .sidebar-theme { justify-content: center; padding: 8px 0; }
+  .sidebar-theme svg, .sidebar-theme-label { display: none; }
+  .sidebar-theme .switch { margin-left: 0; }
+
+  /* Preserve Restart iSpy on mobile. */
   .sidebar-bottom { width: 40px; }
-  .sidebar-restart { width: 40px; justify-content: center; padding: 10px; }
+  .sidebar-restart {
+    width: 40px;
+    justify-content: center;
+    padding: 10px;
+  }
   .sidebar-restart span { display: none; }
-  .content { padding: 16px; }
-  .conn-banner { margin: -16px -16px 16px; }
+  .content { padding: 16px; }  .conn-banner { margin: -16px -16px 16px; }
   .form-row { flex-direction: column; align-items: stretch; gap: 4px; }
   .form-label { min-width: auto; }
   .dash-service-bar { flex-direction: column; gap: 12px; }
