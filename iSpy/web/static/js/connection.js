@@ -80,7 +80,8 @@
       overlay = document.createElement('div');
       overlay.className = 'conn-overlay';
       overlay.setAttribute('role', 'status');
-      overlay.innerHTML = '<div class="conn-overlay-content"><div class="conn-overlay-title">Connection Lost</div><div class="conn-overlay-subtitle">Reconnecting…</div></div>';
+      const template = document.getElementById?.('connection-overlay-template');
+      overlay.innerHTML = template?.innerHTML || '<div class="conn-overlay-content"><div class="conn-overlay-title">Connection Lost</div><div class="conn-overlay-subtitle">Reconnecting…</div></div>';
       document.body.appendChild(overlay);
     }
     if (typeof overlay.querySelector === 'function') {

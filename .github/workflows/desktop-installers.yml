@@ -47,7 +47,7 @@ jobs:
       - name: Verify launcher and packaged assets
         run: |
           export PATH="$PWD/desktop/build/uv-aarch64-apple-darwin/uv-aarch64-apple-darwin:$PATH"
-          bun test ./desktop/core.test.ts ./desktop/runtime.test.ts ./desktop/environment.test.ts ./tests/connection.test.ts
+          bun test ./desktop/core.test.ts ./desktop/runtime.test.ts ./desktop/environment.test.ts ./desktop/updates.test.ts ./desktop/preferences.test.ts ./tests/connection.test.ts ./tests/camera_form.test.ts
           codesign --verify --deep --strict 'desktop/build/dmg/iSpy FRC.app'
           hdiutil verify desktop/build/outputs/iSpy-FRC-macOS-Apple-Silicon.dmg
           'desktop/build/dmg/iSpy FRC.app/Contents/MacOS/iSpy' --self-test --data-dir "$RUNNER_TEMP/ispy-self-test"

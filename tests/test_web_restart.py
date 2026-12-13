@@ -49,10 +49,11 @@ class TestWebRestart(unittest.TestCase):
 
     def test_web_server_closes_its_listener_before_process_restart(self):
         self.web.modules = {}
-        self.web._server = MagicMock()
+        server = self.web._server = MagicMock()
+        server.shutdown.side_effect = lambda: setattr(self.web, "_server", None)
         self.web.stop()
-        self.web._server.shutdown.assert_called_once()
-        self.web._server.server_close.assert_called_once()
+        server.shutdown.assert_called_once()
+        server.server_close.assert_called_once()
 
     def test_default_server_binding_preserves_network_deployments(self):
         self.web.start = MagicMock()

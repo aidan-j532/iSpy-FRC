@@ -287,9 +287,10 @@ class iSpyWebApp:
                 mod.stop()
             except Exception:
                 self.logger.exception("Error stopping web module")
-        if self._server is not None:
-            self._server.shutdown()
-            self._server.server_close()
+        server = self._server
+        if server is not None:
+            server.shutdown()
+            server.server_close()
 
     @staticmethod
     def _offline_docs_available() -> bool:
