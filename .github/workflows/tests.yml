@@ -62,8 +62,8 @@ jobs:
 
       - uses: oven-sh/setup-bun@v2
 
-      - name: Test connection recovery
-        run: bun test tests/connection.test.ts
+      - name: Test connection recovery and camera editor
+        run: bun test ./tests/connection.test.ts ./tests/camera_form.test.ts
 
   # macOS uses different camera backends (AVFoundation instead of DirectShow/
   # MSMF/V4L2), launchd services, and sysctl hardware probes. Native coverage

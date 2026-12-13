@@ -5,7 +5,7 @@ import {runInNewContext} from 'node:vm';
 const code = readFileSync(new URL('../iSpy/web/static/js/connection.js', import.meta.url), 'utf8');
 const flush = () => new Promise(resolve => setTimeout(resolve, 0));
 const response = (data: object, ok = true) => ({ok, json: async () => data});
-function setup(fetch: Function) {
+function setup(fetch: Function, source = code) {
   const classes = () => {
     const values = new Set<string>();
     return {add: (s: string) => values.add(s), remove: (s: string) => values.delete(s), contains: (s: string) => values.has(s)};
@@ -19,9 +19,19 @@ function setup(fetch: Function) {
   const context = {window, document: {body, createElement: () => {const node = {classList: classes(), setAttribute() {}, innerHTML: '', remove() {overlays.splice(overlays.indexOf(node), 1);}}; return node;}, querySelectorAll: (selector: string) => selector === '.conn-overlay' ? [...overlays] : [image]},
     location: {href: 'http://localhost:5800/cameras', origin: 'http://localhost:5800'}, URL, Date, Event, AbortSignal, fetch,
     setTimeout: (callback: Function) => {timers.set(++timerId, callback); return timerId;}, clearTimeout: (id: number) => timers.delete(id), showToast() {}};
-  runInNewContext(code, context);
+  runInNewContext(source, context);
   return {window, body, timers, image, overlays, async retry() {const [id, callback] = [...timers][0]; timers.delete(id); callback(); await flush();}};
 }
+
+test('the base template loads the handler called by its Restart button', () => {
+  const template = readFileSync(new URL('../iSpy/web/templates/base.html', import.meta.url), 'utf8');
+  const scripts = [...template.matchAll(/<script\b[^>]*>[\s\S]*?<\/script>/g)]
+    .map(match => match[0]).filter(script => script.includes('src=') && script.includes('js/connection.js'));
+  expect(scripts.length).toBe(1);
+  expect(template).toContain('onclick="restartISpy(this)"');
+  const page = setup(() => new Promise(() => {}), scripts.length ? code : '');
+  expect(typeof page.window.restartISpy).toBe('function');
+});
 
 test('a healthy tracker clears an overlay raised by another tracker', () => {
   const s = setup(() => new Promise(() => {}));
