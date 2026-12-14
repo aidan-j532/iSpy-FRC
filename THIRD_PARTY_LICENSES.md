@@ -3,6 +3,50 @@
 iSpy is licensed under PolyForm Noncommercial 1.0.0 (see LICENSE). The
 following third-party components are distributed under their own terms:
 
+## How third-party licenses interact with iSpy-FRC
+
+The PolyForm Noncommercial License 1.0.0 applies to original iSpy-FRC material owned or controlled by the Project's relevant rights holders.
+
+It does not replace, override, or modify the licenses governing third-party software, pretrained models, datasets, hardware SDKs, or other independently licensed materials.
+
+Third-party components remain subject to their original copyright, license, attribution, redistribution, and other applicable requirements.
+
+Some components are bundled with the repository, while others are installed or downloaded on demand. Their distribution status is described in the relevant sections below.
+
+Users and redistributors must review the applicable third-party licenses before distributing these components or building products that include them.
+
+### Optional dependencies and conversion environments
+
+Some iSpy functionality installs additional software into separate Python environments.
+
+These environments may contain independently licensed packages, including packages that use licenses different from the main iSpy-FRC license.
+
+Installing a package into a separate environment does not, by itself, establish that the package is legally independent of iSpy-FRC or resolve any licensing obligations.
+
+The presence of an optional dependency does not automatically change the license of the entire repository. However, the applicable licensing requirements must be evaluated for each component and its manner of use and distribution.
+
+### Model files and pretrained checkpoints
+
+Model weights and checkpoints are not automatically covered by the license of the code that downloads or uses them.
+
+Each model must be evaluated according to its own source, copyright ownership, model card, license, and applicable terms.
+
+Do not assume that a model is covered by PolyForm Noncommercial merely because iSpy downloads or uses it.
+
+### Contributor-owned material
+
+Contributions from independent developers remain subject to the permissions granted by their respective rights holders.
+
+The Project Maintainer cannot grant rights in third-party material or contributor-owned material beyond the permissions actually obtained.
+
+Change this sentence: Ultralytics weights and the optional [optimizer] build-time dependency are the only AGPL-touching pieces. To: 
+Ultralytics-related components are optional and are not intended to
+be part of the ordinary runtime inference installation.
+
+Their separate licensing requirements must be evaluated independently.
+The use of a separate conversion process does not, by itself, establish
+that all licensing obligations are resolved.
+
 ## RKNN-Toolkit2 wheels
 Mirrored from https://github.com/airockchip/rknn-toolkit2 for install
 convenience (see iSpy/boot/converter_envs.py, RKNN_FULL_WHEELS). These wheels

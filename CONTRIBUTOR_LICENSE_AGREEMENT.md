@@ -1,120 +1,126 @@
-# iSpy-FRC Contributor License Agreement
-
-**Draft for review**
-
-Version: 1.0  
-Project: iSpy-FRC  
-Repository: https://github.com/aidan-j532/iSpy-FRC
-
 ## 1. Purpose
 
-This agreement explains the permissions contributors grant when submitting original work to iSpy-FRC.
+This agreement describes the permissions contributors are asked to grant when submitting original work to iSpy-FRC.
 
-Its purpose is to allow the project to incorporate, maintain, modify, and distribute contributions under the project's current license while respecting contributors' ownership of their work.
+Its purpose is to allow the Project to incorporate, maintain, modify, and distribute contributions while respecting contributors' ownership of their work.
 
-The project currently uses the PolyForm Noncommercial License 1.0.0.
+The Project currently uses the PolyForm Noncommercial License 1.0.0.
 
-This agreement does not require contributors to grant commercial relicensing rights.
-
-Before this agreement is adopted, the project owner should obtain appropriate legal review and establish a clear process for contributors to accept it.
+This agreement does not assign contributor copyright ownership to the Project Maintainer and does not grant automatic commercial relicensing rights.
 
 ## 2. Definitions
 
-**You** means the individual agreeing to these terms.
+**You** means the individual or rights holder submitting or authorizing a Contribution under this agreement.
 
-**Contribution** means source code, documentation, tests, configuration, examples, or other material that you intentionally submit to iSpy-FRC for possible inclusion.
+**Contribution** means source code, documentation, tests, configuration, examples, or other material intentionally submitted to the Project for possible inclusion.
 
 **Project** means the iSpy-FRC software project and its official distributions.
 
-**Project Maintainer** means the person or entity responsible for maintaining the project and receiving the permissions granted by this agreement. The final adopted agreement must identify the correct legal recipient.
+**Project Maintainer** means the individual or legal entity responsible for maintaining iSpy-FRC.
 
-**Third-Party Material** means material owned or controlled by someone other than you.
+**Third-Party Material** means material owned or controlled by someone other than You.
 
 ## 3. Ownership
 
-You retain copyright ownership of original Contributions that you own.
+You retain copyright ownership of original Contributions that You own.
 
-This agreement does not assign your copyright to the Project Maintainer.
+This agreement does not assign Your copyright to the Project Maintainer.
 
-Subject to third-party rights, applicable licenses, and other obligations that apply to your work, you may reuse your original Contributions in other projects.
+Subject to third-party rights, applicable licenses, and other obligations that apply to Your work, You may reuse Your original Contributions in other projects.
 
-You do not gain ownership of code or other material created by other contributors.
+You do not acquire ownership of code or other material created by other contributors.
 
-## 4. License for the current project
+Nothing in this agreement transfers ownership of the Project's existing intellectual property to You.
 
-For Contributions that you own or are authorized to license, you grant the Project Maintainer a worldwide, non-exclusive, royalty-free license to:
+## 4. License grant
+
+For Contributions that You own or are authorized to license, You grant the Project Maintainer a worldwide, non-exclusive, royalty-free, perpetual license, to the extent permitted by applicable law, to:
 
 1. Reproduce and store the Contribution.
 2. Incorporate the Contribution into iSpy-FRC.
-3. Modify and adapt the Contribution as necessary to maintain and improve the Project.
-4. Create derivative works as part of maintaining and developing iSpy-FRC.
-5. Distribute the Contribution as part of iSpy-FRC under the project's current PolyForm Noncommercial License 1.0.0 and applicable noncommercial terms.
-6. Make the Contribution available in source-code and binary distributions of the Project under those terms.
-7. Authorize distribution and use of the Contribution by recipients of the Project to the extent permitted under the applicable Project license.
+3. Modify and adapt the Contribution for Project maintenance and development.
+4. Create derivative works as part of maintaining and developing the Project.
+5. Distribute the Contribution as part of iSpy-FRC under the PolyForm Noncommercial License 1.0.0.
+6. Include the Contribution in source-code and binary distributions of the Project.
+7. Maintain, publish, and make the Contribution available through the Project's official distribution channels.
 
-These permissions are intended to let the project maintain and distribute iSpy-FRC under its current licensing model.
+The permissions granted under this section are limited to the Project's noncommercial licensing model.
 
-This agreement does not grant a general right to sublicense your Contribution under commercial, proprietary, or other materially different licensing terms.
+The Project Maintainer must not use this agreement alone as authorization to commercially relicense Your Contribution.
 
-The Project Maintainer may not rely on this agreement alone as permission to include your Contribution in a future commercial distribution.
+The Project Maintainer may not grant commercial, proprietary, or other materially different licensing rights in Your Contribution without obtaining any additional permissions required from You and other relevant rights holders.
 
-## 5. Future commercial or different licensing terms
+## 5. Permissions for Project recipients
+
+You authorize the distribution of Your Contribution to recipients of iSpy-FRC under the PolyForm Noncommercial License 1.0.0, subject to the terms and limitations of that license.
+
+This is intended to allow users to exercise the noncommercial permissions provided by the Project's license.
+
+This section does not create a separate commercial license or authorize the Project Maintainer to disregard the restrictions of PolyForm Noncommercial.
+
+Any additional permissions required for a particular recipient or use must be obtained from the relevant rights holder.
+
+## 6. Future commercial or different licensing terms
 
 The Project Maintainer may consider offering iSpy-FRC under a separate commercial license in the future.
 
-This agreement does not give the Project Maintainer automatic permission to relicense your Contribution commercially.
+This agreement does not give the Project Maintainer automatic permission to commercially relicense Your Contribution.
 
-Before using your Contribution in a commercial or differently licensed distribution, the Project Maintainer must obtain any additional permission required from you and any other relevant rights holders.
+Before using Your Contribution in a commercial or differently licensed distribution, the Project Maintainer must obtain any additional permission required from You and any other relevant rights holders.
 
-Any additional permission must be explicit and documented in a separate agreement or other legally sufficient authorization. Silence, continued participation in the project, or the original submission of a Contribution must not be treated as automatic acceptance of new commercial licensing terms.
+Any additional permission must be explicit and documented in a separate agreement or other legally sufficient authorization.
 
-You may agree to additional terms or decline them. This agreement does not obligate you to grant further permissions.
+Silence, continued participation in the Project, or the original submission of a Contribution must not be treated as acceptance of new commercial licensing terms.
 
-If the necessary permission is not obtained, the Project Maintainer may need to omit, replace, or independently reimplement the relevant Contribution in the affected distribution, subject to applicable law and existing license rights.
+You may agree to additional terms or decline them.
 
-## 6. Patent rights
+This agreement does not obligate You to grant further permissions.
 
-To the extent you own or control patent rights necessarily infringed by your Contribution alone or by its combination with the Project version to which it was submitted, you grant the Project Maintainer a worldwide, non-exclusive, royalty-free patent license to use, make, have made, and distribute the Contribution as part of iSpy-FRC under the current Project licensing terms.
+If the necessary permissions are not obtained, the Project Maintainer may need to omit, replace, or independently reimplement the relevant Contribution in the affected distribution, subject to applicable law and existing license rights.
 
-This patent permission does not extend to unrelated patent claims or authorize commercial relicensing of the Contribution.
+## 7. Patent rights
 
-If you know of a patent restriction that could materially affect the Contribution, disclose it before submission.
+To the extent You own or control patent rights necessarily infringed by Your Contribution alone or by its combination with the Project version to which it was submitted, You grant the Project Maintainer a worldwide, non-exclusive, royalty-free patent license to use, make, have made, modify, and distribute the Contribution as part of iSpy-FRC under the current Project licensing terms.
 
-The final agreement should be reviewed to ensure this provision is appropriate for the project's intended distribution model and applicable law.
+This permission does not extend to unrelated patent claims or authorize commercial relicensing.
 
-## 7. Your representations
+If You know of a patent restriction that could materially affect the Contribution, disclose it before submission.
 
-When submitting a Contribution under this agreement, you represent, to the best of your knowledge and authority, that:
+## 8. Your representations
 
-1. You have the right to submit the Contribution and grant the permissions described here.
-2. You created the Contribution or have obtained the necessary permission from its rights holders.
+When submitting a Contribution under this agreement, You represent, to the best of Your knowledge and authority, that:
+
+1. You created the Contribution or have obtained the necessary permissions from its rights holders.
+2. You have the authority to grant the permissions described in this agreement.
 3. You have not knowingly included material that infringes another person's rights.
 4. You have disclosed relevant third-party materials and their known licensing restrictions.
-5. If you are submitting work owned by an employer, school, organization, or another person, you have the necessary authorization.
+5. If the Contribution is owned by an employer, school, organization, parent, guardian, or another person, the necessary authorization has been obtained.
 
-You are not promising that your Contribution is error-free or that no third party will ever assert a claim. These representations are subject to applicable law and the final adopted agreement.
+You are not promising that Your Contribution is error-free or that no third party will ever assert a claim.
 
-## 8. Third-party materials
+## 9. Third-party materials
 
-This agreement does not grant rights in materials that you do not own or control.
+This agreement does not grant rights in materials that You do not own or control.
 
-Do not submit third-party code, model files, documentation, or other material unless the Project can lawfully use it under the intended licensing terms.
+Do not submit third-party code, model files, pretrained weights, documentation, datasets, or other materials unless the Project can lawfully use them under their applicable licensing terms.
 
-Identify relevant sources, licenses, required notices, and restrictions. The Project Maintainer may reject or request the removal of material whose origin or permissions are unclear.
+Identify relevant sources, licenses, required notices, and restrictions.
 
-Any material excluded from the license grant must be identified clearly before acceptance and expressly acknowledged by the Project Maintainer.
+The Project Maintainer may reject or request the removal of material whose origin or permissions are unclear.
 
-## 9. Attribution and notices
+Third-party materials remain subject to their original licenses, regardless of this agreement.
+
+## 10. Attribution and notices
 
 The Project Maintainer intends to preserve applicable copyright, license, and attribution notices.
 
 Contributors may be recognized in commit history, release notes, documentation, or contributor lists where practical.
 
-This agreement does not guarantee payment, employment, or a particular placement in project materials.
+This agreement does not guarantee payment, employment, or a particular placement in Project materials.
 
 Nothing here authorizes removing notices required by law or a third-party license.
 
-## 10. Acceptance and maintenance
+## 11. Acceptance and maintenance
 
 The Project Maintainer is not obligated to accept, merge, publish, maintain, or continue distributing any Contribution.
 
@@ -122,42 +128,60 @@ The Project may modify or remove a Contribution as part of normal maintenance, s
 
 This agreement does not establish employment, a partnership, or an entitlement to payment.
 
-## 11. No trademark transfer
+## 12. No trademark transfer
 
 This agreement does not transfer ownership of iSpy-FRC names, logos, trademarks, or other branding.
 
-Use of project branding remains subject to applicable law and any separate published branding guidance.
+Use of Project branding remains subject to applicable law and the Project's published branding guidance.
 
-## 12. Duration
+## 13. Duration
 
-The license granted for a Contribution is intended to continue for as long as necessary to maintain and distribute existing and future versions of the Project under the applicable current licensing terms, to the fullest extent permitted by law.
+The license granted for a Contribution is intended to continue for as long as necessary to maintain and distribute existing and future versions of the Project under the applicable licensing terms, to the fullest extent permitted by law.
 
-Ending your participation in iSpy-FRC does not automatically revoke permissions already granted for Contributions.
+Ending Your participation in iSpy-FRC does not automatically revoke permissions already granted for Contributions.
 
-This section does not grant commercial relicensing rights or override any rights that cannot lawfully be waived.
+This section does not grant commercial relicensing rights or override rights that cannot lawfully be waived.
 
-## 13. Legal review and governing law
+## 14. Acceptance procedure
 
-The Project Maintainer must establish the appropriate legal recipient, governing law, and acceptance procedure before adopting this agreement.
+This agreement must be accepted through a process designated by the Project Maintainer.
 
-Those details are intentionally left for legal review rather than guessed in this draft.
+The Project Maintainer should record:
 
-## 14. Acceptance
+- Contributor identity or GitHub username.
+- The accepted agreement version.
+- The date of acceptance.
+- Any required authorization from another rights holder.
 
-By accepting the final version of this agreement through the project's designated process, you confirm that:
+Contributors must not accept this agreement on behalf of an employer, school, organization, or other rights holder without proper authority.
+
+Where a contributor is a minor or otherwise lacks authority to grant the required permissions, appropriate authorization from a parent, guardian, or other relevant rights holder must be obtained before relying on this agreement.
+
+## 15. Legal review
+
+This document is a draft.
+
+Before formal adoption, the Project Maintainer should establish the appropriate legal recipient, governing law, acceptance procedure, and process for contributions owned by minors or organizations.
+
+## 16. Acceptance
+
+By accepting the final adopted version of this agreement, You confirm that:
 
 - You have had the opportunity to read and understand the agreement.
-- You retain ownership of your original Contributions.
-- You grant the permissions described for use of your Contributions under the current Project licensing terms.
-- You are not granting automatic commercial relicensing permission under this agreement.
+- You retain ownership of Your original Contributions.
+- You grant the permissions described in this agreement.
+- You are not granting automatic commercial relicensing permission.
 - You have authority to grant the rights described here.
+- You have disclosed relevant third-party materials.
 
-**Contributor:** ______________________________________
+**Contributor legal name:** ______________________________
 
-**Contact information:** _______________________________
+**GitHub username:** ___________________________________
 
-**Date:** ____________________________________________
+**Contact information:** ________________________________
 
-**Agreement version:** ________________________________
+**Date of acceptance:** _________________________________
 
-**Project Maintainer / recipient:** To be identified in the adopted version.
+**Agreement version:** __________________________________
+
+**Project Maintainer:** _________________________________

@@ -59,7 +59,13 @@ Recommended: an Orange Pi 5 family board with a compatible Rockchip NPU driver a
 
 ## License
 
-PolyForm Noncommercial 1.0.0. See [LICENSE](LICENSE). Commercial licensing inquiries welcome.
+The original iSpy-FRC software is distributed under the [PolyForm Noncommercial License 1.0.0](LICENSE).
+
+Copyright 2026 Aidan Jensen.
+
+Third-party components and contributor-owned material may be subject to separate licensing terms. See [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
+
+Commercial licensing inquiries welcome.
 
 ## Contributing
 

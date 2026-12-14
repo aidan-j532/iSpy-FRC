@@ -2,17 +2,19 @@
 
 Thank you for your interest in contributing to iSpy-FRC!
 
-iSpy-FRC aims to make computer vision more accessible to FIRST Robotics Competition teams across a range of hardware. Contributions help improve camera support, inference backends, performance, reliability, documentation, and the overall experience for teams.
+iSpy-FRC aims to make computer vision more accessible to FIRST Robotics Competition teams across a range of hardware.
+
+Contributions help improve camera support, inference backends, performance, reliability, documentation, and the overall experience for robotics teams.
 
 We welcome contributions of all sizes, from fixing a typo to improving hardware acceleration or designing a new subsystem.
 
-## Ways to contribute
+## 1. Ways to contribute
 
 You can help by:
 
 - Fixing bugs and reliability issues.
 - Improving camera backends and frame acquisition.
-- Improving inference backends, including Hailo and other hardware accelerators.
+- Improving inference backends, including hardware accelerators.
 - Improving model and runtime compatibility.
 - Improving performance, portability, and resource usage.
 - Improving configuration, diagnostics, and error handling.
@@ -20,32 +22,34 @@ You can help by:
 - Reporting reproducible bugs and testing on different hardware.
 - Reviewing proposed changes and suggesting improvements.
 
-You do not need to contribute code to help the project.
+You do not need to contribute code to help the Project.
 
-## Before starting a large change
+## 2. Before starting a large change
 
-For substantial changes, open an issue or discussion before implementing the feature. Explain the problem, your proposed solution, affected hardware, and any important trade-offs.
+For substantial changes, open an issue or discussion before implementing the feature.
+
+Explain the problem, your proposed solution, affected hardware, and important trade-offs.
 
 This is especially helpful for new camera backends, inference integrations, plugin interfaces, and architectural changes.
 
 For small, self-contained fixes, you can generally open a pull request directly.
 
-Discussing major changes early helps prevent contributors from spending time on work that conflicts with the project's direction.
-
-## Development guidelines
+## 3. Development guidelines
 
 Please aim for code that is:
 
 - **Focused:** Solves a clear problem without unrelated changes.
 - **Maintainable:** Uses straightforward designs that future contributors can understand.
-- **Compatible:** Preserves existing behavior unless a change is necessary and discussed.
+- **Compatible:** Preserves existing behavior unless a change is necessary.
 - **Portable:** Considers supported operating systems, Python environments, cameras, and accelerators.
 - **Diagnosable:** Provides useful errors when configuration, dependencies, or hardware initialization fails.
 - **Documented:** Explains relevant configuration, requirements, limitations, and setup.
 
-Follow the conventions of the surrounding code. Avoid unnecessary dependencies and avoid silently swallowing errors that prevent a feature from working correctly.
+Follow the conventions of the surrounding code.
 
-## Testing
+Avoid unnecessary dependencies and avoid silently swallowing errors that prevent a feature from working correctly.
+
+## 4. Testing
 
 Test your changes as thoroughly as reasonably possible.
 
@@ -57,70 +61,97 @@ In your pull request, explain:
 - Whether testing used real hardware or a simulated environment.
 - Any known limitations or untested configurations.
 
-Do not claim support for hardware you have not tested. It is fine to explain that you lack access to a particular device and request help with verification.
+Do not claim support for hardware you have not tested.
 
-## Pull requests
+## 5. Pull requests
 
 A pull request should explain the problem, describe the implementation, identify relevant testing, and mention breaking changes or limitations.
 
 Include documentation updates where appropriate and link related issues.
 
-Maintainers may request revisions, further testing, or a narrower scope. A submission is not guaranteed to be merged, but maintainers should communicate significant decisions respectfully and explain them where practical.
+Maintainers may request revisions, further testing, or a narrower scope.
 
-## Contributor ownership and licensing
+A submission is not guaranteed to be merged.
 
-Contributor ownership matters to this project. The goal is to make it possible for developers to improve iSpy-FRC without requiring them to give up copyright ownership or grant commercial relicensing rights upfront.
+## 6. Contributor ownership and licensing
 
-### You retain ownership
+Contributor ownership matters to iSpy-FRC.
 
-You retain copyright in original work you contribute. Submitting a contribution does not assign your copyright to the project.
+The Project aims to allow developers to improve iSpy-FRC without requiring them to surrender copyright ownership or grant automatic commercial relicensing rights.
 
-You may reuse your own original code in other projects, subject to third-party rights, applicable licenses, and any other obligations that apply to your work.
+### Your ownership
 
-### Current project license
+You retain copyright ownership of original work that You create and own.
 
-iSpy-FRC currently uses the **PolyForm Noncommercial License 1.0.0**. This remains the project's license unless the project separately announces a change.
+Submitting a contribution does not automatically transfer copyright ownership to the Project Maintainer.
 
-By contributing, you authorize the project to incorporate, modify, reproduce, and distribute your contribution as part of iSpy-FRC under its current license and applicable noncommercial terms.
+You may reuse Your original work in other projects, subject to third-party rights, applicable licenses, and other obligations.
 
-This does not require you to grant the project permission to relicense your contribution commercially.
+### Project licensing
 
-### Future commercial licensing
+The original iSpy-FRC codebase is distributed under the PolyForm Noncommercial License 1.0.0.
 
-The project may consider offering a separate commercial license in the future. No contributor is required by these contribution terms to authorize that commercial relicensing in advance.
+Contributions accepted into the Project are intended to be distributed under the same noncommercial licensing model, subject to the contributor's ownership and the permissions actually obtained.
 
-If the project later wants to include your contribution in a commercial or differently licensed distribution, it must obtain any additional permissions required from the relevant rights holders.
+The Project does not automatically obtain commercial relicensing rights over contributed work.
 
-You may agree or decline. If permission is not granted, the project may need to omit or replace the contribution in the affected distribution.
+### Commercial licensing
 
-### Attribution
+The Project Maintainer may consider offering a separate commercial license in the future.
 
-The project aims to preserve relevant copyright and third-party license notices and give contributors appropriate recognition through commit history, release notes, documentation, or contributor lists where practical.
+Any commercial licensing of contributor-owned material requires additional permission from the relevant rights holders.
 
-Submitting a contribution does not guarantee payment, employment, or a particular form of recognition.
+Contributors may agree or decline.
 
-### Read the contributor terms
+### Contributor agreement
 
-Please review `CONTRIBUTOR_LICENSE_AGREEMENT.md` before submitting a contribution. It explains the permissions needed for the current project and explicitly excludes an automatic grant of future commercial relicensing rights.
+Please review `CONTRIBUTOR_LICENSE_AGREEMENT.md`.
 
-Do not submit work that you do not own or lack permission to contribute. If your contribution includes third-party code, generated material, or other restricted content, disclose its origin and relevant license.
+The agreement is currently a draft unless the Project Maintainer has explicitly announced that a finalized version has been adopted.
 
-## Security
+Do not assume that submitting a pull request means You have accepted a draft agreement.
+
+### Existing contributions
+
+Previously submitted contributions are not automatically covered by a newly adopted agreement.
+
+The Project Maintainer must obtain any additional permissions required before relying on new licensing terms for existing contributions.
+
+## 7. Third-party materials
+
+Do not submit third-party code, model weights, datasets, documentation, or other materials without verifying that the Project can lawfully use them.
+
+When submitting third-party material, identify:
+
+- The original source.
+- The copyright holder, if known.
+- The applicable license.
+- Attribution requirements.
+- Redistribution restrictions.
+- Relevant patent or other intellectual property restrictions.
+
+Third-party materials remain subject to their original licenses.
+
+See `THIRD_PARTY_LICENSES.md`.
+
+## 8. Security
 
 Do not publish passwords, private keys, access tokens, or sensitive security details in public issues or pull requests.
 
-Use the repository's private security reporting channel if one is available. If no private channel is established, contact the maintainers privately before disclosing sensitive details publicly.
+Use the repository's private security reporting channel if one is available.
 
-## Conduct
+## 9. Conduct
 
 All contributors are expected to follow `CODE_OF_CONDUCT.md`.
 
-Respectful technical disagreement is welcome. Critique ideas and implementations constructively, and treat other contributors fairly.
+Respectful technical disagreement is welcome.
 
-## Questions
+Critique ideas and implementations constructively, and treat other contributors fairly.
 
-If you have questions about architecture, testing, licensing, or whether a change fits the project, ask before investing substantial effort.
+## 10. Questions
 
-You should have a reasonable opportunity to understand the contribution terms before agreeing to them. You are welcome to ask licensing questions without being pressured to accept additional permissions.
+If you have questions about architecture, testing, licensing, or whether a change fits the Project, ask before investing substantial effort.
+
+You should have a reasonable opportunity to understand the contribution terms before agreeing to them.
 
 Thank you for helping improve iSpy-FRC!
