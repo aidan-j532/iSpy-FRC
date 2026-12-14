@@ -178,7 +178,8 @@ class StateSnapshotTests(unittest.TestCase):
             control_channel.update_service_state(
                 status="running", phase="old child", pid=111
             )
-            state = snapshot()
+            with mock.patch("iSpy.supervisor.state._pid_alive", return_value=False):
+                state = snapshot()
         self.assertEqual(state["state"], "booting")
         self.assertNotEqual(state["phase"], "old child")
 
