@@ -49,10 +49,29 @@ class TestWebRestart(unittest.TestCase):
 
     def test_web_server_closes_its_listener_before_process_restart(self):
         self.web.modules = {}
-        self.web._server = MagicMock()
+        server = MagicMock()
+        self.web._server = server
         self.web.stop()
-        self.web._server.shutdown.assert_called_once()
-        self.web._server.server_close.assert_called_once()
+        server.shutdown.assert_called_once()
+        server.server_close.assert_called_once()
+
+    def test_stop_tolerates_serve_loop_clearing_server_during_shutdown(self):
+        # Regression (wizard restart crash): shutdown() lets serve_forever
+        # exit, whose finally sets _server = None. stop() must close its
+        # local reference instead of dereferencing the cleared attribute,
+        # or the process dies before the restart execv can happen.
+        self.web.modules = {}
+        server = MagicMock()
+
+        def shutdown():
+            self.web._server = None
+
+        server.shutdown.side_effect = shutdown
+        self.web._server = server
+        self.web.stop()
+        server.shutdown.assert_called_once_with()
+        server.server_close.assert_called_once_with()
+        self.assertIsNone(self.web._server)
 
     def test_default_server_binding_preserves_network_deployments(self):
         self.web.start = MagicMock()
