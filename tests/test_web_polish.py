@@ -409,6 +409,69 @@ class TestAboutSidebarEntry(unittest.TestCase):
         )
 
 
+class TestSupervisorControlsSeparation(unittest.TestCase):
+    BASE = read("base.html")
+    SETTINGS = read("settings.html")
+    CONNECTION = (STATIC / "js" / "connection.js").read_text(encoding="utf-8")
+    CSS = (STATIC / "css" / "design.css").read_text(encoding="utf-8")
+
+    def test_sidebar_restart_is_hidden_by_default_when_supervisor_enabled(self):
+        self.assertRegex(
+            self.BASE,
+            r'<div class="sidebar-bottom"\{[^}]*supervisor_enabled[^}]*\}[^>]*>',
+        )
+        self.assertIn('onclick="restartISpy(this)"', self.BASE)
+        self.assertEqual(self.BASE.count("js/connection.js"), 1)
+
+    def test_base_detects_supervisor_for_sidebar_visibility(self):
+        self.assertIn("window.ispyDetectSupervisor", self.BASE)
+        self.assertIn("/api/supervisor/detect", self.CONNECTION)
+        self.assertIn("element.hidden = data.detected", self.CONNECTION)
+        self.assertIn("ispy:supervisor", self.CONNECTION)
+
+    def test_settings_has_supervisor_tab_with_detect_and_controls(self):
+        self.assertNotIn("switchTab('about', this)", self.SETTINGS)
+        self.assertIn("switchTab('supervisor', this)", self.SETTINGS)
+        self.assertIn('id="tab-supervisor"', self.SETTINGS)
+        self.assertIn('onclick="detectSupervisor()"', self.SETTINGS)
+        self.assertIn("Detect supervisor", self.SETTINGS)
+        for action in ("start", "stop", "restart"):
+            self.assertIn(f"supervisorAction('{action}')", self.SETTINGS)
+        for field in (
+            "supervisor-state",
+            "supervisor-phase",
+            "supervisor-attempt",
+            "supervisor-supervisor-pid",
+            "supervisor-pid",
+            "supervisor-served-by",
+            "supervisor-web-enabled",
+            "supervisor-last-error",
+            "supervisor-message",
+            "supervisor-log",
+            "restart-ispy-status",
+        ):
+            self.assertIn(f'id="{field}"', self.SETTINGS)
+        self.assertIn('"/api/supervisor/" + action', self.SETTINGS)
+
+    def test_settings_does_not_override_the_sidebar_restart_handler(self):
+        self.assertNotRegex(
+            self.SETTINGS, r"function\s+restartISpy\s*\("
+        )
+        self.assertIn("window.restartISpy = async button", self.CONNECTION)
+        self.assertIn("'/api/restart'", self.CONNECTION)
+
+    def test_sidebar_and_supervisor_styles_are_present(self):
+        for needle in (
+            ".sidebar-bottom { margin-top: auto; padding-top: 18px; }",
+            ".sidebar-bottom[hidden] { display: none; }",
+            ".sidebar-restart {",
+            ".supervisor-meta {",
+            ".supervisor-log {",
+        ):
+            self.assertIn(needle, self.CSS)
+        self.assertIn("padding: 8px 10px; margin-top: auto;", self.CSS)
+
+
 class TestSidebarDarkModeSwitch(unittest.TestCase):
     BASE = read("base.html")
     SETTINGS = read("settings.html")

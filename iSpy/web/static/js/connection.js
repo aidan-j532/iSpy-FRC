@@ -108,6 +108,40 @@
       ok() { failures = 0; window.connOk(); },
     };
   };
+  // Supervisor detection is shared by the sidebar (which only shows the
+  // direct self-restart button when no supervisor manages this process) and
+  // the Settings Supervisor tab.
+  let supervisor = null;
+  function applySupervisorDetection(data) {
+    supervisor = data || null;
+    window.ispySupervisorState = supervisor;
+    if (data && typeof data.detected === 'boolean') {
+      document.querySelectorAll('.sidebar-bottom').forEach(element => {
+        element.hidden = data.detected;
+      });
+    }
+    if (data && typeof window.dispatchEvent === 'function') {
+      if (typeof CustomEvent === 'function') {
+        window.dispatchEvent(new CustomEvent('ispy:supervisor', {detail: data}));
+      } else {
+        window.dispatchEvent({type: 'ispy:supervisor', detail: data});
+      }
+    }
+    return data || null;
+  }
+  window.ispySupervisorState = null;
+  window.ispyApplySupervisor = applySupervisorDetection;
+  window.ispyDetectSupervisor = async () => {
+    const response = await fetch('/api/supervisor/detect', {
+      cache: 'no-store', signal: AbortSignal.timeout(2500),
+    });
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+    const result = await response.json();
+    return applySupervisorDetection(result);
+  };
+
+  // Direct, unsupervised restart path. Supervisor-managed processes use the
+  // /api/supervisor/* controls in Settings instead.
   window.restartISpy = async button => {
     if (restartButton) return;
     restartButton = button;

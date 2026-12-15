@@ -19,7 +19,7 @@ from iSpy.core import control_channel
 from iSpy.core.request_auth import is_lan_address, is_loopback, restart_allowed
 from iSpy.supervisor import config as supervisor_config
 from iSpy.supervisor import messages as supervisor_messages
-from iSpy.supervisor.child import bind_with_retry
+from iSpy.supervisor.child import bind_with_retry, supervisor_running
 from iSpy.supervisor.process import Supervisor
 from iSpy.supervisor.state import (
     DEFAULT_MAX_ATTEMPTS,
@@ -213,6 +213,33 @@ class StateSnapshotTests(unittest.TestCase):
             self.assertEqual(tail[-1], "line 29")
             (out / "log.txt").unlink()
             self.assertEqual(read_log_tail(), [])
+
+    def test_supervisor_running_pings_only_when_supervised(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("ISPY_SUPERVISOR", None)
+            with mock.patch(
+                "iSpy.supervisor.child.send_supervisor_command"
+            ) as send:
+                self.assertFalse(supervisor_running())
+                send.assert_not_called()
+        with mock.patch.dict(os.environ, {"ISPY_SUPERVISOR": "1"}, clear=False):
+            with mock.patch(
+                "iSpy.supervisor.child.send_supervisor_command",
+                return_value=(True, ""),
+            ) as send:
+                self.assertTrue(supervisor_running(timeout=0.25))
+                send.assert_called_once_with("PING", timeout=0.25)
+            with mock.patch(
+                "iSpy.supervisor.child.send_supervisor_command",
+                return_value=(False, "supervisor not running"),
+            ):
+                self.assertFalse(supervisor_running())
+
+    def test_supervisor_control_channel_handles_ping(self):
+        with _TmpCwd():
+            supervisor = Supervisor(port=_free_port())
+        self.assertIn("PING", supervisor.control_server._handlers)
+        self.assertIsNone(supervisor.control_server._handlers["PING"]())
 
 
 class RestartAuthTests(unittest.TestCase):
@@ -512,6 +539,41 @@ class FlaskSupervisorEndpointTests(unittest.TestCase):
         self.assertEqual(token.status_code, 200)
         self.assertEqual(send.call_count, 2)
 
+    def test_detect_reports_unsupervised_child(self):
+        client = self._client()
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("ISPY_SUPERVISOR", None)
+            response = client.get("/api/supervisor/detect")
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.json["detected"])
+        self.assertFalse(response.json["managed"])
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+
+    def test_detect_requires_a_reachable_supervisor_control_channel(self):
+        client = self._client()
+        supervised = {
+            "state": "running",
+            "phase": "running",
+            "managed": True,
+            "served_by": "child",
+            "supervisor_pid": 4242,
+            "log_tail": [],
+        }
+        with mock.patch(
+            "iSpy.web.Backend.WebApp.child_snapshot", return_value=supervised
+        ):
+            with mock.patch(
+                "iSpy.web.Backend.WebApp.supervisor_running", return_value=True
+            ):
+                detected = client.get("/api/supervisor/detect")
+            with mock.patch(
+                "iSpy.web.Backend.WebApp.supervisor_running", return_value=False
+            ):
+                unreachable = client.get("/api/supervisor/detect")
+        self.assertTrue(detected.json["detected"])
+        self.assertEqual(detected.json["supervisor_pid"], 4242)
+        self.assertFalse(unreachable.json["detected"])
+
 
 class RestartNormalActionTests(unittest.TestCase):
     def test_web_off_restart_writes_level_four_and_restarts(self):
@@ -539,6 +601,44 @@ class RestartNormalActionTests(unittest.TestCase):
         self.assertTrue(written["app_mode"])
         self.assertFalse(written["game_mode_web_off_next_run"])
         restart.assert_called_once()
+
+
+class DefaultChildCommandTests(unittest.TestCase):
+    def test_supervisor_spawns_ispy_run_with_only_runtime_args(self):
+        # Boot/validation/tests happen in ispy-boot before the supervisor
+        # starts; the child the supervisor owns is the runtime vision
+        # process (`ispy-run` = iSpy.core.game_loop) with runtime flags.
+        with _TmpCwd():
+            supervisor = Supervisor(
+                child_args=["--dry", "--replay", "session"],
+                host="127.0.0.1",
+                port=_free_port(),
+                python=sys.executable,
+            )
+            supervisor.status_server = mock.Mock(serving=True)
+            proc = mock.Mock()
+            proc.pid = 424242
+            proc.poll.return_value = None
+            proc.wait.return_value = 0
+            with mock.patch(
+                "iSpy.supervisor.process.subprocess.Popen", return_value=proc
+            ) as popen:
+                with supervisor._lock:
+                    supervisor._spawn_locked()
+            cmd = popen.call_args.args[0]
+            self.assertEqual(
+                cmd,
+                [
+                    sys.executable,
+                    "-m",
+                    "iSpy.core.game_loop",
+                    "--dry",
+                    "--replay",
+                    "session",
+                ],
+            )
+            env = popen.call_args.kwargs["env"]
+            self.assertEqual(env["ISPY_SUPERVISOR"], "1")
 
 
 class SupervisorDisabledTests(unittest.TestCase):

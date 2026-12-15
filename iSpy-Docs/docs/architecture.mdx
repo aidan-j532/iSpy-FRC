@@ -30,11 +30,12 @@ The exact middle step depends on the pipeline. An object detector produces model
 The normal sequence on a new checkout is:
 
 ```text
-ispy-boot -f   create a fresh config and prepare default models
-ispy-run       build cameras, start the dashboard, and run vision
+ispy-boot -f   create a fresh config and prepare default models (setup only, then exits)
+ispy-boot      run boot checks/validation/unit tests, then start the supervisor
+ispy-run       the supervisor's child: build cameras, start the dashboard, and run vision
 ```
 
-Boot prepares the files the runtime expects. It does not replace the running vision loop. The `ispy start` command runs the normal boot checks and then starts vision; `ispy setup` is the fresh-setup route and should be treated as destructive. The [command reference](./cli-reference) describes the flags and their side effects.
+Boot prepares and validates the files the runtime expects; the runtime loop itself is a separate process (`ispy-run`) owned by the supervisor. Only critical boot/unit-test failures stop startup - non-critical failures are logged and boot continues. The `ispy start` command runs the same boot-first flow as plain `ispy-boot`; `ispy setup` is the fresh-setup route and should be treated as destructive. The [command reference](./cli-reference) describes the flags and their side effects.
 
 The runtime reads `Config/config.json` relative to the directory it was started from. That is why a service has an explicit working directory and why running a command from the wrong folder can make iSpy appear to have lost its settings.
 

@@ -805,7 +805,7 @@
         {% endif %}
         </div>
 
-        <div class="sidebar-bottom">
+        <div class="sidebar-bottom"{% if supervisor_enabled %} hidden{% endif %}>
           <button type="button" class="sidebar-restart" id="restart-ispy" onclick="restartISpy(this)" title="Restart iSpy" aria-label="Restart iSpy">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M20 7v5h-5M20 12a8 8 0 1 0-2.3 5.7"/></svg>
             <span data-restart-label>Restart iSpy</span>
@@ -923,9 +923,19 @@
         sync();
       })();
 
-
-
-
+      (function () {
+        function detectSupervisor() {
+          if (typeof window.ispyDetectSupervisor !== "function") return;
+          window.ispyDetectSupervisor().catch(function () {
+            // Keep the server-rendered default if the check cannot complete.
+          });
+        }
+        if (document.readyState === "loading") {
+          document.addEventListener("DOMContentLoaded", detectSupervisor);
+        } else {
+          detectSupervisor();
+        }
+      })();
 
       fetch("/api/version")
         .then((r) => r.json())

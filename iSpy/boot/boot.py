@@ -15,7 +15,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from iSpy.boot.args import add_boot_arguments
+from iSpy.boot.args import add_boot_arguments, runtime_child_arguments
 from iSpy.config.iSpyConfig import get_pipeline_name, iSpyConfig
 from iSpy.dataset.dataset import get_active_dataset_dir
 from iSpy.validations.validate_system import validate_system
@@ -900,7 +900,95 @@ def on_boot(
 
     return config
 
-def main():
+def _run_game_loop_inline(config, args) -> None:
+    """Run the runtime loop inline (supervisor disabled: CI/chroot/tests)."""
+    if getattr(args, "replay", ""):
+        _configure_replay(
+            config,
+            args.replay,
+            args.replay_cam,
+            args.replay_speed,
+            loop=not args.replay_no_loop,
+        )
+    from iSpy.core.game_loop import main as game_loop_main
+
+    game_loop_main(config, dry=getattr(args, "dry", False))
+
+
+def _boot_then_run(args, *, fresh: bool = False) -> int:
+    """Run the boot sequence, then hand off to the supervisor / runtime.
+
+    ``ispy-boot`` (and ``ispy start``, which delegates here) owns setup,
+    validation and the boot unit tests. Only when boot succeeds does it
+    start the process supervisor, which spawns the runtime vision process
+    (``ispy-run``, ``iSpy.core.game_loop``) as its child. A fresh-only
+    boot (``-f`` with no replay/dry) is setup-only and exits - installers
+    and image builders depend on that. When the supervisor is disabled
+    (CI/chroot/``ISPY_NO_SUPERVISOR``) the runtime runs inline instead.
+    """
+    fresh_only = bool(
+        fresh and not getattr(args, "replay", "") and not getattr(args, "dry", False)
+    )
+    install_service = bool(getattr(args, "service", False))
+    # Installing the service while we are about to run in the foreground
+    # would start a second supervisor fighting for port 5000. Enable the
+    # unit for the next boot, but defer its start (setup-only boots with
+    # -s have no foreground run, so the service may start immediately).
+    defer_key = None
+    if install_service and not fresh_only:
+        from iSpy.boot.setup_service import DEFER_SERVICE_START_ENV
+
+        defer_key = DEFER_SERVICE_START_ENV
+        os.environ[defer_key] = "1"
+    try:
+        try:
+            from iSpy.core.control_channel import update_service_state
+
+            update_service_state(
+                status="booting",
+                phase="running boot sequence",
+                pid=os.getpid(),
+            )
+        except Exception:
+            pass
+        try:
+            config = on_boot(
+                install_service=install_service,
+                fresh=fresh,
+                wait=getattr(args, "wait", False) and not getattr(args, "replay", ""),
+                force_web=getattr(args, "web", False),
+            )
+        except Exception as exc:
+            from iSpy.boot.backend_deps import DependencyProvisionError
+
+            if isinstance(exc, DependencyProvisionError):
+                logger.error("%s", exc)
+                logger.error(
+                    "Fix the failure above and rerun 'ispy-boot -f'. Nothing was "
+                    "reported as installed that is not importable."
+                )
+            else:
+                logger.error("Boot failed: %s", exc)
+            return 1
+    finally:
+        if defer_key is not None:
+            os.environ.pop(defer_key, None)
+
+    if fresh_only:
+        return 0
+
+    from iSpy.supervisor.config import supervisor_disabled
+
+    if supervisor_disabled():
+        _run_game_loop_inline(config, args)
+        return 0
+
+    from iSpy.supervisor.process import run_supervisor
+
+    return run_supervisor(runtime_child_arguments(args), autostart=True)
+
+
+def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="iSpy boot sequence")
     parser = add_boot_arguments(parser)
     parser.add_argument(
@@ -911,46 +999,14 @@ def main():
         "YoloModels, QuantizeDataset) and create a fresh "
         "default setup",
     )
-    args = parser.parse_args()
-    try:
-        config = on_boot(
-            install_service=args.service,
-            fresh=args.fresh,
-            wait=args.wait and not args.replay,
-            force_web=args.web,
-        )
-    except Exception as exc:
-        from iSpy.boot.backend_deps import DependencyProvisionError
+    args = parser.parse_args(argv)
+    return _boot_then_run(args, fresh=args.fresh)
 
-        if not isinstance(exc, DependencyProvisionError):
-            raise
-        logger.error("%s", exc)
-        logger.error(
-            "Fix the failure above and rerun 'ispy-boot -f'. Nothing was "
-            "reported as installed that is not importable."
-        )
-        logging.shutdown()
-        sys.stderr.flush()
-        sys.exit(1)
 
-    if args.replay or args.dry:
-        if args.replay:
-            _configure_replay(
-                config,
-                args.replay,
-                args.replay_cam,
-                args.replay_speed,
-                loop=not args.replay_no_loop,
-            )
-        from iSpy.core.game_loop import main as game_loop_main
-
-        game_loop_main(config, dry=args.dry)
-
+if __name__ == "__main__":
+    _exit_code = main()
     logging.shutdown()
     sys.stdout.flush()
     sys.stderr.flush()
     # flush everything and hard-exit to avoid segfualt stuff
-    os._exit(0)
-
-if __name__ == "__main__":
-    main()
+    os._exit(_exit_code)

@@ -24,6 +24,14 @@ def supervisor_enabled() -> bool:
     )
 
 
+def supervisor_running(timeout: float = 1.0) -> bool:
+    """Return True when the supervisor that launched us is still reachable."""
+    if not supervisor_enabled():
+        return False
+    ok, _detail = send_supervisor_command("PING", timeout=timeout)
+    return ok
+
+
 def request_port_release(timeout: float = 10.0) -> tuple[bool, str]:
     if not supervisor_enabled():
         return False, "not running under the supervisor"
@@ -92,4 +100,5 @@ __all__ = [
     "request_port_release",
     "serve_flask",
     "supervisor_enabled",
+    "supervisor_running",
 ]

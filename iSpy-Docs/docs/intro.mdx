@@ -53,9 +53,9 @@ On a new checkout, `ispy setup` creates the first setup and downloads default mo
 It is worth keeping these commands straight:
 
 - `ispy setup` creates fresh generated state and prepares default models; it does not start the live loop.
-- `ispy start` performs normal boot checks, starts the supervisor, and runs vision.
-- `ispy-boot` is a lower-level setup/validation command.
-- `ispy-run` starts the vision loop directly without the supervisor.
+- `ispy start` performs normal boot checks and unit tests, starts the supervisor, and runs vision.
+- `ispy-boot` is the boot-first entry point: setup/validation/tests, then the supervisor (with `-f` it is setup-only and exits).
+- `ispy-run` is the runtime vision process the supervisor spawns; run directly it starts vision without boot checks or supervision.
 
 See [CLI and Commands](./cli-reference) before running a command you do not recognize. The `-f`/`--fresh` behavior is intentionally destructive.
 

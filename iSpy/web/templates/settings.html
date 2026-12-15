@@ -25,6 +25,10 @@ block head %}
   <button class="settings-tab" onclick="switchTab('raw', this)">
     Raw JSON
   </button>
+
+  <button class="settings-tab" onclick="switchTab('supervisor', this)">
+    Supervisor
+  </button>
 </div>
 
 <div class="settings-actions" id="settings-actions">
@@ -357,26 +361,6 @@ block head %}
     </div>
   </div>
 
-  <div class="settings-section">
-    <h3>
-      Beta: Restart iSpy<button
-        type="button"
-        class="help-tip"
-        data-help="Stops the vision process and starts it again through the process supervisor. Port 5000 stays reachable with a status page while iSpy restarts. Vision, trackers and the device connection will be unavailable for a few seconds - do not use this during operation."
-        aria-label="More information"
-      >?</button>
-    </h3>
-
-    <div class="form-row">
-      <span class="form-label">Restart process</span>
-
-      <button class="btn btn-danger" id="restart-ispy-btn" onclick="restartISpy()">
-        Restart iSpy
-      </button>
-
-      <span class="text-dim" id="restart-ispy-status" style="margin-left: 8px"></span>
-    </div>
-  </div>
 </div>
 
 <div id="tab-about" class="settings-tab-content" style="display: none">
@@ -658,6 +642,118 @@ block head %}
     </div>
 
     <textarea id="cfg" class="raw-editor"></textarea>
+  </div>
+</div>
+
+<div id="tab-supervisor" class="settings-tab-content" style="display: none">
+  <div class="settings-section">
+    <h3>
+      Supervisor detection<button
+        type="button"
+        class="help-tip"
+        data-help="Checks whether this iSpy process was started by the process supervisor and whether the supervisor control channel answers."
+        aria-label="More information"
+      >?</button>
+    </h3>
+
+    <p class="text-dim text-sm">
+      Checks whether iSpy is running under the process supervisor. When no
+      supervisor is detected, the sidebar Restart iSpy button restarts iSpy
+      directly.
+    </p>
+
+    <div class="form-row">
+      <span class="form-label">Detection</span>
+      <button
+        type="button"
+        class="btn btn-secondary"
+        id="detect-supervisor-btn"
+        onclick="detectSupervisor()"
+      >
+        Detect supervisor
+      </button>
+      <span id="supervisor-detect-result" class="text-dim">Not checked yet</span>
+    </div>
+  </div>
+
+  <div id="supervisor-not-detected" hidden>
+    <div class="settings-section">
+      <p class="text-dim text-sm">
+        No supervisor is managing this iSpy process. Use
+        <strong>Restart iSpy</strong> in the sidebar to restart directly, or
+        launch with <code>ispy start</code> to run under the supervisor.
+      </p>
+    </div>
+  </div>
+
+  <div id="supervisor-controls" hidden>
+    <div class="settings-section">
+      <h3>Supervisor status</h3>
+
+      <dl class="supervisor-meta">
+        <div><dt>State</dt><dd id="supervisor-state">--</dd></div>
+        <div><dt>Phase</dt><dd id="supervisor-phase">--</dd></div>
+        <div><dt>Attempt</dt><dd id="supervisor-attempt">--</dd></div>
+        <div><dt>Supervisor PID</dt><dd id="supervisor-supervisor-pid">--</dd></div>
+        <div><dt>Vision PID</dt><dd id="supervisor-pid">--</dd></div>
+        <div><dt>Served by</dt><dd id="supervisor-served-by">--</dd></div>
+        <div><dt>Web UI</dt><dd id="supervisor-web-enabled">--</dd></div>
+        <div><dt>Since</dt><dd id="supervisor-since">--</dd></div>
+        <div><dt>Updated</dt><dd id="supervisor-updated">--</dd></div>
+      </dl>
+
+      <div class="form-row">
+        <span class="form-label">Last error</span>
+        <span class="text-dim" id="supervisor-last-error">--</span>
+      </div>
+
+      <div class="form-row">
+        <span class="form-label">Message</span>
+        <span class="text-dim" id="supervisor-message">--</span>
+      </div>
+    </div>
+
+    <div class="settings-section">
+      <h3>Supervisor controls</h3>
+
+      <div class="form-row">
+        <span class="form-label">Process</span>
+        <div class="supervisor-actions">
+          <button
+            type="button"
+            class="btn btn-ok"
+            data-supervisor-action="start"
+            onclick="supervisorAction('start')"
+          >
+            Start
+          </button>
+          <button
+            type="button"
+            class="btn btn-secondary"
+            data-supervisor-action="stop"
+            onclick="supervisorAction('stop')"
+          >
+            Stop
+          </button>
+          <button
+            type="button"
+            class="btn btn-danger"
+            data-supervisor-action="restart"
+            onclick="supervisorAction('restart')"
+          >
+            Restart iSpy
+          </button>
+        </div>
+        <span class="text-dim" id="restart-ispy-status" style="margin-left: 8px"></span>
+      </div>
+
+      <div id="supervisor-error" class="msg-error supervisor-error" role="alert" hidden></div>
+    </div>
+
+    <div class="settings-section">
+      <h3>Supervisor log</h3>
+      <pre id="supervisor-log" class="supervisor-log">No log output yet - Outputs/log.txt is not readable.</pre>
+    </div>
   </div>
 </div>
 
@@ -1038,6 +1134,10 @@ block head %}
     if (name === "raw") {
       syncRawTabState();
     }
+
+    if (name === "supervisor") {
+      checkSupervisor(false);
+    }
   }
 
   function showRawProblems(problems) {
@@ -1378,39 +1478,160 @@ block head %}
     else el.textContent = text;
   }
 
-  async function restartISpy() {
-    if (
-      !window.confirm(
-        "Restart iSpy now? Vision, trackers and the device connection will " +
-          "drop for a few seconds. Do not do this during operation."
-      )
-    ) {
-      return;
+  function supervisorValue(value, fallback) {
+    if (value === null || value === undefined || value === "") {
+      return fallback || "--";
     }
-    const btn = document.getElementById("restart-ispy-btn");
+    return String(value);
+  }
+
+  function formatSupervisorTime(value) {
+    if (value === null || value === undefined || value === "") return "--";
+    const number = Number(value);
+    if (!Number.isFinite(number)) return String(value);
+    return new Date(number * 1000).toLocaleString();
+  }
+
+  function renderSupervisorState(data) {
+    if (!data || typeof data.detected !== "boolean") return;
+    const detected = data.detected === true;
+    const controls = document.getElementById("supervisor-controls");
+    const notDetected = document.getElementById("supervisor-not-detected");
+    const result = document.getElementById("supervisor-detect-result");
+    if (controls) controls.hidden = !detected;
+    if (notDetected) notDetected.hidden = detected;
+    if (result) {
+      result.textContent = detected
+        ? "Supervisor detected"
+        : "No supervisor detected";
+    }
+    if (!detected) return;
+
+    const set = (id, text) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = text;
+    };
+    set("supervisor-state", supervisorValue(data.state));
+    set("supervisor-phase", supervisorValue(data.phase));
+    set("supervisor-attempt", supervisorValue(data.attempt_label));
+    set("supervisor-supervisor-pid", supervisorValue(data.supervisor_pid));
+    set("supervisor-pid", supervisorValue(data.pid));
+    set("supervisor-served-by", supervisorValue(data.served_by));
+    const webText =
+      data.web_enabled === false
+        ? "Off" + (data.web_off_reason ? " - " + data.web_off_reason : "")
+        : data.web_enabled === true
+          ? "On"
+          : "--";
+    set("supervisor-web-enabled", webText);
+    set("supervisor-since", formatSupervisorTime(data.since));
+    set("supervisor-updated", formatSupervisorTime(data.updated));
+    set("supervisor-last-error", supervisorValue(data.last_error));
+    set("supervisor-message", supervisorValue(data.message));
+
+    const log = document.getElementById("supervisor-log");
+    if (log) {
+      const lines = Array.isArray(data.log_tail) ? data.log_tail : [];
+      log.textContent = lines.length
+        ? lines.join("\n")
+        : "No log output yet - Outputs/log.txt is not readable.";
+    }
+  }
+
+  async function checkSupervisor(showResultToast) {
+    const btn = document.getElementById("detect-supervisor-btn");
+    const result = document.getElementById("supervisor-detect-result");
     if (btn) btn.disabled = true;
-    setRestartStatus("Restarting...");
+    if (result) result.textContent = "Checking...";
     try {
-      const r = await fetch("/api/supervisor/restart", {
+      const data = await window.ispyDetectSupervisor();
+      renderSupervisorState(data);
+      if (showResultToast) {
+        const detected = !!(data && data.detected);
+        showToast(
+          detected ? "Supervisor detected" : "No supervisor detected",
+          detected ? "success" : "info",
+        );
+      }
+      return data;
+    } catch (e) {
+      if (result) {
+        result.textContent = "Detection failed: " + (e.message || String(e));
+      }
+      showToast("Could not detect the supervisor", "error");
+      return null;
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function detectSupervisor() {
+    return checkSupervisor(true);
+  }
+
+  async function supervisorAction(action) {
+    const confirmText =
+      action === "restart"
+        ? "Restart iSpy now? Vision, trackers and the device connection will " +
+          "drop for a few seconds. Do not do this during operation."
+        : action === "stop"
+          ? "Stop iSpy now? Vision, trackers and the device connection will " +
+            "stop until iSpy is started again."
+          : null;
+    if (!["start", "stop", "restart"].includes(action)) return;
+    if (confirmText && !window.confirm(confirmText)) return;
+
+    const buttons = document.querySelectorAll("[data-supervisor-action]");
+    const errorEl = document.getElementById("supervisor-error");
+    buttons.forEach((button) => (button.disabled = true));
+    if (errorEl) {
+      errorEl.hidden = true;
+      errorEl.textContent = "";
+    }
+    setRestartStatus(
+      action === "restart"
+        ? "Restarting..."
+        : action === "stop"
+          ? "Stopping iSpy..."
+          : "Starting iSpy...",
+    );
+    try {
+      const response = await fetch("/api/supervisor/" + action, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: "{}",
       });
       let j = {};
       try {
-        j = await r.json();
+        j = await response.json();
       } catch (e) {}
-      if (!r.ok || j.ok === false) {
-        throw new Error(j.error || "HTTP " + r.status);
+      if (!response.ok || j.ok === false) {
+        throw new Error(j.error || "HTTP " + response.status);
       }
-      showToast("Restarting iSpy", "info");
-      setRestartStatus("Waiting for iSpy to come back...");
+      showToast("Supervisor: " + action + " requested", "info");
+      if (action === "restart") {
+        setRestartStatus("Waiting for iSpy to come back...");
+      } else if (action === "stop") {
+        setRestartStatus("Waiting for iSpy to stop...");
+      } else {
+        setRestartStatus("Waiting for iSpy to start...");
+        buttons.forEach((button) => (button.disabled = false));
+        checkSupervisor(false);
+      }
     } catch (e) {
-      if (btn) btn.disabled = false;
+      buttons.forEach((button) => (button.disabled = false));
       setRestartStatus("");
+      if (errorEl) {
+        errorEl.textContent = e.message || String(e);
+        errorEl.hidden = false;
+      }
       showToast(e.message || String(e), "error");
     }
   }
+
+  window.addEventListener("ispy:supervisor", (event) => {
+    renderSupervisorState(event.detail);
+  });
 
   async function armGameMode() {
     if (
@@ -1639,6 +1860,10 @@ block head %}
 
   if (new URLSearchParams(location.search).get("tab") === "about") {
     switchTab("about", null, false);
+  }
+
+  if (window.ispySupervisorState) {
+    renderSupervisorState(window.ispySupervisorState);
   }
 </script>
 

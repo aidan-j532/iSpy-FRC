@@ -16,23 +16,27 @@ def _build_parser() -> argparse.ArgumentParser:
 
     # -s/--service and -w/--wait come from iSpy.boot.args so they can never
     # drift from `python -m iSpy.boot.boot`. Importing that light module here
-    # (instead of iSpy.boot.boot) keeps `ispy start` free of torch/cv2/Flask.
+    # (instead of iSpy.boot.boot) keeps this parser free of torch/cv2/Flask.
     setup = subparsers.add_parser(
         "setup",
         help="Fresh first-time install (equivalent to `python -m iSpy.boot.boot -f`)",
     )
     add_boot_arguments(setup)
 
+    # `ispy start` is the boot-first entry point: it runs the same boot
+    # sequence as `ispy-boot` (setup checks, validation, unit tests) in
+    # iSpy.boot.boot._boot_then_run, which then starts the supervisor.
+    # The supervisor spawns the runtime vision process (`ispy-run`,
+    # iSpy.core.game_loop) as its child, so boot work never runs in the
+    # supervised child and the web UI can detect/control the supervisor.
     start = subparsers.add_parser(
         "start",
-        help="Start the process supervisor and the vision process (normal boot)",
+        help=(
+            "Run the boot sequence (validation + unit tests), then start "
+            "the process supervisor and the vision process"
+        ),
     )
     add_boot_arguments(start)
-
-    # Internal child entry point. The supervisor launches exactly this; users
-    # should keep using `ispy start` so port 5000 stays available while booting.
-    vision = subparsers.add_parser("_vision", help=argparse.SUPPRESS)
-    add_boot_arguments(vision)
 
     # level 0 turns the web ui off, so "ispy performance 4" needs to work
     # over ssh alone
@@ -184,119 +188,19 @@ def _run_env(args) -> int:
     return 2
 
 
-def _child_arguments(args) -> list[str]:
-    """Rebuild the boot flags for the supervisor-spawned `_vision` child."""
-    argv: list[str] = []
-    if getattr(args, "service", False):
-        argv.append("-s")
-    if getattr(args, "wait", False):
-        argv.append("-w")
-    if getattr(args, "web", False):
-        argv.append("--web")
-    replay = getattr(args, "replay", "") or ""
-    if replay:
-        argv.extend(["--replay", replay])
-        if getattr(args, "replay_cam", ""):
-            argv.extend(["--replay-cam", str(args.replay_cam)])
-        speed = getattr(args, "replay_speed", 1.0)
-        if speed != 1.0:
-            argv.extend(["--replay-speed", str(speed)])
-        if getattr(args, "replay_no_loop", False):
-            argv.append("--replay-no-loop")
-    return argv
+def _run_start(args) -> int:
+    """Boot first (`ispy-boot` flow), then supervisor -> `ispy-run` child.
 
-
-def _web_off_reason(config) -> str:
-    try:
-        from iSpy.core import performance
-
-        if performance.web_forced_on():
-            return ""
-        app_mode = config.get("app_mode", True)
-        if isinstance(app_mode, str):
-            if app_mode.strip().lower() in ("", "false", "0", "no", "off", "none"):
-                return "app_mode is disabled in the config"
-        elif app_mode is False:
-            return "app_mode is disabled in the config"
-        if not performance.get_profile().web_enabled:
-            profile = performance.get_profile()
-            return f"performance level {profile.level} ({profile.label}) has the web UI off"
-    except Exception:
-        pass
-    return "the web UI is disabled for this run"
-
-
-def _report_child(**fields) -> None:
-    try:
-        from iSpy.core.control_channel import update_service_state
-
-        # Never inherit a pid left by a previous run in Outputs/.
-        fields.setdefault("pid", os.getpid())
-        update_service_state(**fields)
-    except Exception:
-        pass
-
-
-def _run_vision(args) -> int:
-    """The old `ispy start` body, now run as the supervisor's child."""
-    # imported lazily: boot pulls in PIL/vision configuration code, and
-    # `ispy start` itself must stay cheap so it can own port 5000 immediately.
+    Delegates to iSpy.boot.boot._boot_then_run, which runs on_boot()
+    (setup checks, system validation and the boot unit tests - stopping
+    only on critical failures) and only then starts the process
+    supervisor with the runtime-only child arguments. The supervisor
+    spawns `ispy-run` (iSpy.core.game_loop); when the supervisor is
+    disabled the runtime runs inline in this process instead.
+    """
     from iSpy.boot import boot
 
-    _report_child(status="booting", phase="running boot sequence")
-    install_service = bool(args.service and not args.replay)
-    defer_key = None
-    if install_service:
-        # The foreground supervisor owns port 5000. Enable the unit for the
-        # next boot, but do not start a second supervisor that cannot bind.
-        from iSpy.boot.setup_service import DEFER_SERVICE_START_ENV
-
-        defer_key = DEFER_SERVICE_START_ENV
-        os.environ[defer_key] = "1"
-    try:
-        config = boot.on_boot(
-            install_service=install_service,
-            fresh=False,
-            wait=args.wait and not args.replay,
-            force_web=getattr(args, "web", False),
-        )
-    finally:
-        if defer_key is not None:
-            os.environ.pop(defer_key, None)
-
-    if args.replay:
-        boot._configure_replay(
-            config,
-            args.replay,
-            args.replay_cam,
-            args.replay_speed,
-            loop=not args.replay_no_loop,
-        )
-
-    try:
-        from iSpy.core import performance
-
-        web_enabled = performance.effective_app_mode(config)
-    except Exception:
-        web_enabled = True
-    _report_child(
-        status="booting",
-        phase="loading vision pipelines",
-        web_enabled=bool(web_enabled),
-        web_off_reason="" if web_enabled else _web_off_reason(config),
-    )
-
-    from iSpy.core.game_loop import main as game_loop_main
-
-    game_loop_main(config)
-
-    logging.shutdown()
-    sys.stdout.flush()
-    sys.stderr.flush()
-    # mirror boot.py's main(): hard-exit to dodge RKNN/OpenCV native-extension
-    # segfaults during interpreter teardown on ARM
-    os._exit(0)
-    return 0
+    return boot._boot_then_run(args, fresh=False)
 
 
 def _run_setup(args) -> int:
@@ -407,21 +311,10 @@ def main(argv=None) -> int:
     if args.command == "setup":
         return _run_setup(args)
 
-    if args.command == "_vision":
-        return _run_vision(args)
-
-    # start
-    from iSpy.supervisor.config import supervisor_disabled
-
-    if supervisor_disabled():
-        # CI/chroot/ISPY_NO_SUPERVISOR keeps the old single-process behavior
-        # and, importantly, never tries to bind port 5000 from setup scripts.
-        return _run_vision(args)
-
-    from iSpy.supervisor.process import run_supervisor
-
-    return run_supervisor(_child_arguments(args), autostart=True)
+    # start: boot first, then supervisor -> ispy-run child (inline runtime
+    # when the supervisor is disabled for CI/chroots/setup scripts).
+    return _run_start(args)
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

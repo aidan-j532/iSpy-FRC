@@ -15,12 +15,13 @@ function setup(fetch: Function, source = code) {
   const overlays: any[] = [];
   const body = {classList: classes(), appendChild(node: any) {overlays.push(node);}};
   const image = {src: 'http://localhost:5800/video/default_cam'};
+  const sidebar = {hidden: false};
   const window: any = {dispatchEvent() {}};
-  const context = {window, document: {body, createElement: () => {const node = {classList: classes(), setAttribute() {}, innerHTML: '', remove() {overlays.splice(overlays.indexOf(node), 1);}}; return node;}, querySelectorAll: (selector: string) => selector === '.conn-overlay' ? [...overlays] : [image]},
-    location: {href: 'http://localhost:5800/cameras', origin: 'http://localhost:5800'}, URL, Date, Event, AbortSignal, fetch,
+  const context = {window, document: {body, createElement: () => {const node = {classList: classes(), setAttribute() {}, innerHTML: '', remove() {overlays.splice(overlays.indexOf(node), 1);}}; return node;}, querySelectorAll: (selector: string) => selector === '.conn-overlay' ? [...overlays] : selector === '.sidebar-bottom' ? [sidebar] : [image]},
+    location: {href: 'http://localhost:5800/cameras', origin: 'http://localhost:5800'}, URL, Date, Event, CustomEvent, AbortSignal, fetch,
     setTimeout: (callback: Function) => {timers.set(++timerId, callback); return timerId;}, clearTimeout: (id: number) => timers.delete(id), showToast() {}};
   runInNewContext(source, context);
-  return {window, body, timers, image, overlays, async retry() {const [id, callback] = [...timers][0]; timers.delete(id); callback(); await flush();}};
+  return {window, body, timers, image, sidebar, overlays, async retry() {const [id, callback] = [...timers][0]; timers.delete(id); callback(); await flush();}};
 }
 
 test('the base template loads the handler called by its Restart button', () => {
@@ -31,6 +32,30 @@ test('the base template loads the handler called by its Restart button', () => {
   expect(template).toContain('onclick="restartISpy(this)"');
   const page = setup(() => new Promise(() => {}), scripts.length ? code : '');
   expect(typeof page.window.restartISpy).toBe('function');
+});
+
+test('detecting a supervisor hides the sidebar restart button', async () => {
+  const s = setup(async (url: string) => {
+    expect(url).toBe('/api/supervisor/detect');
+    return response({managed: true, detected: true});
+  });
+  await s.window.ispyDetectSupervisor();
+  expect(s.sidebar.hidden).toBe(true);
+  expect(s.window.ispySupervisorState.detected).toBe(true);
+});
+
+test('an unsupervised process keeps the sidebar restart button visible', async () => {
+  const s = setup(async () => response({managed: false, detected: false}));
+  await s.window.ispyDetectSupervisor();
+  expect(s.sidebar.hidden).toBe(false);
+  expect(s.window.ispySupervisorState.detected).toBe(false);
+});
+
+test('failed supervisor detection leaves sidebar visibility unchanged', async () => {
+  const s = setup(async () => response({error: 'Unavailable'}, false));
+  s.sidebar.hidden = true;
+  await expect(s.window.ispyDetectSupervisor()).rejects.toThrow('HTTP 503');
+  expect(s.sidebar.hidden).toBe(true);
 });
 
 test('a healthy tracker clears an overlay raised by another tracker', () => {

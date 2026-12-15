@@ -12,7 +12,7 @@ from iSpy import __version__
 from iSpy.core import performance
 from iSpy.core.control_channel import send_supervisor_command, update_service_state
 from iSpy.core.request_auth import remote_denied_message, restart_allowed
-from iSpy.supervisor.child import serve_flask, supervisor_enabled
+from iSpy.supervisor.child import serve_flask, supervisor_enabled, supervisor_running
 from iSpy.supervisor.config import allow_remote_restart
 from iSpy.supervisor.state import child_snapshot
 from iSpy.web.modules.dashboard import DashboardModule
@@ -146,6 +146,12 @@ class iSpyWebApp:
             self._supervisor_state,
             methods=["GET"],
         )
+        self.flask_app.add_url_rule(
+            "/api/supervisor/detect",
+            "api_supervisor_detect",
+            self._supervisor_detect,
+            methods=["GET"],
+        )
         for action in ("start", "stop", "restart"):
             self.flask_app.add_url_rule(
                 f"/api/supervisor/{action}",
@@ -164,6 +170,13 @@ class iSpyWebApp:
 
     def _supervisor_state(self):
         return jsonify(child_snapshot())
+
+    def _supervisor_detect(self):
+        state = child_snapshot()
+        state["detected"] = bool(state.get("managed")) and supervisor_running()
+        response = jsonify(state)
+        response.headers["Cache-Control"] = "no-store"
+        return response
 
     def _supervisor_action(self, action: str):
         if not self._supervisor_action_allowed():
@@ -202,6 +215,16 @@ class iSpyWebApp:
         origin = request.headers.get("Origin")
         if not request.is_json or (origin and origin.rstrip("/") != request.host_url.rstrip("/")):
             return jsonify(error="Restart requires a same-origin JSON request"), 403
+        if supervisor_running():
+            return (
+                jsonify(
+                    error=(
+                        "iSpy is managed by the process supervisor. "
+                        "Use the Supervisor controls in Settings."
+                    )
+                ),
+                409,
+            )
         vision = self.context.get("vision_instance")
         if vision is None:
             return jsonify(error="iSpy is still starting"), 503
@@ -259,7 +282,11 @@ class iSpyWebApp:
         self.start()
         host = os.environ.get("ISPY_WEB_HOST", host)
         port = int(os.environ.get("ISPY_WEB_PORT", port))
-        if supervisor_enabled():
+        # Detect (don't just trust the ISPY_SUPERVISOR env marker, which can
+        # be stale in an unsupervised ispy-run shell): only hand the port
+        # over when a supervisor actually answers PING on the control
+        # channel. A dead supervisor falls back to binding directly.
+        if supervisor_running():
             update_service_state(phase="serving web UI", web_enabled=True)
             serve_flask(self.flask_app, host=host, port=port)
             return

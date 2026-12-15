@@ -195,6 +195,20 @@ html[data-theme="dark"] .sidebar .brand .brand-logo-dark { display: inline-block
 }
 .sidebar-footer .footer-version { font-family: var(--mono); font-size: 0.68rem; }
 
+/* Shown only when no process supervisor manages this iSpy process. */
+.sidebar-bottom { margin-top: auto; padding-top: 18px; }
+.sidebar-bottom[hidden] { display: none; }
+.sidebar-bottom:not([hidden]) + .sidebar-theme { margin-top: 0; }
+.sidebar-restart {
+  display: flex; align-items: center; gap: 10px; width: 100%;
+  padding: 10px; border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--bg-surface); color: var(--text-dim); cursor: pointer;
+  font: inherit; font-size: 0.85rem; text-align: left;
+}
+.sidebar-restart:hover { color: var(--text); border-color: var(--accent); }
+.sidebar-restart:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.sidebar-restart svg { width: 16px; height: 16px; flex-shrink: 0; }
+
 /* Theme toggle in the sidebar */
 .sidebar-theme {
   display: flex; align-items: center; gap: 10px;
@@ -652,6 +666,28 @@ pre {
 .settings-msg:empty { display: none; }
 .settings-msg { font-size: 0.85rem; }
 .msg-ok { color: var(--ok); }
+.supervisor-meta {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 10px; margin: 0 0 16px;
+}
+.supervisor-meta > div {
+  background: var(--bg-surface); border: 1px solid var(--border);
+  border-radius: var(--radius-sm); padding: 10px 12px; min-width: 0;
+}
+.supervisor-meta dt {
+  color: var(--text-dim); font-size: 0.72rem; text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+.supervisor-meta dd { margin: 2px 0 0; font-size: 0.88rem; overflow-wrap: anywhere; }
+.supervisor-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.supervisor-log {
+  margin: 0; padding: 12px 14px; max-height: 280px; overflow: auto;
+  background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius);
+  font-family: var(--mono); font-size: 0.78rem; line-height: 1.45;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.supervisor-error { margin-top: 8px; }
+#supervisor-controls[hidden], #supervisor-not-detected[hidden], #supervisor-error[hidden] { display: none; }
 #tab-about .card > .settings-section { margin-bottom: 0; }
 #tab-about .form-row:last-child { margin-bottom: 0; }
 .about-me-body { display: flex; flex-direction: column; gap: 14px; }

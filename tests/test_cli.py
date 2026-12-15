@@ -1,5 +1,10 @@
 """Tests for `ispy` (iSpy/cli.py) - the wrapper the install scripts tell people
 to run.
+
+`ispy start` is boot-first: it runs the ispy-boot sequence (setup checks,
+validation, boot unit tests) via iSpy.boot.boot._boot_then_run, and only
+then starts the supervisor with runtime-only child arguments. The
+supervisor spawns `ispy-run` (iSpy.core.game_loop) as the vision child.
 """
 
 import os
@@ -13,94 +18,78 @@ from iSpy import cli
 
 
 class StartLaunchesSupervisorTests(unittest.TestCase):
-    def test_start_launches_the_supervisor_not_the_loop(self):
-        # "ispy start" owns port 5000 itself now, then launches `_vision` as a
-        # child. It must not import boot/torch in the supervisor process.
-        with mock.patch(
-            "iSpy.supervisor.config.supervisor_disabled", return_value=False
-        ):
-            with mock.patch(
-                "iSpy.supervisor.process.run_supervisor", return_value=0
-            ) as supervisor:
-                self.assertEqual(cli.main(["start"]), 0)
-        supervisor.assert_called_once_with([], autostart=True)
-
-    def test_service_flag_is_passed_to_the_child(self):
-        with mock.patch(
-            "iSpy.supervisor.config.supervisor_disabled", return_value=False
-        ):
-            with mock.patch(
-                "iSpy.supervisor.process.run_supervisor", return_value=0
-            ) as supervisor:
-                cli.main(["start", "--service"])
-        supervisor.assert_called_once_with(["-s"], autostart=True)
-
-    def test_replay_flags_are_passed_to_the_child(self):
-        with mock.patch(
-            "iSpy.supervisor.config.supervisor_disabled", return_value=False
-        ):
-            with mock.patch(
-                "iSpy.supervisor.process.run_supervisor", return_value=0
-            ) as supervisor:
-                cli.main(
-                    ["start", "--replay", "session", "--replay-speed", "2.0"]
-                )
-        supervisor.assert_called_once_with(
-            ["--replay", "session", "--replay-speed", "2.0"], autostart=True
-        )
-
-    def test_no_supervisor_falls_back_to_the_inline_vision_loop(self):
+    def _start(self, argv, *, disabled=False, boot_side_effect=None):
         loop = types.ModuleType("iSpy.core.game_loop")
         calls = []
-        loop.main = lambda config=None: calls.append(config)
-
+        loop.main = lambda config=None, dry=False: calls.append((config, dry))
         with mock.patch(
-            "iSpy.supervisor.config.supervisor_disabled", return_value=True
+            "iSpy.supervisor.config.supervisor_disabled", return_value=disabled
         ):
-            with mock.patch("iSpy.boot.boot.on_boot", return_value="CONFIG"):
-                with mock.patch.object(cli.os, "_exit"):
+            with mock.patch(
+                "iSpy.boot.boot.on_boot", return_value="CONFIG",
+                side_effect=boot_side_effect,
+            ) as boot_step:
+                with mock.patch(
+                    "iSpy.supervisor.process.run_supervisor", return_value=0
+                ) as supervisor:
                     with mock.patch(
                         "iSpy.core.control_channel.update_service_state"
                     ):
                         with mock.patch.dict(
                             sys.modules, {"iSpy.core.game_loop": loop}
                         ):
-                            cli.main(["start"])
-        self.assertEqual(calls, ["CONFIG"])
+                            result = cli.main(argv)
+        return result, boot_step, supervisor, calls
 
+    def test_start_boots_first_then_launches_the_supervisor_not_the_loop(self):
+        result, boot_step, supervisor, calls = self._start(["start"])
+        self.assertEqual(result, 0)
+        boot_step.assert_called_once()
+        self.assertFalse(boot_step.call_args.kwargs["fresh"])
+        supervisor.assert_called_once_with([], autostart=True)
+        self.assertEqual(calls, [], "inline loop must not run when supervised")
 
-class VisionChildTests(unittest.TestCase):
-    def _run_vision(self, argv):
+    def test_service_flag_is_a_boot_flag_not_forwarded_to_the_child(self):
+        # -s is consumed by the boot sequence (service install, deferred
+        # while the foreground supervisor owns port 5000); the runtime
+        # child only gets runtime flags.
+        _, boot_step, supervisor, _ = self._start(["start", "--service"])
+        self.assertTrue(boot_step.call_args.kwargs["install_service"])
+        supervisor.assert_called_once_with([], autostart=True)
+
+    def test_replay_flags_are_passed_to_the_runtime_child(self):
+        _, _, supervisor, _ = self._start(
+            ["start", "--replay", "session", "--replay-speed", "2.0"]
+        )
+        supervisor.assert_called_once_with(
+            ["--replay", "session", "--replay-speed", "2.0"], autostart=True
+        )
+
+    def test_dry_flag_is_passed_to_the_runtime_child(self):
+        _, _, supervisor, _ = self._start(["start", "--dry"])
+        supervisor.assert_called_once_with(["--dry"], autostart=True)
+
+    def test_no_supervisor_falls_back_to_the_inline_runtime_after_boot(self):
+        result, boot_step, supervisor, calls = self._start(
+            ["start"], disabled=True
+        )
+        self.assertEqual(result, 0)
+        self.assertTrue(boot_step.called)
+        supervisor.assert_not_called()
+        self.assertEqual(calls, [("CONFIG", False)])
+
+    def test_critical_boot_failure_stops_before_the_supervisor_starts(self):
+        result, _, supervisor, calls = self._start(
+            ["start"],
+            boot_side_effect=RuntimeError("System validation failed. Aborting boot."),
+        )
+        self.assertEqual(result, 1)
+        supervisor.assert_not_called()
+        self.assertEqual(calls, [])
+
+    def test_service_install_defers_the_systemd_start_during_boot(self):
         loop = types.ModuleType("iSpy.core.game_loop")
-        calls = []
-        loop.main = lambda config=None: calls.append(config)
-        exited = []
-        with mock.patch("iSpy.boot.boot.on_boot", return_value="CONFIG") as boot_step:
-            with mock.patch.object(cli.os, "_exit", side_effect=exited.append):
-                with mock.patch(
-                    "iSpy.core.control_channel.update_service_state"
-                ):
-                    with mock.patch.dict(
-                        sys.modules, {"iSpy.core.game_loop": loop}
-                    ):
-                        cli.main(argv)
-        return boot_step, calls, exited
-
-    def test_vision_runs_the_loop(self):
-        _, calls, _ = self._run_vision(["_vision"])
-        self.assertEqual(calls, ["CONFIG"], "vision never ran")
-
-    def test_the_boot_config_is_handed_to_the_loop(self):
-        _, calls, _ = self._run_vision(["_vision"])
-        self.assertEqual(calls, ["CONFIG"])
-
-    def test_the_process_exits_hard_after_the_loop_returns(self):
-        _, _, exited = self._run_vision(["_vision"])
-        self.assertEqual(exited, [0])
-
-    def test_service_install_defers_the_systemd_start(self):
-        loop = types.ModuleType("iSpy.core.game_loop")
-        loop.main = lambda config=None: None
+        loop.main = lambda config=None, dry=False: None
         seen = []
 
         def fake_boot(**kwargs):
@@ -110,18 +99,64 @@ class VisionChildTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("ISPY_DEFER_SERVICE_START", None)
             with mock.patch(
-                "iSpy.boot.boot.on_boot", side_effect=fake_boot
+                "iSpy.supervisor.config.supervisor_disabled", return_value=True
             ):
-                with mock.patch.object(cli.os, "_exit"):
+                with mock.patch(
+                    "iSpy.boot.boot.on_boot", side_effect=fake_boot
+                ):
                     with mock.patch(
                         "iSpy.core.control_channel.update_service_state"
                     ):
                         with mock.patch.dict(
                             sys.modules, {"iSpy.core.game_loop": loop}
                         ):
-                            cli.main(["_vision", "--service"])
+                            cli.main(["start", "--service"])
             self.assertNotIn("ISPY_DEFER_SERVICE_START", os.environ)
         self.assertEqual(seen, ["1"])
+
+
+class BootMainTests(unittest.TestCase):
+    """`ispy-boot` (iSpy/boot/boot.py:main) owns boot -> supervisor -> ispy-run."""
+
+    def _boot_main(self, argv):
+        from iSpy.boot import boot as boot_module
+
+        with mock.patch(
+            "iSpy.supervisor.config.supervisor_disabled", return_value=False
+        ):
+            with mock.patch(
+                "iSpy.boot.boot.on_boot", return_value="CONFIG"
+            ) as boot_step:
+                with mock.patch(
+                    "iSpy.supervisor.process.run_supervisor", return_value=0
+                ) as supervisor:
+                    with mock.patch(
+                        "iSpy.core.control_channel.update_service_state"
+                    ):
+                        result = boot_module.main(argv)
+        return result, boot_step, supervisor
+
+    def test_plain_boot_starts_the_supervisor_after_boot(self):
+        result, boot_step, supervisor = self._boot_main([])
+        self.assertEqual(result, 0)
+        self.assertFalse(boot_step.call_args.kwargs["fresh"])
+        supervisor.assert_called_once_with([], autostart=True)
+
+    def test_fresh_boot_is_setup_only_and_starts_no_supervisor(self):
+        # Installers/image builders run `ispy-boot -f` inline and expect it
+        # to finish setup and exit.
+        result, boot_step, supervisor = self._boot_main(["-f"])
+        self.assertEqual(result, 0)
+        self.assertTrue(boot_step.call_args.kwargs["fresh"])
+        supervisor.assert_not_called()
+
+    def test_boot_forwards_only_runtime_flags_to_the_child(self):
+        _, _, supervisor = self._boot_main(
+            ["--replay", "session", "--dry", "-w"]
+        )
+        supervisor.assert_called_once_with(
+            ["--dry", "--replay", "session"], autostart=True
+        )
 
 
 class SetupTests(unittest.TestCase):
@@ -197,9 +232,17 @@ class ParserTests(unittest.TestCase):
         self.assertFalse(args.command == "setup")
         self.assertFalse(args.wait)
 
-    def test_game_loop_is_not_imported_at_module_scope(self):
+    def test_vision_child_command_is_gone(self):
+        # The supervisor now spawns `ispy-run` (iSpy.core.game_loop)
+        # directly; there is no hidden boot+run child subcommand.
+        with self.assertRaises(SystemExit):
+            cli._build_parser().parse_args(["_vision"])
+
+    def test_game_loop_is_not_imported_by_the_cli(self):
         # importing iSpy.core.game_loop configures logging and pulls in the
-        # whole vision stack (torch and all), which "ispy start" has no use for
+        # whole vision stack, which the `ispy` control surface must keep
+        # out of the boot/supervisor process. `ispy start` delegates to
+        # iSpy.boot.boot._boot_then_run instead.
         import ast
 
         source = Path(cli.__file__).read_text(encoding="utf-8")
@@ -211,7 +254,7 @@ class ParserTests(unittest.TestCase):
             elif isinstance(node, ast.ImportFrom):
                 module_level.append(node.module or "")
         self.assertNotIn("iSpy.core.game_loop", module_level)
-        self.assertIn("from iSpy.core.game_loop import main as game_loop_main", source)
+        self.assertNotIn("from iSpy.core.game_loop import", source)
 
 
 if __name__ == "__main__":

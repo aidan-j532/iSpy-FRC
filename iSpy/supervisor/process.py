@@ -76,6 +76,7 @@ class Supervisor:
                 "START": self.request_start,
                 "STOP": self.request_stop,
                 "RESTART": self.request_restart,
+                "PING": lambda: None,
             },
             state_updater=update_supervisor_state,
         )
@@ -341,11 +342,14 @@ class Supervisor:
         if self.control_server.port:
             env["ISPY_SUPERVISOR_CONTROL_PORT"] = str(self.control_server.port)
         python = self.python or _resolve_python()
+        # The child is the runtime vision process (`ispy-run`). Boot,
+        # validation and unit tests already ran in the boot process before
+        # the supervisor started; child_args carries only runtime flags
+        # (--web/--dry/--replay...), rebuilt by runtime_child_arguments().
         cmd = self.child_command or [
             python,
             "-m",
-            "iSpy.cli",
-            "_vision",
+            "iSpy.core.game_loop",
             *self.child_args,
         ]
         self.state = "booting"

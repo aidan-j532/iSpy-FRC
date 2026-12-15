@@ -2207,5 +2207,28 @@ class TestHSVDetectionPipeline(unittest.TestCase):
         payload = response.get_json()
         self.assertEqual(payload["hsv"], [15, 255, 255])
 
+# Boot-critical regressions: a failure here means a core runtime path (detection,
+# pose, model metadata, configuration, tracking selection, offline policy,
+# performance profiles, or validation itself) is unsafe to start. Every other
+# test class is treated as non-critical: `run_unit_tests()` logs its failures
+# and still lets boot proceed to the supervisor.
+CRITICAL_TEST_CLASSES = (
+    TestBoxResults,
+    TestGenericYoloModelSelection,
+    TestModelMetadata,
+    TestPosePtRegression,
+    TestValidateSystemRegression,
+    TestObjectDetectionFillMissingConfigRegression,
+    TestSelectionState,
+    TestCalibrationGating,
+    TestOfflineNetworkPolicy,
+    TestOfflineGate,
+    TestGameModeOfflineOverride,
+    TestPerformanceProfiles,
+)
+for _critical_test_class in CRITICAL_TEST_CLASSES:
+    _critical_test_class.critical = True
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -16,6 +16,7 @@ COMMANDS = (
     "RESTART",
     "STOP",
     "START",
+    "PING",
 )
 
 _STATE_RELATIVE = Path("Outputs") / "service_state.json"

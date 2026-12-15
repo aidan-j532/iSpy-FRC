@@ -4,6 +4,8 @@ import logging
 import sys
 import os
 
+from iSpy.boot.args import add_runtime_arguments, runtime_child_arguments
+
 os.environ.setdefault("OPENCV_LOG_LEVEL", "ERROR")
 
 def _configure_quiet_logging() -> None:
@@ -69,32 +71,161 @@ def _init_performance_level(config) -> None:
             "Could not resolve the performance profile - running at Full Features."
         )
 
-def main(config=None, dry=False):
-    if config is None:
-        parser = argparse.ArgumentParser(description="iSpy vision loop")
-        parser.add_argument(
-            "--dry",
-            action="store_true",
-            help="Run with no vision pipelines - web UI only, for testing the web UI.",
+
+def _web_off_reason(config) -> str:
+    try:
+        from iSpy.core import performance
+
+        if performance.web_forced_on():
+            return ""
+        app_mode = config.get("app_mode", True)
+        if isinstance(app_mode, str):
+            if app_mode.strip().lower() in ("", "false", "0", "no", "off", "none"):
+                return "app_mode is disabled in the config"
+        elif app_mode is False:
+            return "app_mode is disabled in the config"
+        if not performance.get_profile().web_enabled:
+            profile = performance.get_profile()
+            return f"performance level {profile.level} ({profile.label}) has the web UI off"
+    except Exception:
+        pass
+    return "the web UI is disabled for this run"
+
+
+def _apply_runtime_options(
+    config,
+    *,
+    dry: bool,
+    web: bool,
+    replay: str,
+    replay_cam: str,
+    replay_speed: float,
+    replay_loop: bool,
+) -> None:
+    if web or dry:
+        os.environ["ISPY_FORCE_WEB"] = "1"
+    if replay:
+        # Runtime replay is applied in-memory to the loaded config so it can
+        # never overwrite the real camera setup; boot already validated the
+        # saved config before handing off to the supervisor.
+        from iSpy.boot.boot import _configure_replay
+
+        _configure_replay(
+            config,
+            replay,
+            replay_cam,
+            replay_speed,
+            loop=replay_loop,
         )
-        args = parser.parse_args()
+    _init_offline_mode(config)
+    _init_performance_level(config)
+
+
+def _report_runtime_start(config) -> None:
+    """Publish the runtime's booting phase/web state for the supervisor page."""
+    try:
+        from iSpy.core import performance
+        from iSpy.core.control_channel import update_service_state
+
+        web_enabled = bool(performance.effective_app_mode(config))
+        update_service_state(
+            status="booting",
+            phase="loading vision pipelines",
+            pid=os.getpid(),
+            web_enabled=web_enabled,
+            web_off_reason="" if web_enabled else _web_off_reason(config),
+        )
+    except Exception:
+        logger.debug("Could not publish runtime startup state", exc_info=True)
+
+
+def main(
+    config=None,
+    dry=False,
+    *,
+    web=False,
+    replay="",
+    replay_cam="",
+    replay_speed=1.0,
+    replay_loop=True,
+    argv=None,
+):
+    """Run the vision loop (``ispy-run``).
+
+    This is the runtime entry point only: boot checks and unit tests are the
+    job of ``ispy-boot`` (or ``ispy start``), not this process.
+    """
+    # The argv a self-restart must re-exec with. When invoked as `ispy-run`
+    # (or as the supervisor's child) this is exactly the runtime flags we
+    # were started with; when boot handed us a config inline, sys.argv
+    # belongs to `ispy-boot`/`ispy start` (boot flags the runtime parser
+    # would reject), so rebuild the runtime flags from our kwargs instead.
+    restart_argv = list(argv) if argv is not None else None
+    if config is None:
+        parser = argparse.ArgumentParser(
+            prog="ispy-run", description="iSpy runtime vision loop"
+        )
+        add_runtime_arguments(parser)
+        args = parser.parse_args(argv)
         dry = dry or args.dry
+        web = web or args.web
+        if args.replay:
+            replay = args.replay
+            replay_cam = args.replay_cam
+            replay_speed = args.replay_speed
+            replay_loop = not args.replay_no_loop
+        if restart_argv is None:
+            restart_argv = runtime_child_arguments(args)
 
         config_path = Path.cwd() / "Config" / "config.json"
         logger.info(f"Using config file: {config_path}")
 
         config = iSpyConfig(str(config_path))
-    _init_offline_mode(config)
-    _init_performance_level(config)
-    if dry:
-        os.environ.setdefault("ISPY_FORCE_WEB", "1")
+    elif restart_argv is None:
+        restart_argv = []
+        if web:
+            restart_argv.append("--web")
+        if dry:
+            restart_argv.append("--dry")
+        if replay:
+            restart_argv.extend(["--replay", replay])
+            if replay_cam:
+                restart_argv.extend(["--replay-cam", replay_cam])
+            if replay_speed != 1.0:
+                restart_argv.extend(["--replay-speed", str(replay_speed)])
+            if not replay_loop:
+                restart_argv.append("--replay-no-loop")
+
+    _apply_runtime_options(
+        config,
+        dry=dry,
+        web=web,
+        replay=replay,
+        replay_cam=replay_cam,
+        replay_speed=replay_speed,
+        replay_loop=replay_loop,
+    )
+    _report_runtime_start(config)
     vision = iSpy(config, dry=dry)
     vision.run()
     if vision.restart_requested is True:
+        from iSpy.supervisor.child import supervisor_running
+
+        if supervisor_running():
+            # The supervisor owns restarts of a managed child. Ask it to
+            # respawn us instead of replacing this process behind its back.
+            from iSpy.core.control_channel import send_supervisor_command
+
+            ok, _detail = send_supervisor_command("RESTART")
+            if ok:
+                return
         logging.shutdown()
         sys.stdout.flush()
         sys.stderr.flush()
-        os.execv(sys.executable, [sys.executable, "-m", "iSpy.core.game_loop"])
+        os.execv(
+            sys.executable,
+            [sys.executable, "-m", "iSpy.core.game_loop", *restart_argv],
+        )
 
 if __name__ == "__main__":
     main()

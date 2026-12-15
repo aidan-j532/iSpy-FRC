@@ -14,8 +14,8 @@ If a command says there is no config even though you can see one in another fold
 
 | Command | What it does |
 | --- | --- |
-| `ispy-boot` | Checks the existing setup, creates missing folders, prepares default models and validates the system. It does not start the live vision loop. |
-| `ispy-run` | Loads `Config/config.json` from the current directory and starts the camera pipelines and web UI. |
+| `ispy-boot` | Runs the boot sequence: checks the existing setup, creates missing folders, prepares default models, validates the system and runs the built-in unit tests. Unless it is a setup-only fresh boot (`-f`), it then starts the process supervisor, which runs the vision process. It stops only on a critical failure (for example a critical unit test); non-critical test failures are logged and boot continues. |
+| `ispy-run` | The runtime vision process only: loads `Config/config.json` from the current directory and starts the camera pipelines and web UI. It runs no boot checks or unit tests. Normally the supervisor starts it for you; run it directly only for an unsupervised foreground run. |
 | `ispy` | Provides `setup` for destructive fresh setup and `start` for normal supervised operation. |
 | `ispy-bench` | Benchmarks model/backend performance on the current machine. |
 | `ispy-stats` | Compares model outputs and reports detection/performance statistics. |
@@ -38,7 +38,7 @@ ispy start
 
 `ispy setup` always performs a fresh setup. It deletes generated state in the current project, including config, models, outputs, and active dataset files, before recreating defaults. Back up anything you need; do not use it as a normal restart or troubleshooting step.
 
-For an existing setup, use `ispy start` to start vision under the process supervisor. `ispy-run` remains available for a direct, unsupervised vision process. Running `ispy-boot` without `-f` prepares and validates the existing setup, but exits without starting the camera loop.
+For an existing setup, use `ispy start` (or plain `ispy-boot`) to run the boot sequence and then start vision under the process supervisor. The supervisor owns the dashboard port, restarts the vision process if it crashes, and can be detected and controlled from the web UI (Settings → Supervisor); while it is in charge, the sidebar's self-restart button is hidden because restarts go through the supervisor instead. `ispy-run` remains available for a direct, unsupervised vision process with no boot checks.
 
 ## `ispy-boot` options
 
@@ -46,7 +46,7 @@ For an existing setup, use `ispy start` to start vision under the process superv
 ispy-boot [-f] [-s] [-w]
 ```
 
-- `-f`, `--fresh`: delete generated state and create a new default setup. Destructive; see the warning above.
+- `-f`, `--fresh`: delete generated state and create a new default setup, then exit without starting the supervisor or vision loop. Destructive; see the warning above. This setup-only form is what installers and image builders run.
 - `-s`, `--service`: install and start the background service. This is intended for supported Linux service setups.
 - `-w`, `--wait`: wait for configured camera pipelines to become ready before boot completes. This can take a while if a camera or model is unavailable.
 
@@ -63,9 +63,9 @@ ispy setup
 ispy start
 ```
 
-`ispy setup` runs a fresh boot and exits after setup; it does not start the vision loop. Because fresh boot removes generated state, only use it when you intend to rebuild the setup and have backed up anything you need. `ispy start` runs normal boot checks against the existing config, then starts the supervisor and vision process. Both accept the boot options `-s` and `-w`.
+`ispy setup` runs a fresh boot and exits after setup; it does not start the vision loop. Because fresh boot removes generated state, only use it when you intend to rebuild the setup and have backed up anything you need. `ispy start` is the same boot-first flow as `ispy-boot`: it runs the normal boot checks and unit tests against the existing config (stopping only on critical failures), then starts the supervisor, which spawns the `ispy-run` vision process. Both accept the boot options `-s` and `-w`, plus the runtime options `--web`, `--dry`, and `--replay...`, which are forwarded to the vision process.
 
-For a direct, unsupervised run, use `ispy-boot -f` once on a new install, then use `ispy-run`. For normal operation, prefer `ispy setup` once and `ispy start` afterwards.
+For a direct, unsupervised run, use `ispy-boot -f` once on a new install (or set `ISPY_NO_SUPERVISOR=1`), then use `ispy-run`. For normal operation, prefer `ispy setup` once and `ispy start` afterwards.
 
 ## Service commands on Linux
 

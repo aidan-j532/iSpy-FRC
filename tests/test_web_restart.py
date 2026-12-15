@@ -42,6 +42,14 @@ class TestWebRestart(unittest.TestCase):
         self.vision.replay_mode = True
         self.assertEqual(self.client.post("/api/restart", json={}).status_code, 409)
 
+    def test_supervised_process_uses_supervisor_controls_not_self_restart(self):
+        with patch("iSpy.web.Backend.WebApp.supervisor_running", return_value=True):
+            response = self.client.post("/api/restart", json={})
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("Supervisor", response.json["error"])
+        self.assertFalse(self.web._restart_pending)
+        self.vision.request_restart.assert_not_called()
+
     def test_runtime_identity_is_not_cacheable(self):
         response = self.client.get("/api/runtime")
         self.assertEqual(response.json, {"runtime_id": "before", "restarting": False})

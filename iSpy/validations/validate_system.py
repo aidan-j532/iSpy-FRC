@@ -54,7 +54,34 @@ def validate_config_files() -> None:
 
 _unit_tests_running = False
 
+
+def is_critical_test(case) -> bool:
+    """Classify a unit-test failure as boot-critical or non-critical.
+
+    Tests opt in to being critical with a ``critical = True`` attribute on the
+    test class (or test method). Discovery/loader failures and fixture-level
+    errors (``setUpClass``/``tearDownClass``) are always critical because the
+    suite could not run as intended. Everything else is logged and allowed to
+    continue so a broken optional feature never blocks vision from starting.
+    """
+    import unittest
+
+    cls = type(case)
+    if cls.__name__ == "_FailedTest" or not isinstance(case, unittest.TestCase):
+        return True
+    if getattr(case, "critical", False):
+        return True
+    method = getattr(case, getattr(case, "_testMethodName", ""), None)
+    return bool(getattr(method, "critical", False))
+
+
 def run_unit_tests() -> bool:
+    """Run the built-in boot tests.
+
+    Returns False only for critical failures (or a test-runner/discovery
+    failure). Non-critical failures are logged with their details and do not
+    stop boot validation.
+    """
     global _unit_tests_running
     if _unit_tests_running:
         logger.debug("run_unit_tests re-entered - skipping nested run.")
@@ -67,8 +94,9 @@ def run_unit_tests() -> bool:
     if str(repo_root) not in sys.path:
         sys.path.insert(0, str(repo_root))
 
-    import unittest
     import logging
+    import traceback
+    import unittest
 
     from iSpy.core import network_policy
 
@@ -81,15 +109,20 @@ def run_unit_tests() -> bool:
 
     logging.disable(logging.ERROR)
     network_policy.set_offline(False)
+    result = None
+    discovery_error = None
     try:
-        loader = unittest.TestLoader()
-        suite = loader.discover(
-            start_dir=str(Path(__file__).parent),
-            pattern="unit_tests.py",
-        )
-        with open(os.devnull, "w") as devnull:
-            runner = unittest.TextTestRunner(verbosity=0, stream=devnull)
-            result = runner.run(suite)
+        try:
+            loader = unittest.TestLoader()
+            suite = loader.discover(
+                start_dir=str(Path(__file__).parent),
+                pattern="unit_tests.py",
+            )
+            with open(os.devnull, "w") as devnull:
+                runner = unittest.TextTestRunner(verbosity=0, stream=devnull)
+                result = runner.run(suite)
+        except Exception:
+            discovery_error = traceback.format_exc()
     finally:
         network_policy.set_offline(False)
         if was_offline:
@@ -97,18 +130,46 @@ def run_unit_tests() -> bool:
         logging.disable(logging.NOTSET)
         _unit_tests_running = False
 
-    failed = len(result.failures) + len(result.errors)
+    if discovery_error is not None:
+        logger.error(
+            "Critical unit test discovery/runner failure - boot cannot continue:\n%s",
+            discovery_error,
+        )
+        return False
+
+    failures = list(result.failures) + list(result.errors)
+    critical_failures = []
+    noncritical_failures = []
+    for case, detail in failures:
+        if is_critical_test(case):
+            critical_failures.append((case, detail))
+        else:
+            noncritical_failures.append((case, detail))
+
+    failed = len(failures)
     skipped = len(result.skipped)
     passed = result.testsRun - failed - skipped
     logger.info(
-        "Unit tests: %d passed, %d failed%s.",
+        "Unit tests: %d passed, %d failed (%d critical, %d non-critical)%s.",
         passed,
         failed,
+        len(critical_failures),
+        len(noncritical_failures),
         f", {skipped} skipped" if skipped else "",
     )
-    for case, _ in result.failures + result.errors:
-        logger.warning("  failed: %s", case.id())
-    return result.wasSuccessful()
+    for case, detail in noncritical_failures:
+        logger.warning(
+            "Non-critical unit test failed (continuing boot): %s\n%s",
+            case.id(),
+            detail.rstrip(),
+        )
+    for case, detail in critical_failures:
+        logger.error(
+            "Critical unit test failed (stopping boot): %s\n%s",
+            case.id(),
+            detail.rstrip(),
+        )
+    return not critical_failures
 
 def get_addon_setting(
     config: dict, addon_type: str, addon_name: str, key: str, default=None
