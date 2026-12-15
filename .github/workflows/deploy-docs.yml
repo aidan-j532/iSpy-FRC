@@ -8,7 +8,6 @@ on:
     paths:
       - 'iSpy-Docs/**'
       - '.github/workflows/deploy-docs.yml'
-  workflow_dispatch:
 
 permissions:
   contents: read
