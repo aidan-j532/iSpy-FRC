@@ -1,0 +1,96 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag to create on the selected branch's latest commit (e.g. v3.0.0)
+        required: true
+        type: string
+      title:
+        description: Release title (defaults to the tag)
+        type: string
+      prerelease:
+        description: Mark as a prerelease
+        type: boolean
+        default: false
+      include_image:
+        description: Build and attach the Orange Pi image
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+
+jobs:
+  check-tag:
+    name: Check tag is available
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write # draft releases are only visible with write access
+    steps:
+      - name: Check tag and release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          if [[ "$TAG" == -* ]] || ! git check-ref-format "refs/tags/$TAG"; then
+            echo "::error::'$TAG' is not a valid tag name."
+            exit 1
+          fi
+          tags="$(gh api --paginate "repos/$GH_REPO/git/matching-refs/tags/" --jq '.[].ref')"
+          if grep -Fxq "refs/tags/$TAG" <<< "$tags"; then
+            echo "::error::Tag '$TAG' already exists."
+            exit 1
+          fi
+          releases="$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[].tag_name')"
+          if grep -Fxq -- "$TAG" <<< "$releases"; then
+            echo "::error::A release (possibly a draft) already uses tag '$TAG'."
+            exit 1
+          fi
+
+  installers:
+    needs: check-tag
+    uses: ./.github/workflows/desktop-installers.yml
+
+  image:
+    needs: check-tag
+    if: inputs.include_image
+    uses: ./.github/workflows/build-image.yml
+
+  draft-release:
+    name: Create tag and draft release
+    needs: [installers, image]
+    # Still run when the image was deliberately skipped, but not if a build failed.
+    if: ${{ !failure() && !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: assets
+          merge-multiple: true
+      - name: Create tag and draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag }}
+          TITLE: ${{ inputs.title || inputs.tag }}
+          PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          # GitHub does not create a draft's tag until it is published, so create
+          # it here, on the same commit that was built. If the release step then
+          # fails, remove the tag so the workflow can be run again.
+          gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA" --silent
+          if ! gh release create "$TAG" assets/* --draft --verify-tag \
+            --title "$TITLE" --generate-notes --prerelease="$PRERELEASE"; then
+            gh api --method DELETE "repos/$GH_REPO/git/refs/tags/$TAG"
+            exit 1
+          fi
