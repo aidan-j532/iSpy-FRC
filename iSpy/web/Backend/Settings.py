@@ -23,6 +23,7 @@ _RESTART_REQUIRED_KEYS = {
     "offline_mode",
     "performance_level",
     "allow_remote_restart",
+    "rollback.enabled",
 }
 
 def _detect_gpu_count() -> int:
@@ -63,18 +64,6 @@ class SettingsModule(WebModule):
             "/api/settings/compare",
             "api_settings_compare",
             self._compare,
-            methods=["POST"],
-        )
-        flask_app.add_url_rule(
-            "/api/settings/snapshot",
-            "api_settings_snapshot",
-            self._snapshot,
-            methods=["POST"],
-        )
-        flask_app.add_url_rule(
-            "/api/settings/restore",
-            "api_settings_restore",
-            self._restore,
             methods=["POST"],
         )
         flask_app.add_url_rule(
@@ -243,33 +232,6 @@ class SettingsModule(WebModule):
                 "this one, then come back automatically."
             ),
         )
-
-    def _snapshot(self):
-        from iSpy.web.Backend.save_store import write
-
-        config = self.context["config"]
-        write("config_snapshot", {"config": config.config, "taken": True})
-        return jsonify(success=True)
-
-    def _restore(self):
-        from iSpy.web.Backend.save_store import read, write
-
-        snap = read("config_snapshot")
-        if not snap or not snap.get("taken"):
-            return jsonify(
-                error="No snapshot available (already used, or none was taken)"
-            ), 404
-        config = self.context["config"]
-        config.config = snap["config"]
-        from iSpy.config.iSpyConfig import ensure_camera_entries_ready
-
-        ensure_camera_entries_ready(config.config.get("camera_configs", {}))
-        config._rebuild_camera_configs()
-        config.save()
-        write(
-            "config_snapshot", {"config": None, "taken": False}
-        )  # one-shot: consume it
-        return jsonify(success=True, config=config.config)
 
     def _post(self):
         try:

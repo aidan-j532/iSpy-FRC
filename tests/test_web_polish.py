@@ -340,6 +340,17 @@ class TestSharedWarningAndCodeEditors(unittest.TestCase):
         self.assertIn('const hasAction = typeof opts.onClose === "function";', self.BASE)
         self.assertIn("if (hasAction) {\n            cancelBtn = document.createElement(\"button\");", self.BASE)
 
+    def test_settings_save_is_explicit_and_hidden_until_needed(self):
+        self.assertNotIn("autoSave", self.SETTINGS)
+        self.assertNotIn("startTutorial", self.SETTINGS)
+        self.assertIn('unsaved-only" id="settings-save-btn"', self.SETTINGS)
+        self.assertIn('unsaved-only" id="settings-discard-btn"', self.SETTINGS)
+        self.assertNotIn("restoreSnapshot", self.SETTINGS)
+        self.assertIn(
+            ".settings-actions:not(.unsaved) .unsaved-only { display: none; }", self.CSS
+        )
+        self.assertIn('window.addEventListener("beforeunload"', self.SETTINGS)
+
     def test_raw_gate_uses_the_shared_confirm_dialog(self):
         gate_start = self.SETTINGS.index("function onContinueClick()")
         gate = self.SETTINGS[gate_start : gate_start + 900]

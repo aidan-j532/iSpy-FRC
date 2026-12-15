@@ -124,6 +124,12 @@ class ConfigValidationTests(SettingsApiTestCase):
                     self.assertEqual(self.config.config, before)
                     self.assertEqual(self.path.read_bytes(), on_disk)
 
+    def test_recording_switch_keeps_other_rollback_settings(self):
+        expected = {**self.config.config["rollback"], "enabled": False}
+        response = self.save({"rollback": {"enabled": False}})
+        self.assertTrue(response.json["needs_restart"])
+        self.assertEqual(json.loads(self.path.read_text())["rollback"], expected)
+
     def test_non_object_config_is_rejected(self):
         for data in ([], 5, "text", None):
             with self.subTest(data=data):

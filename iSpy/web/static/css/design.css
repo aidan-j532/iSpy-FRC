@@ -639,7 +639,17 @@ pre {
 }
 .perf-desc strong { color: var(--text); }
 .perf-desc ul { margin: 6px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 2px; }
-.settings-actions { display: flex; align-items: center; gap: 12px; margin-top: 16px; margin-bottom: 20px; }
+/* Stays at the top of the page, centered beside the sidebar, while scrolling. */
+.settings-actions {
+  position: fixed; top: 16px; left: 224px; right: 0; z-index: 100;
+  width: fit-content; max-width: calc(100vw - 256px); margin: 0 auto;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px;
+  padding: 10px 16px; background: var(--bg-elevated);
+  border: 2px solid var(--accent); border-radius: var(--radius); box-shadow: var(--shadow-lg);
+}
+.settings-actions:not(.unsaved) .unsaved-only { display: none; }
+.settings-actions:not(.unsaved):has(.settings-msg:empty) { display: none; }
+.settings-msg:empty { display: none; }
 .settings-msg { font-size: 0.85rem; }
 .msg-ok { color: var(--ok); }
 #tab-about .card > .settings-section { margin-bottom: 0; }
@@ -1157,6 +1167,8 @@ body.connection-lost {
 
 @media (max-width: 768px) {
   .sidebar { width: 72px; min-width: 72px; padding: 16px 4px; align-items: center; }
+  /* At the top it would cover the settings tabs. */
+  .settings-actions { top: auto; bottom: 16px; left: 72px; max-width: calc(100vw - 88px); }
   .sidebar .brand { padding: 0; justify-content: center; margin-bottom: 16px; }
   .sidebar .brand span { display: none; }
   .nav-group { width: 100%; align-items: center; }
