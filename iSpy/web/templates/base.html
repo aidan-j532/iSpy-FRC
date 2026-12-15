@@ -421,32 +421,6 @@
       }
 
 
-      (function () {
-        let el = null;
-        const reasons = new Set();
-
-        function ensure() {
-          if (!el) {
-            el = document.createElement("div");
-            el.className = "conn-overlay";
-            el.setAttribute("role", "alert");
-
-            el.innerHTML = `
-                <div class="conn-overlay-content">
-                    <img class="conn-overlay-icon" src="{{ loading_icon_src }}" alt="" />
-                    <div class="conn-overlay-title">Connection Lost</div>
-                    <div class="conn-overlay-subtitle">
-                        Reconnecting<span class="loading-dots">
-                            <span>.</span><span>.</span><span>.</span>
-                        </span>
-                    </div>
-                </div>
-            `;
-            document.body.appendChild(el);
-          }
-          return el;
-        }
-
         window.ispyDottedTextHTML = function (text) {
           text = String(text || "");
           if (!/\.\.\.$/.test(text)) return null;
@@ -459,52 +433,16 @@
           );
         };
 
-        function setText(title, subtitle) {
-          if (!title && !subtitle) return;
-          const box = ensure();
-          const titleEl = box.querySelector(".conn-overlay-title");
-          const subEl = box.querySelector(".conn-overlay-subtitle");
-          if (title && titleEl) titleEl.textContent = title;
-          if (subtitle && subEl) {
-            const dotted = window.ispyDottedTextHTML(subtitle);
-            if (dotted) subEl.innerHTML = dotted;
-            else subEl.textContent = subtitle;
-          }
-        }
-
-        window.connLost = function (title, subtitle, reason) {
-          reason = reason || "generic";
-          reasons.add(reason);
-          setText(title, subtitle);
-          document.body.classList.add("connection-lost");
-          ensure().classList.add("visible");
-        };
-
-        window.connOk = function (reason) {
-          reason = reason || "generic";
-          reasons.delete(reason);
-          if (reasons.size === 0 && el) {
-            el.classList.remove("visible");
-            document.body.classList.remove("connection-lost");
-          }
-        };
-
-        window.connTracker = function (threshold) {
-          threshold = threshold || 2;
-          let fails = 0;
-          return {
-            fail: function () {
-              if (++fails >= threshold) window.connLost();
-            },
-            ok: function () {
-              if (fails > 0) {
-                fails = 0;
-                window.connOk();
-              }
-            },
-          };
-        };
-      })();
+    </script>
+    <template id="connection-overlay-template">
+      <div class="conn-overlay-content">
+        <img class="conn-overlay-icon" src="{{ loading_icon_src }}" alt="" />
+        <div class="conn-overlay-title">Connection Lost</div>
+        <div class="conn-overlay-subtitle">Reconnecting<span class="loading-dots"><span>.</span><span>.</span><span>.</span></span></div>
+      </div>
+    </template>
+    <script src="{{ url_for('static', filename='js/connection.js') }}"></script>
+    <script>
 
       (function () {
         let unhealthy = false;
