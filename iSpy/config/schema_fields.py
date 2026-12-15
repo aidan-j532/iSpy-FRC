@@ -1,6 +1,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 CORE_ARTIFACT_TYPES = frozenset({"model", "source", "browse"})
@@ -114,6 +115,79 @@ def value_is_blank(value: Any, defn: dict | None = None) -> bool:
     if stype == "range":
         return not isinstance(value, (list, tuple)) or len(value) != 2
     return False
+
+def _is_number(value: Any) -> bool:
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )
+
+def schema_value_error(value: Any, defn: dict) -> str | None:
+    """Explain why a stored value doesn't fit its schema field, or return None.
+
+    Unlike the form handlers this never coerces: it checks values that are
+    about to be written to the config exactly as given. Field types it doesn't
+    know (a custom add-on's, for example) are accepted.
+    """
+    if value is None and defn.get("nullable"):
+        return None
+    stype = defn.get("type")
+    if stype == "number":
+        if not _is_number(value):
+            return "must be a number"
+        if "min" in defn and value < defn["min"]:
+            return f"must be at least {defn['min']}"
+        if "max" in defn and value > defn["max"]:
+            return f"must be at most {defn['max']}"
+    elif stype == "toggle":
+        if not isinstance(value, bool):
+            return "must be true or false"
+    elif stype in ("text", "browse"):
+        if not isinstance(value, str):
+            return "must be text"
+    elif stype == "select":
+        options = defn.get("options")
+        # Compare bool-ness too: in Python, True == 1.
+        if options and not any(
+            value == option and isinstance(value, bool) == isinstance(option, bool)
+            for option in options
+        ):
+            return "must be one of: " + ", ".join(str(option) for option in options)
+    elif stype == "source":
+        if not isinstance(value, str) and not (
+            isinstance(value, int) and not isinstance(value, bool) and value >= 0
+        ):
+            return "must be a device number, path or URL"
+    elif stype == "model":
+        # Anything else is silently replaced by the default model on load.
+        if not isinstance(value, dict) and not value_is_blank(value, defn):
+            return "must be an object with a file_path"
+    elif stype == "range":
+        if (
+            not isinstance(value, list)
+            or len(value) != 2
+            or not all(_is_number(part) for part in value)
+        ):
+            return "must be a list of two numbers"
+        low, high = defn.get("min", 0), defn.get("max", 255)
+        if not all(low <= part <= high for part in value):
+            return f"must be between {low} and {high}"
+        if value[0] > value[1] and not defn.get("wrap"):
+            return "must have its low end first"
+    elif stype == "list":
+        if not isinstance(value, list):
+            return "must be a list"
+        fields = defn.get("fields") or {}
+        for index, row in enumerate(value, start=1):
+            if not isinstance(row, dict):
+                return f"row {index} must be an object"
+            for key, field in fields.items():
+                if key in row:
+                    error = schema_value_error(row[key], field)
+                    if error:
+                        return f"row {index} '{key}' {error}"
+    return None
 
 def setting_is_complete(
     schema: dict, key: str, settings: dict | None = None

@@ -3,6 +3,7 @@ import logging
 
 from flask import jsonify, render_template, request
 from iSpy.web.Backend.WebModule import WebModule
+from iSpy.web.Backend.config_validation import new_config_problems
 from iSpy.validations.recommendations import get_structured_recommendations
 
 logger = logging.getLogger(__name__)
@@ -33,6 +34,16 @@ def _detect_gpu_count() -> int:
         return 0
     except Exception:
         return 0
+
+def _reject_invalid(config_data, config):
+    """A 400 response if the config doesn't match the schemas, else None.
+
+    Must run before the live config is touched: merging is not atomic.
+    """
+    problems = new_config_problems(config_data, config)
+    if not problems:
+        return None
+    return jsonify(error="; ".join(problems), problems=problems), 400
 
 class SettingsModule(WebModule):
     plugin_name = "settings"
@@ -175,6 +186,9 @@ class SettingsModule(WebModule):
             if not isinstance(data, dict) or "camera_configs" not in data:
                 return jsonify(error="Not an iSpy config export (missing camera_configs)"), 400
             config = self.context["config"]
+            rejected = _reject_invalid(data, config)
+            if rejected:
+                return rejected
             from iSpy.vision.onnx_options import validate_onnx_settings
 
             validate_onnx_settings({**config.config, **data})
@@ -262,7 +276,10 @@ class SettingsModule(WebModule):
             data = request.get_json(force=True)
             config = self.context["config"]
 
-            config_data = data.get("config", data)
+            config_data = data.get("config", data) if isinstance(data, dict) else data
+            rejected = _reject_invalid(config_data, config)
+            if rejected:
+                return rejected
             from iSpy.vision.onnx_options import validate_onnx_settings
 
             validate_onnx_settings({**config.config, **config_data})

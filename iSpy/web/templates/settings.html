@@ -642,8 +642,10 @@ block head %}
   <div id="raw-gate" class="card">
     <p id="raw-warn">
       <strong>Advanced feature.</strong> Editing raw JSON can break your config
-      if done incorrectly. A single restore point is saved automatically before
-      your first edit in this session.
+      if done incorrectly. Edits that don't match the config format are not
+      saved, but a valid value can still be wrong for your robot. A single
+      restore point is saved automatically before your first edit in this
+      session.
     </p>
 
     <button id="continue-risky" class="btn" onclick="onContinueClick()">
@@ -656,6 +658,11 @@ block head %}
       <button onclick="restoreSnapshot()" id="restore-btn">
         Restore last snapshot
       </button>
+    </div>
+
+    <div id="raw-problems" class="msg-error text-sm" role="alert" hidden>
+      <strong>Not saved. Your running config has not changed.</strong>
+      <ul></ul>
     </div>
 
     <textarea id="cfg" class="raw-editor"></textarea>
@@ -836,6 +843,7 @@ block head %}
     if (j.success) {
       configData = j.config;
       setRawValue(JSON.stringify(configData, null, 2));
+      showRawProblems([]);
       showToast("Restored", "success");
     } else showToast(j.error || "No snapshot available", "error");
   }
@@ -1061,8 +1069,24 @@ block head %}
     }
   }
 
+  function showRawProblems(problems) {
+    const box = document.getElementById("raw-problems");
+
+    box.hidden = !problems.length;
+
+    box.querySelector("ul").replaceChildren(
+      ...problems.map((text) => {
+        const item = document.createElement("li");
+        item.textContent = text;
+        return item;
+      }),
+    );
+  }
+
   async function saveSettings() {
     const msg = document.getElementById("msg");
+
+    showRawProblems([]);
 
     const tabRaw = document.getElementById("tab-raw");
 
@@ -1074,9 +1098,11 @@ block head %}
       try {
         data = JSON.parse(getRawValue());
       } catch (e) {
-        msg.textContent = "Invalid JSON: " + e.message;
+        msg.textContent = "Not saved: invalid JSON";
 
         msg.className = "settings-msg msg-error";
+
+        showRawProblems([e.message]);
 
         return;
       }
@@ -1121,7 +1147,13 @@ block head %}
 
         showToast("Settings saved", "success");
       } else {
-        msg.textContent = "Error: " + (j.error || "Unknown error");
+        const rawProblems = tabRaw.style.display ? [] : j.problems || [];
+
+        showRawProblems(rawProblems);
+
+        msg.textContent = rawProblems.length
+          ? "Not saved: fix the problems listed above the editor"
+          : "Error: " + (j.error || "Unknown error");
 
         msg.className = "settings-msg msg-error";
       }

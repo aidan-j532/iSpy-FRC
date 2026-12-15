@@ -55,6 +55,7 @@ Do not copy these into `Config/` as JSON config files. They are separate stores 
 A few behaviors follow from that design:
 
 - A malformed file is a hard failure. The loader raises an error and boot stops. It does not quietly regenerate the file. `boot -f` is the explicit way to start over.
+- The web app checks changes before applying them. Saving from Settings (including the raw JSON editor) or importing a config is refused if a value has the wrong type, is out of range, or names an unknown camera type, pipeline, or add-on. The page lists what to fix, and the running config and the file stay as they were. Unknown setting names are still accepted. Editing the file by hand skips this check.
 - A UTF-8 BOM is tolerated. Notepad and some Windows editors add one, and the loader strips it.
 - Writes are atomic. The app writes a temporary file in the same directory, flushes it, then replaces the real file. A power cut during a save should leave either the old file or the new one, not a half-written file.
 - The file is rewritten with four-space indentation. Custom formatting and comments are lost, and JSON does not support comments anyway.
