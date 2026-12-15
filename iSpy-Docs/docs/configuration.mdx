@@ -42,7 +42,6 @@ Some settings that look like config live under `Save/`. They are written by the 
 | File | Contents |
 | --- | --- |
 | `Save/camera_profiles.json` | Camera entries remembered by hardware ID after a camera disappears or is removed. Used to refill settings when the device is re-added. |
-| `Save/config_snapshot.json` | One-shot snapshot taken from Settings. Restoring consumes it. |
 | `Save/game_mode_armed.json` | Marker used by the Game Mode button. |
 | `Save/raw_json_unlocked.json` | Remembers that the raw JSON editor was unlocked. |
 
@@ -55,6 +54,7 @@ Do not copy these into `Config/` as JSON config files. They are separate stores 
 A few behaviors follow from that design:
 
 - A malformed file is a hard failure. The loader raises an error and boot stops. It does not quietly regenerate the file. `boot -f` is the explicit way to start over.
+- The web app checks changes before applying them. Saving from Settings (including the raw JSON editor) or importing a config is refused if a value has the wrong type, is out of range, or names an unknown camera type, pipeline, or add-on. The page lists what to fix, and the running config and the file stay as they were. Unknown setting names are still accepted. Editing the file by hand skips this check.
 - A UTF-8 BOM is tolerated. Notepad and some Windows editors add one, and the loader strips it.
 - Writes are atomic. The app writes a temporary file in the same directory, flushes it, then replaces the real file. A power cut during a save should leave either the old file or the new one, not a half-written file.
 - The file is rewritten with four-space indentation. Custom formatting and comments are lost, and JSON does not support comments anyway.
@@ -62,7 +62,7 @@ A few behaviors follow from that design:
 
 ### Which changes need a restart
 
-The settings API marks these paths as restart-required: `unit`, `debug_mode`, `frame_sync`, `log_level`, `metrics`, `plugins`, `camera_configs`, `device`, and `num_gpus`.
+The settings API marks these paths as restart-required: `unit`, `debug_mode`, `frame_sync`, `log_level`, `metrics`, `plugins`, `camera_configs`, `device`, `num_gpus`, and `rollback.enabled`.
 
 In practice, most pipeline and camera values are read when the camera object is constructed, so they also need a restart even if the UI does not label them. That includes models, confidence thresholds, calibration, mount geometry, and pipeline settings. A restart here means stopping and starting the vision process, not reloading the browser tab.
 

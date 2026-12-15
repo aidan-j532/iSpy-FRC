@@ -54,6 +54,7 @@ class TestSettingsPageKeys(unittest.TestCase):
             "allow_remote_restart",
             "onnx_backend",
             "onnx_cpu_threads",
+            "rollback.enabled",
         }
         self.assertTrue(
             set(data_keys(SETTINGS_HTML)) <= valid, data_keys(SETTINGS_HTML)

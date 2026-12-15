@@ -27,27 +27,18 @@ block head %}
   </button>
 </div>
 
-<div class="settings-actions">
-  <button class="btn btn-ok" id="settings-save-btn" onclick="saveSettings()">
+<div class="settings-actions" id="settings-actions">
+  <strong class="unsaved-only">You have unsaved changes</strong>
+
+  <button class="btn btn-ok unsaved-only" id="settings-save-btn" onclick="saveSettings()">
     Save Settings
   </button>
-  <button class="btn btn-ok" onclick="startTutorial()">
-    Show tutorial
+
+  <button class="btn btn-secondary unsaved-only" id="settings-discard-btn" onclick="discardChanges()">
+    Discard
   </button>
 
   <span id="msg" class="settings-msg"></span>
-</div>
-
-<div
-  class="settings-auto-note"
-  style="
-    display: none;
-    color: var(--text-muted);
-    font-size: 0.78rem;
-    margin-top: 4px;
-  "
->
-  Auto-saving&hellip;
 </div>
 
 <div id="tab-general" class="settings-tab-content">
@@ -126,7 +117,13 @@ block head %}
   <div class="settings-section">
     <h3>Performance</h3>
     <div class="form-row">
-      <span class="form-label">ONNX backend</span>
+      <span class="form-label">ONNX backend<button
+          type="button"
+          class="help-tip"
+          id="onnx-backend-help"
+          data-help="CoreML may take longer on its first start, and some operations may still run on CPU."
+          aria-label="More information"
+        >?</button></span>
       <select class="form-input" data-key="onnx_backend" data-restart="true">
         <option value="auto">Automatic</option>
         <option value="cpu">CPU</option>
@@ -135,12 +132,15 @@ block head %}
       <span class="restart-badge" style="display:none">restart required</span>
     </div>
     <div class="form-row">
-      <span class="form-label">ONNX CPU threads</span>
+      <span class="form-label">ONNX CPU threads<button
+          type="button"
+          class="help-tip"
+          data-help="CPU threads per ONNX camera model, including CPU fallback when CoreML is selected. 0 = automatic. Applies after a restart."
+          aria-label="More information"
+        >?</button></span>
       <input class="form-input" type="number" data-key="onnx_cpu_threads" data-restart="true" min="0" max="256" step="1" placeholder="0" />
       <span class="restart-badge" style="display:none">restart required</span>
     </div>
-    <p class="text-dim text-sm">0 = automatic. A positive number sets CPU threads per ONNX camera model, including CPU fallback when CoreML is selected. Save, then use Restart iSpy in the sidebar. CoreML may take longer on its first start, and some operations may still run on CPU.</p>
-    <p id="onnx-runtime-status" class="text-dim text-sm" role="status"></p>
 
     <div class="form-row">
       <span class="form-label"
@@ -160,12 +160,6 @@ block head %}
         min="0"
         placeholder="0"
       />
-
-      <span
-        id="max-fps-note"
-        class="text-dim"
-        style="margin-left: 8px; font-size: 0.8rem"
-      ></span>
     </div>
   </div>
 </div>
@@ -227,6 +221,24 @@ block head %}
         <input type="checkbox" role="switch" data-key="debug_mode" aria-label="Debug Mode" />
         <span class="slider"></span>
       </label>
+    </div>
+
+    <div class="form-row">
+      <span class="form-label"
+        >Rollback Recording<button
+          type="button"
+          class="help-tip"
+          data-help="Records every run so you can watch it back on the Rollback page. This is the same setting as Record on that page. The Max FPS performance profile turns recording off regardless."
+          aria-label="More information"
+        >?</button></span
+      >
+
+      <label class="switch">
+        <input type="checkbox" role="switch" data-key="rollback.enabled" data-restart="true" aria-label="Rollback Recording" />
+        <span class="slider"></span>
+      </label>
+
+      <span class="restart-badge" style="display: none">restart required</span>
     </div>
 
     <div class="form-row">
@@ -365,18 +377,6 @@ block head %}
       <span class="text-dim" id="restart-ispy-status" style="margin-left: 8px"></span>
     </div>
   </div>
-
-  <!-- <div class="settings-section">
-    <h3>Help</h3>
-
-    <div class="form-row">
-      <span class="form-label">First-run tutorial</span>
-
-      <button class="btn btn-ok" onclick="startTutorial()">
-        Show tutorial
-      </button>
-    </div>
-  </div> -->
 </div>
 
 <div id="tab-about" class="settings-tab-content" style="display: none">
@@ -642,8 +642,8 @@ block head %}
   <div id="raw-gate" class="card">
     <p id="raw-warn">
       <strong>Advanced feature.</strong> Editing raw JSON can break your config
-      if done incorrectly. A single restore point is saved automatically before
-      your first edit in this session.
+      if done incorrectly. Edits that don't match the config format are not
+      saved, but a valid value can still be wrong for your robot.
     </p>
 
     <button id="continue-risky" class="btn" onclick="onContinueClick()">
@@ -651,11 +651,10 @@ block head %}
     </button>
   </div>
 
-  <div id="raw-editor-wrap" class="card" style="display: none">
-    <div class="controls-bar">
-      <button onclick="restoreSnapshot()" id="restore-btn">
-        Restore last snapshot
-      </button>
+  <div id="raw-editor-wrap" style="display: none">
+    <div id="raw-problems" class="msg-error text-sm" role="alert" hidden>
+      <strong>Not saved. Your running config has not changed.</strong>
+      <ul></ul>
     </div>
 
     <textarea id="cfg" class="raw-editor"></textarea>
@@ -677,6 +676,7 @@ block head %}
     "admin",
     "offline_mode",
     "allow_remote_restart",
+    "enabled", // rollback.enabled
   ]);
 
   let rawEditor = null;
@@ -722,8 +722,9 @@ block head %}
 
     // Keep the original textarea value in sync so the existing save path and
     // anything else reading #cfg keep working.
-    rawEditor.on("change", () => {
+    rawEditor.on("change", (_, change) => {
       el.value = rawEditor.getValue();
+      if (change.origin !== "setValue") onSettingsEdited();
     });
 
     document.addEventListener("ispy:theme", (event) => {
@@ -777,7 +778,6 @@ block head %}
   function openRawEditor() {
     rawOpened = true;
     sessionStorage.setItem("raw.opened", "1");
-    snapshotBeforeFirstEdit();
     document.getElementById("raw-gate").style.display = "none";
     document.getElementById("raw-editor-wrap").style.display = "";
     refreshRawEditor();
@@ -801,47 +801,16 @@ block head %}
     showConfirmDialog({
       header: "Open the raw JSON editor?",
       description:
-        "Editing raw JSON can break your config if done incorrectly. A " +
-        "restore point is saved automatically before your first edit in " +
-        "this session.",
+        "Nothing changes until you save, and edits that don't match the " +
+        "config format are refused. A valid value can still be wrong for " +
+        "your robot.",
       continueMessage: "Continue (Risky)",
       onClose: open,
     });
   }
 
-  let snapshotTaken = false;
-
-  async function snapshotBeforeFirstEdit() {
-    if (snapshotTaken) return;
-
-    snapshotTaken = true;
-
-    await fetch("/api/settings/snapshot", { method: "POST" });
-
-    document.getElementById("restore-btn").disabled = false;
-  }
-
-  async function restoreSnapshot() {
-    if (
-      !confirm(
-        "Restore the pre-edit snapshot? This overwrites your current raw JSON edits and can only be used once.",
-      )
-    )
-      return;
-
-    const r = await fetch("/api/settings/restore", { method: "POST" });
-
-    const j = await r.json();
-
-    if (j.success) {
-      configData = j.config;
-      setRawValue(JSON.stringify(configData, null, 2));
-      showToast("Restored", "success");
-    } else showToast(j.error || "No snapshot available", "error");
-  }
-
   async function checkRestartNeeded() {
-    const { data } = collectFormValues();
+    const data = collectFormValues();
 
     try {
       const r = await fetch("/api/settings/compare", {
@@ -879,74 +848,86 @@ block head %}
     }
   }
 
-  document.querySelectorAll("[data-key]").forEach((el) => {
-    el.addEventListener("change", checkRestartNeeded);
+  // What the page showed when it last matched the server. Null until loaded.
+  let savedForm = null;
 
-    el.addEventListener("change", autoSave);
+  let savedRaw = null;
+
+  function markSaved() {
+    savedForm = new Map();
+
+    document
+      .querySelectorAll("[data-key]")
+      .forEach((el) => savedForm.set(el, formValue(el)));
+
+    savedRaw = getRawValue();
+
+    document.getElementById("msg").textContent = "";
+
+    showRawProblems([]);
+
+    updateSaveButton();
+  }
+
+  function changedFields() {
+    if (!savedForm) return [];
+
+    return [...savedForm.keys()].filter(
+      (el) => formValue(el) !== savedForm.get(el),
+    );
+  }
+
+  function rawIsChanged() {
+    return savedRaw !== null && getRawValue() !== savedRaw;
+  }
+
+  function hasUnsavedChanges() {
+    return rawIsChanged() || changedFields().length > 0;
+  }
+
+  function updateSaveButton() {
+    const onAbout = document.getElementById("tab-about").style.display !== "none";
+
+    document
+      .getElementById("settings-actions")
+      .classList.toggle("unsaved", hasUnsavedChanges() && !onAbout);
+  }
+
+  function onSettingsEdited() {
+    document.getElementById("msg").textContent = "";
+
+    updateSaveButton();
+  }
+
+  document.querySelectorAll("[data-key]").forEach((el) => {
+    el.addEventListener("input", onSettingsEdited);
+
+    el.addEventListener("change", checkRestartNeeded);
   });
 
-  let autoSaveTimer = null;
+  // Covers the plain textarea when CodeMirror isn't available.
+  rawEditorElement().addEventListener("input", onSettingsEdited);
 
-  function autoSave() {
-    const note = document.querySelector(".settings-auto-note");
+  window.addEventListener("beforeunload", (event) => {
+    if (hasUnsavedChanges()) event.preventDefault();
+  });
 
-    if (note) note.style.display = "";
+  function formValue(el) {
+    const val = parseValue(el);
 
-    clearTimeout(autoSaveTimer);
-
-    autoSaveTimer = setTimeout(async () => {
-      const { data, restartKeys } = collectFormValues();
-
-      try {
-        const r = await fetch("/api/settings", {
-          method: "POST",
-
-          headers: { "Content-Type": "application/json" },
-
-          body: JSON.stringify({ config: data, restart_keys: restartKeys }),
-        });
-
-        const j = await r.json();
-
-        if (r.ok) {
-          showToast("Settings saved", "success");
-
-          if (j.needs_restart) {
-            showToast("Restart required to apply some changes", "info");
-          }
-        } else {
-          showToast(j.error || "Save failed", "error");
-        }
-      } catch (e) {
-        showToast("Save failed", "error");
-      }
-
-      if (note) note.style.display = "none";
-    }, 400);
+    return BOOL_KEYS.has(el.dataset.key.split(".").pop())
+      ? val === true || val === "true"
+      : val;
   }
 
   function collectFormValues() {
     const data = {};
 
-    const restartKeys = [];
+    document
+      .querySelectorAll("[data-key]")
+      .forEach((el) => setNestedValue(data, el.dataset.key, formValue(el)));
 
-    document.querySelectorAll("[data-key]").forEach((el) => {
-      const key = el.dataset.key;
-
-      let val = parseValue(el);
-
-      if (BOOL_KEYS.has(key.split(".").pop())) {
-        val = val === true || val === "true";
-      }
-
-      setNestedValue(data, key, val);
-
-      if (el.dataset.restart) {
-        restartKeys.push(key);
-      }
-    });
-
-    return { data, restartKeys };
+    return data;
   }
 
   function setNestedValue(obj, path, value) {
@@ -1038,9 +1019,7 @@ block head %}
 
     if (btn) btn.classList.add("active");
 
-    const saveBtn = document.getElementById("settings-save-btn");
-
-    if (saveBtn) saveBtn.style.display = name === "about" ? "none" : "";
+    updateSaveButton();
 
     // About is reached from the sidebar, so keep the URL and highlighted
     // sidebar item in step with whichever settings view is on screen.
@@ -1061,32 +1040,80 @@ block head %}
     }
   }
 
+  function showRawProblems(problems) {
+    const box = document.getElementById("raw-problems");
+
+    box.hidden = !problems.length;
+
+    box.querySelector("ul").replaceChildren(
+      ...problems.map((text) => {
+        const item = document.createElement("li");
+        item.textContent = text;
+        return item;
+      }),
+    );
+  }
+
+  async function discardChanges() {
+    try {
+      await load();
+    } catch (e) {
+      showToast("Couldn't reload the saved settings", "error");
+    }
+  }
+
   async function saveSettings() {
     const msg = document.getElementById("msg");
 
-    const tabRaw = document.getElementById("tab-raw");
+    const saveBtn = document.getElementById("settings-save-btn");
 
-    let data;
+    const onRawTab = document.getElementById("tab-raw").style.display !== "none";
 
-    let restartKeys = [];
+    const rawChanged = rawIsChanged();
 
-    if (!tabRaw.style.display || tabRaw.style.display === "") {
+    const fields = changedFields();
+
+    const showError = (text) => {
+      msg.textContent = text;
+
+      msg.className = "settings-msg msg-error";
+    };
+
+    const rawHint = onRawTab
+      ? "fix the problems listed above the editor"
+      : "fix the problems listed on the Raw JSON tab";
+
+    showRawProblems([]);
+
+    // Only send what changed, so saving one tab can't put back old values over
+    // an edit made in another.
+    let data = {};
+
+    if (rawChanged) {
       try {
         data = JSON.parse(getRawValue());
       } catch (e) {
-        msg.textContent = "Invalid JSON: " + e.message;
+        showError("Not saved: " + rawHint);
 
-        msg.className = "settings-msg msg-error";
+        showRawProblems([e.message]);
 
         return;
       }
-    } else {
-      const result = collectFormValues();
-
-      data = result.data;
-
-      restartKeys = result.restartKeys;
     }
+
+    if (data && typeof data === "object") {
+      fields.forEach((el) =>
+        setNestedValue(data, el.dataset.key, formValue(el)),
+      );
+    }
+
+    const restartKeys = fields
+      .filter((el) => el.dataset.restart)
+      .map((el) => el.dataset.key);
+
+    saveBtn.disabled = true;
+
+    setSettingsLocked(true);
 
     try {
       const r = await fetch("/api/settings", {
@@ -1099,36 +1126,44 @@ block head %}
 
       const j = await r.json();
 
-      if (r.ok) {
-        msg.textContent = j.needs_restart
-          ? "Saved. Restart required to apply changes."
-          : "Saved successfully.";
+      if (!r.ok) {
+        const problems = rawChanged ? j.problems || [] : [];
 
-        msg.className = j.needs_restart
-          ? "settings-msg msg-warn"
-          : "settings-msg msg-ok";
+        showRawProblems(problems);
 
+        showError(
+          problems.length
+            ? "Not saved: " + rawHint
+            : "Not saved: " + (j.error || "Unknown error"),
+        );
+
+        return;
+      }
+
+      if (data.unit && data.unit !== configData.unit) {
         const unitWarn = document.getElementById("unit-warning");
 
-        if (data.unit && data.unit !== j.old_unit) {
-          unitWarn.textContent =
-            "Unit changed - you must update how your code processes measurements";
+        unitWarn.textContent =
+          "Unit changed - you must update how your code processes measurements";
 
-          setTimeout(() => (unitWarn.textContent = ""), 8000);
-        }
-
-        updateFrameSyncNote(data.frame_sync);
-
-        showToast("Settings saved", "success");
-      } else {
-        msg.textContent = "Error: " + (j.error || "Unknown error");
-
-        msg.className = "settings-msg msg-error";
+        setTimeout(() => (unitWarn.textContent = ""), 8000);
       }
-    } catch (e) {
-      msg.textContent = "Save failed: " + e.message;
 
-      msg.className = "settings-msg msg-error";
+      await load();
+
+      msg.textContent = j.needs_restart
+        ? "Saved. Restart required to apply changes."
+        : "";
+
+      msg.className = "settings-msg msg-warn";
+
+      showToast("Settings saved", "success");
+    } catch (e) {
+      showError("Save failed: " + e.message);
+    } finally {
+      saveBtn.disabled = false;
+
+      setSettingsLocked(false);
     }
   }
 
@@ -1162,7 +1197,25 @@ block head %}
     } catch (_) {}
   }
 
+  // Loading replaces every value on the page, so edits made meanwhile would be
+  // lost without a trace. Keep the tabs read-only until it's done.
+  function setSettingsLocked(locked) {
+    document
+      .querySelectorAll(".settings-tab-content")
+      .forEach((el) => (el.inert = locked));
+  }
+
   async function load() {
+    setSettingsLocked(true);
+
+    try {
+      await loadSettings();
+    } finally {
+      setSettingsLocked(false);
+    }
+  }
+
+  async function loadSettings() {
     const data = await fetch("/api/settings").then((r) => r.json());
 
     await populateUnitSelect();
@@ -1177,20 +1230,14 @@ block head %}
 
     syncRawTabState();
 
-    // If the editor was already open from a previous page visit, make sure a
-    // restore point exists for this session's edits.
-    if (rawOpened) snapshotBeforeFirstEdit();
-
     loadFormValues();
+
+    markSaved();
 
     updateFrameSyncNote(
       configData.frame_sync !== undefined
         ? configData.frame_sync
         : defaultsData.frame_sync,
-    );
-
-    updateMaxFpsNote(
-      configData.max_fps !== undefined ? configData.max_fps : defaultsData.max_fps,
     );
 
     fetch("/api/version")
@@ -1277,17 +1324,6 @@ block head %}
     return v === true || v === "true";
   }
 
-  function updateMaxFpsNote(value) {
-    const note = document.getElementById("max-fps-note");
-
-    if (!note || value === undefined || value === null) return;
-
-    const n = Number(value);
-
-    note.textContent =
-      !(n > 0) ? "0 = uncapped" : "Detection loop capped at " + n + " FPS";
-  }
-
   function updateFrameSyncNote(value) {
     const note = document.getElementById("frame-sync-note");
 
@@ -1312,13 +1348,12 @@ block head %}
 
   async function importConfig(file) {
     if (!file) return;
-    if (!confirm('Import this config? A one-time snapshot of your current settings is saved first.')) {
+    if (!confirm('Import this config? It replaces your current settings and can\'t be undone. Export them first if you want a copy.')) {
       document.getElementById('import-config-input').value = '';
       return;
     }
     try {
       const data = JSON.parse(await file.text());
-      await fetch('/api/settings/snapshot', { method: 'POST' }); // reuses existing restore-once safety net
       const r = await fetch('/api/settings/import', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1399,8 +1434,8 @@ block head %}
     }
   }
 
-  // not a [data-key] field on purpose, the 400ms auto-save would persist
-  // level 0 before any warning could be read. talks to /api/performance instead
+  // not a [data-key] field on purpose: it saves by itself through
+  // /api/performance, which makes the user confirm level 0 first
   const perfState = {
     level: 4, // running level (what the process is doing right now)
     configured: 4, // level saved into config.json (runs after restart)
@@ -1462,8 +1497,12 @@ block head %}
       try {
         const cur = JSON.parse(getRawValue());
         if (cur && typeof cur === "object") {
+          const rawWasChanged = rawIsChanged();
           cur.performance_level = level;
           setRawValue(JSON.stringify(cur, null, 2));
+          // the level itself is already saved
+          if (!rawWasChanged) savedRaw = getRawValue();
+          updateSaveButton();
         }
       } catch (e) {}
       renderPerfDesc(level);
@@ -1575,18 +1614,21 @@ block head %}
   syncThemeToggle();
 
   async function loadOnnxRuntime() {
-    const target = document.getElementById('onnx-runtime-status');
+    const help = document.getElementById('onnx-backend-help');
+    const base = help.dataset.baseHelp ??= help.dataset.help;
+    let text;
     try {
       const response = await fetch('/api/settings/onnx', {cache: 'no-store'});
       if (!response.ok) throw new Error('Unavailable');
       const status = await response.json();
       const names = {CoreMLExecutionProvider: 'CoreML', CPUExecutionProvider: 'CPU'};
       const sessions = status.sessions.map(session => `${session.name}: ${session.providers.map(p => names[p] || p).join(' → ')} · ${session.cpu_threads} CPU threads`);
-      target.textContent = sessions.length ? `Active runtime — ${sessions.join('; ')}` : 'No ONNX camera model is active.';
-      if (!status.available_providers.includes('CoreMLExecutionProvider')) target.textContent += ' CoreML is unavailable in the installed runtime; selecting it will use CPU.';
+      text = sessions.length ? `Active runtime — ${sessions.join('; ')}` : 'No ONNX camera model is active.';
+      if (!status.available_providers.includes('CoreMLExecutionProvider')) text += ' CoreML is unavailable in the installed runtime; selecting it will use CPU.';
     } catch (_) {
-      target.textContent = 'Runtime status unavailable.';
+      text = 'Runtime status unavailable.';
     }
+    help.dataset.help = `${base} ${text}`;
   }
   loadOnnxRuntime();
   window.addEventListener('ispy:reconnected', loadOnnxRuntime);

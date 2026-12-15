@@ -3,6 +3,7 @@ import logging
 
 from flask import jsonify, render_template, request
 from iSpy.web.Backend.WebModule import WebModule
+from iSpy.web.Backend.config_validation import new_config_problems
 from iSpy.validations.recommendations import get_structured_recommendations
 
 logger = logging.getLogger(__name__)
@@ -22,6 +23,7 @@ _RESTART_REQUIRED_KEYS = {
     "offline_mode",
     "performance_level",
     "allow_remote_restart",
+    "rollback.enabled",
 }
 
 def _detect_gpu_count() -> int:
@@ -33,6 +35,16 @@ def _detect_gpu_count() -> int:
         return 0
     except Exception:
         return 0
+
+def _reject_invalid(config_data, config):
+    """A 400 response if the config doesn't match the schemas, else None.
+
+    Must run before the live config is touched: merging is not atomic.
+    """
+    problems = new_config_problems(config_data, config)
+    if not problems:
+        return None
+    return jsonify(error="; ".join(problems), problems=problems), 400
 
 class SettingsModule(WebModule):
     plugin_name = "settings"
@@ -52,18 +64,6 @@ class SettingsModule(WebModule):
             "/api/settings/compare",
             "api_settings_compare",
             self._compare,
-            methods=["POST"],
-        )
-        flask_app.add_url_rule(
-            "/api/settings/snapshot",
-            "api_settings_snapshot",
-            self._snapshot,
-            methods=["POST"],
-        )
-        flask_app.add_url_rule(
-            "/api/settings/restore",
-            "api_settings_restore",
-            self._restore,
             methods=["POST"],
         )
         flask_app.add_url_rule(
@@ -175,6 +175,9 @@ class SettingsModule(WebModule):
             if not isinstance(data, dict) or "camera_configs" not in data:
                 return jsonify(error="Not an iSpy config export (missing camera_configs)"), 400
             config = self.context["config"]
+            rejected = _reject_invalid(data, config)
+            if rejected:
+                return rejected
             from iSpy.vision.onnx_options import validate_onnx_settings
 
             validate_onnx_settings({**config.config, **data})
@@ -230,39 +233,15 @@ class SettingsModule(WebModule):
             ),
         )
 
-    def _snapshot(self):
-        from iSpy.web.Backend.save_store import write
-
-        config = self.context["config"]
-        write("config_snapshot", {"config": config.config, "taken": True})
-        return jsonify(success=True)
-
-    def _restore(self):
-        from iSpy.web.Backend.save_store import read, write
-
-        snap = read("config_snapshot")
-        if not snap or not snap.get("taken"):
-            return jsonify(
-                error="No snapshot available (already used, or none was taken)"
-            ), 404
-        config = self.context["config"]
-        config.config = snap["config"]
-        from iSpy.config.iSpyConfig import ensure_camera_entries_ready
-
-        ensure_camera_entries_ready(config.config.get("camera_configs", {}))
-        config._rebuild_camera_configs()
-        config.save()
-        write(
-            "config_snapshot", {"config": None, "taken": False}
-        )  # one-shot: consume it
-        return jsonify(success=True, config=config.config)
-
     def _post(self):
         try:
             data = request.get_json(force=True)
             config = self.context["config"]
 
-            config_data = data.get("config", data)
+            config_data = data.get("config", data) if isinstance(data, dict) else data
+            rejected = _reject_invalid(config_data, config)
+            if rejected:
+                return rejected
             from iSpy.vision.onnx_options import validate_onnx_settings
 
             validate_onnx_settings({**config.config, **config_data})
