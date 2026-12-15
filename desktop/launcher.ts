@@ -6,12 +6,10 @@ import {mkdirSync, existsSync, readFileSync, writeFileSync, openSync, closeSync,
 import {join} from 'node:path';
 import {homedir} from 'node:os';
 import {createServer} from 'node:net';
-import {dataDirectory, digest, progressPage, parsePort} from './core';
+import {dataDirectory, digest, extractProject, provisionProject, progressPage, parsePort} from './core';
 import {openPopup} from './popup';
-import {ensureEnvironment} from './environment';
+import {ensureEnvironment, needsEnvironmentSetup} from './environment';
 import {requestShutdown, terminateChild, waitFor} from './runtime';
-import {latestVersion, savedVersion, installVersion, type ProjectVersion} from './updates';
-import {readPreferences, writePreferences} from './preferences';
 
 const args = process.argv.slice(2);
 const option = (key: string) => args.includes(key) ? args[args.indexOf(key) + 1] : undefined;
@@ -19,9 +17,8 @@ const windows = process.platform === 'win32';
 const data = option('--data-dir') || process.env.ISPY_LAUNCHER_DATA_DIR || dataDirectory();
 mkdirSync(data, {recursive: true});
 const preferences = join(data, 'launcher-settings.json');
-const savedPreferences = readPreferences(preferences);
-let savedPort = savedPreferences.port;
-let autoUpdate = savedPreferences.autoUpdate;
+let savedPort = 5800;
+try {savedPort = parsePort(JSON.parse(readFileSync(preferences, 'utf8')).port);} catch {}
 let port = parsePort(option('--port') || savedPort);
 const source = join(data, 'source');
 const uv = join(data, windows ? 'uv.exe' : 'uv');
@@ -38,22 +35,6 @@ let popup: ReturnType<typeof openPopup> | undefined;
 let setupChild: ReturnType<typeof spawn> | undefined;
 let quitting = false;
 let managedRuntime = false;
-let selectedVersion: ProjectVersion | undefined;
-let codeUpdate: ReturnType<typeof installVersion>;
-function savePreferences() {writePreferences(preferences, {port, autoUpdate});}
-async function prepareUpdates() {
-  if (selectedVersion) return selectedVersion;
-  stage(autoUpdate ? 'Checking GitHub for updates…' : 'Using local application files…');
-  const bytes = new Uint8Array(await Bun.file(projectAsset).arrayBuffer());
-  const bundled = {bytes, commit: manifest.commit, sha256: manifest.projectSha256};
-  const localMode = !autoUpdate && !selfTest && !smoke;
-  selectedVersion = localMode
-    ? {...(savedVersion(data) || bundled), note: 'Automatic updates are off. Local source files will not be replaced.'}
-    : selfTest || smoke ? bundled : await latestVersion(data, bundled);
-  state = {...state, updateNote: selectedVersion.note, sourceVersion: localMode ? 'local' : selectedVersion.commit};
-  appendFileSync(log, `Source ${selectedVersion.commit}: ${selectedVersion.note || 'bundled self-test'}\n`);
-  return selectedVersion;
-}
 function openBrowser(target: string) {
   if (noBrowser) return;
   const child = windows ? spawn('cmd.exe', ['/d', '/c', 'start', '', target], {windowsHide: true, detached: true, stdio: 'ignore'}) : spawn('/usr/bin/open', [target], {detached: true, stdio: 'ignore'});
@@ -87,30 +68,20 @@ for (let attempt = 0; attempt < 20 && !ownsLock; attempt++) {
 if (!ownsLock) throw Error('Another iSpy setup is already starting.');
 function releaseLock() {if (ownsLock) {try {unlinkSync(lock);} catch {} ownsLock = false;}}
 process.on('exit', releaseLock);
-let state: {stage: string; port: number; busy: boolean; running: boolean; detail?: string; error?: string; ready?: boolean; url?: string; updateNote?: string; sourceVersion?: string} = {stage: 'Choose your dashboard port.', port, busy: false, running: false};
+let state: {stage: string; port: number; busy: boolean; running: boolean; detail?: string; error?: string; ready?: boolean; url?: string} = {stage: 'Choose your dashboard port.', port, busy: false, running: false};
 let task: Promise<void> | null = null;
 let vision: ReturnType<typeof spawn> | null = null;
 const server = Bun.serve({hostname: '127.0.0.1', port: 0, async fetch(request) {
   const path = new URL(request.url).pathname;
-  if (path === '/status') return Response.json({...state, autoUpdate, sourcePath: source, minimized: popup?.isMinimized() ?? false}, {headers: {'Cache-Control': 'no-store'}});
-  if (['/start', '/restart', '/stop', '/open', '/show', '/minimize', '/settings'].includes(path) && request.method === 'POST') {
+  if (path === '/status') return Response.json({...state, minimized: popup?.isMinimized() ?? false}, {headers: {'Cache-Control': 'no-store'}});
+  if (['/start', '/restart', '/stop', '/open', '/show', '/minimize'].includes(path) && request.method === 'POST') {
     if (request.headers.get('origin') !== server.url.origin || !request.headers.get('content-type')?.includes('application/json')) return new Response('Forbidden', {status: 403});
-    if (path === '/show') {popup?.show(); checkOnReopen(); return Response.json({ok: true});}
+    if (path === '/show') {popup?.show(); return Response.json({ok: true});}
     if (path === '/minimize') {popup?.minimize(); return Response.json({ok: true});}
     if (path === '/open') {if (state.running) openBrowser(url); return Response.json({ok: true});}
     if (path === '/stop') {setTimeout(() => void stopApplication(), 100); return Response.json({ok: true});}
     if (task || quitting) return Response.json({error: 'An iSpy operation is already in progress.'}, {status: 409});
     try {
-      if (path === '/settings') {
-        const input = await request.json();
-        if (typeof input.autoUpdate !== 'boolean') throw Error('Automatic updates must be on or off.');
-        autoUpdate = input.autoUpdate;
-        savePreferences(); selectedVersion = undefined;
-        state = {...state, sourceVersion: autoUpdate ? undefined : 'local', updateNote: autoUpdate
-          ? 'Automatic updates are on. GitHub will be checked on the next Start or Restart.'
-          : 'Automatic updates are off. Local source files will not be replaced.'};
-        return Response.json({ok: true});
-      }
       if (path === '/restart') {
         if (!state.running) return Response.json({error: 'iSpy is not running.'}, {status: 409});
         start(true);
@@ -127,19 +98,7 @@ const server = Bun.serve({hostname: '127.0.0.1', port: 0, async fetch(request) {
   return new Response(progressPage(), {headers: {'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store'}});
 }});
 writeFileSync(lock, JSON.stringify({pid: process.pid, progress: server.url.href}));
-if (!noBrowser) popup = openPopup(server.url.href, () => void stopApplication(), () => {if (state.running) checkOnReopen();});
-function checkOnReopen() {
-  if (task || quitting) return;
-  selectedVersion = undefined;
-  if (state.running) {start(false, true); return;}
-  task = prepareUpdates().then(() => {
-    state = {...state, stage: 'Choose your dashboard port.', busy: false};
-    task = null;
-  }).catch(error => {
-    state = {...state, busy: false, error: String(error.message || error)};
-    task = null;
-  });
-}
+if (!noBrowser) popup = openPopup(server.url.href, () => void stopApplication());
 function stage(message: string) {state = {...state, stage: message, port, busy: true, error: undefined, detail: undefined}; appendFileSync(log, `\n${new Date().toISOString()} ${message}\n`);}
 function controlPort(): number | undefined {
   try {const value = JSON.parse(readFileSync(join(source, 'Outputs', 'service_state.json'), 'utf8')).control_port; return Number.isInteger(value) && value > 0 && value <= 65535 ? value : undefined;} catch {return undefined;}
@@ -193,23 +152,17 @@ async function run(executable: string, arguments_: string[]) {
     child.on('close', code => {setupChild = undefined; code === 0 ? resolve() : reject(Error(`Setup step exited with code ${code}. Details: ${log}`));});
   });
 }
-async function installAndStart(openDashboard = true) {
-  const version = await prepareUpdates();
+async function installAndStart() {
   if (!selfTest) {
     if (await available()) {
-      savePreferences();
+      writeFileSync(preferences, JSON.stringify({port}));
       savedPort = port;
       if (!controlPort()) throw Error('This iSpy is already running outside this launcher. Stop it in its original launcher, then try again.');
       managedRuntime = true;
-      if (autoUpdate && savedVersion(data)?.commit !== version.commit) {
-        stage('Applying the latest GitHub version…');
-        await stopRuntime();
-      } else {
-        state = {...state, stage: 'iSpy is running.', port, busy: false, running: true, ready: true, url};
-        if (openDashboard) openBrowser(url);
-        console.log(JSON.stringify({ready: true, reused: true, url}));
-        return;
-      }
+      state = {stage: 'iSpy is running.', port, busy: false, running: true, ready: true, url};
+      openBrowser(url);
+      console.log(JSON.stringify({ready: true, reused: true, url}));
+      return;
     }
     if (savedPort !== port) {
       try {
@@ -222,20 +175,21 @@ async function installAndStart(openDashboard = true) {
       probe.once('error', () => reject(Error(`Port ${port} is in use. Choose another dashboard port.`)));
       probe.listen(port, '127.0.0.1', () => probe.close(() => resolve()));
     });
-    savePreferences();
+    writeFileSync(preferences, JSON.stringify({port}));
     savedPort = port;
   }
-  stage('Preparing the application…');
-  codeUpdate = installVersion(data, source, version, autoUpdate || selfTest || smoke);
-  const uvBytes = new Uint8Array(await Bun.file(uvAsset).arrayBuffer());
-  if (digest(uvBytes) !== manifest.uvSha256) throw Error('The bundled Python installer failed its integrity check.');
-  writeFileSync(uv, uvBytes);
-  if (!windows) chmodSync(uv, 0o755);
-  await run(uv, ['--version']);
-  if (selfTest) {codeUpdate?.commit(); codeUpdate = undefined; console.log(JSON.stringify({selfTest: 'passed', platform: process.platform, arch: process.arch, sourceVersion: version.commit})); return;}
+  stage('Preparing the installed application…');
+  const payload = new Uint8Array(await Bun.file(projectAsset).arrayBuffer());
+  if (selfTest) extractProject(payload, manifest.projectSha256, source);
+  else provisionProject(payload, manifest.projectSha256, source);
   const marker = join(data, 'installed-version');
-  const dependencyVersion = !autoUpdate && !selfTest && !smoke ? 'local:' + digest(readFileSync(join(source, 'pyproject.toml'))) : version.sha256;
-  if (!existsSync(python) || !existsSync(marker) || readFileSync(marker, 'utf8') !== dependencyVersion) {
+  if (selfTest || needsEnvironmentSetup(python, marker)) {
+    const uvBytes = new Uint8Array(await Bun.file(uvAsset).arrayBuffer());
+    if (digest(uvBytes) !== manifest.uvSha256) throw Error('The bundled Python installer failed its integrity check.');
+    writeFileSync(uv, uvBytes);
+    if (!windows) chmodSync(uv, 0o755);
+    await run(uv, ['--version']);
+    if (selfTest) {console.log(JSON.stringify({selfTest: 'passed', platform: process.platform, arch: process.arch, sourceVersion: manifest.commit})); return;}
     stage('Downloading Python and preparing an isolated environment…');
     await ensureEnvironment(uv, environment, python, run);
     if (windows) {
@@ -244,6 +198,7 @@ async function installAndStart(openDashboard = true) {
     }
     stage('Installing iSpy vision libraries. This can take several minutes…');
     await run(uv, ['pip', 'install', '--python', python, '-e', source]);
+    writeFileSync(marker, manifest.projectSha256);
   }
   const config = join(source, 'Config', 'config.json');
   const previous = join(homedir(), 'Applications', 'iSpy-FRC');
@@ -280,12 +235,10 @@ async function installAndStart(openDashboard = true) {
   for (let attempt = 0; attempt < 120; attempt++) {
     if (exited) throw spawnError || Error(`iSpy stopped during startup. Details: ${log}`);
     if (await available() && controlPort()) {
-      codeUpdate?.commit(); codeUpdate = undefined;
-      writeFileSync(marker, dependencyVersion);
-      state = {...state, stage: 'iSpy is running.', port, busy: false, running: true, ready: true, url};
+      state = {stage: 'iSpy is running.', port, busy: false, running: true, ready: true, url};
       console.log(JSON.stringify({ready: true, url, dataDirectory: data}));
       if (smoke) await stopRuntime();
-      else {if (openDashboard) openBrowser(url); if (!persistent) vision.unref();}
+      else {openBrowser(url); if (!persistent) vision.unref();}
       return;
     }
     await Bun.sleep(1000);
@@ -293,20 +246,12 @@ async function installAndStart(openDashboard = true) {
   vision.kill('SIGTERM');
   throw Error(`The dashboard did not start. Details: ${log}`);
 }
-function start(restart = false, reopen = false) {
+function start(restart = false) {
   stage(restart ? 'Restarting iSpy…' : 'Starting…');
-  if (restart) selectedVersion = undefined;
-  task = (async () => {if (restart) await stopRuntime(); await installAndStart(!reopen);})().then(() => {
+  task = (async () => {if (restart) await stopRuntime(); await installAndStart();})().then(() => {
     task = null;
     if (!persistent) {releaseLock(); server.stop(true); process.exit(0);}
-  }).catch(async error => {
-    if (codeUpdate) {
-      try {
-        await stopRuntime();
-        codeUpdate.rollback(); codeUpdate = undefined;
-        try {unlinkSync(join(data, 'installed-version'));} catch {}
-      } catch (rollbackError) {appendFileSync(log, `Update rollback: ${rollbackError}\n`);}
-    }
+  }).catch(error => {
     if (quitting) {task = null; return;}
     appendFileSync(log, `\n${error.stack || error}\n`);
     state = {...state, stage: 'iSpy could not start.', port, busy: false, error: String(error.message || error)};
@@ -329,4 +274,3 @@ if (persistent) setInterval(async () => {
   } finally {monitoring = false;}
 }, 1500);
 if (noBrowser) start();
-else checkOnReopen();

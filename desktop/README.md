@@ -3,21 +3,15 @@
 The Windows EXE and Apple Silicon Mac app contain the application source and uv.
 On first launch, a basic setup window asks for the dashboard port and shows
 progress while Python, dependencies, and models download. Later launches use
-the saved installation. Every open checks the official repository's `main` branch
-and downloads new application code before starting. Reopening an already-running
-launcher also checks and restarts iSpy only when a new revision is available.
-Settings, models, and recordings stay in place. Failed downloads use the last
-saved version; failed setup restores the previous application code. The popup
-shows when GitHub is unavailable. This tracks development commits, not only releases.
-The native launcher itself is updated by installing a new EXE/DMG.
+the saved installation. The launcher is an installer/starter, not an updater:
+opening, reopening, and restarting never check GitHub or replace an existing
+application source tree. Installing a newer launcher also leaves existing code
+and dependencies in place. First-time setup can be retried if it did not finish.
 
-To work locally, uncheck **Automatically update from GitHub** in the launcher.
-The saved choice applies to startup, Restart, reopening, and future launches.
-With updates off, the existing working copy is used as-is: neither GitHub nor
-the bundled snapshot replaces it. The launcher shows the working-copy folder;
-open that folder in your editor. Dependency setup runs again when `pyproject.toml`
-changes. Turning updates back on allows source replacement on the next startup.
-An empty first installation still initializes its working copy from the bundle.
+Local code edits are preserved automatically; no update opt-out setting is needed.
+If source files are missing from an existing installation, startup reports the
+problem rather than overwriting the working copy. Application updates are outside
+the launcher's scope; a manual web-UI update flow is a separate future feature.
 
 While iSpy runs, its native control window stays in the taskbar or Dock.
 Minimizing or closing the window keeps iSpy running. Opening the launcher again
@@ -60,7 +54,7 @@ macOS builds use an ad hoc signature; distribution signing/notarization needs
 the maintainer's signing identity.
 
 ```sh
-bun test ./desktop/core.test.ts ./desktop/runtime.test.ts ./desktop/environment.test.ts ./desktop/updates.test.ts ./desktop/preferences.test.ts
+bun test ./desktop/core.test.ts ./desktop/runtime.test.ts ./desktop/environment.test.ts
 ```
 
 For isolated runtime verification, `--self-test` checks embedded assets, and
