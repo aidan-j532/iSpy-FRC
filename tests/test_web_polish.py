@@ -529,7 +529,9 @@ class TestAnimatedWaitingDots(unittest.TestCase):
 
     def test_overlay_subtitles_use_animated_dots(self):
         self.assertIn("window.ispyDottedTextHTML", self.BASE)
-        self.assertIn("window.ispyDottedTextHTML(subtitle)", self.BASE)
+        recovery = (STATIC / "js" / "connection.js").read_text(encoding="utf-8")
+        self.assertIn("js/connection.js", self.BASE)
+        self.assertIn("window.ispyDottedTextHTML?.(subtitle)", recovery)
         self.assertIn('class="loading-dots"', self.BASE)
 
     def test_restart_status_uses_animated_dots(self):

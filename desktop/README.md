@@ -3,7 +3,21 @@
 The Windows EXE and Apple Silicon Mac app contain the application source and uv.
 On first launch, a basic setup window asks for the dashboard port and shows
 progress while Python, dependencies, and models download. Later launches use
-the saved installation.
+the saved installation. Every open checks the official repository's `main` branch
+and downloads new application code before starting. Reopening an already-running
+launcher also checks and restarts iSpy only when a new revision is available.
+Settings, models, and recordings stay in place. Failed downloads use the last
+saved version; failed setup restores the previous application code. The popup
+shows when GitHub is unavailable. This tracks development commits, not only releases.
+The native launcher itself is updated by installing a new EXE/DMG.
+
+To work locally, uncheck **Automatically update from GitHub** in the launcher.
+The saved choice applies to startup, Restart, reopening, and future launches.
+With updates off, the existing working copy is used as-is: neither GitHub nor
+the bundled snapshot replaces it. The launcher shows the working-copy folder;
+open that folder in your editor. Dependency setup runs again when `pyproject.toml`
+changes. Turning updates back on allows source replacement on the next startup.
+An empty first installation still initializes its working copy from the bundle.
 
 While iSpy runs, its native control window stays in the taskbar or Dock.
 Minimizing or closing the window keeps iSpy running. Opening the launcher again
@@ -46,7 +60,7 @@ macOS builds use an ad hoc signature; distribution signing/notarization needs
 the maintainer's signing identity.
 
 ```sh
-bun test ./desktop/core.test.ts ./desktop/runtime.test.ts ./desktop/environment.test.ts
+bun test ./desktop/core.test.ts ./desktop/runtime.test.ts ./desktop/environment.test.ts ./desktop/updates.test.ts ./desktop/preferences.test.ts
 ```
 
 For isolated runtime verification, `--self-test` checks embedded assets, and
