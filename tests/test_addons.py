@@ -889,6 +889,20 @@ class ReplayCameraTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             session = self._session(tmp)
+
+            # the pose comes off the sidecar, matched to the frame being served
+            seen = []
+            real_publish = ReplayCamera._publish
+
+            def spy(camera, frame):
+                seen.append(camera.replay_record_i())
+                real_publish(camera, frame)
+
+            # playback starts inside the constructor, so spy on the class first
+            # or a fast reader thread can serve frame 1 unseen
+            patcher = mock.patch.object(ReplayCamera, "_publish", spy)
+            patcher.start()
+            self.addCleanup(patcher.stop)
             cam = ReplayCamera(
                 {
                     "source": str(session),
@@ -902,15 +916,6 @@ class ReplayCameraTests(unittest.TestCase):
             self.assertEqual(len(cam._playlist), 1)
             self.assertEqual(len(cam._records), 6)
 
-            # the pose comes off the sidecar, matched to the frame being served
-            seen = []
-            real_publish = cam._publish
-
-            def spy(frame):
-                seen.append(cam.replay_record_i())
-                real_publish(frame)
-
-            cam._publish = spy
             deadline = time.time() + 10
             while not cam.replay_finished() and time.time() < deadline:
                 time.sleep(0.002)
