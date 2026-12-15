@@ -24,21 +24,22 @@ Settings and models are stored in `%LOCALAPPDATA%/iSpy FRC` on Windows and
 The saved dashboard port is in `launcher-settings.json`. Setup diagnostics are
 in `launcher.log`. Windows uses the system WebView2 runtime for its native window.
 
-## Automatic GitHub releases
+## GitHub releases
 
-After this workflow is merged, create and publish a GitHub release using a tag
-that includes the launcher changes. The **Desktop installers** workflow builds
-the Windows EXE and Apple Silicon DMG from that tag, verifies them, then attaches
-both files and `checksums.json` to the release. Published prereleases work too.
-No local build or signing secrets are required (the Mac app remains ad hoc signed).
+Open **Actions → Release → Run workflow**, choose the branch, and enter a new tag
+such as `v3.0.0`. The workflow builds the Windows EXE, Apple Silicon DMG and
+(unless unticked) the Orange Pi image from that branch's latest commit. When every
+build succeeds, it creates the tag and a **draft** release with all the files and
+`checksums.json` (which covers the two installers) attached. Review the draft on
+the Releases page, then click **Publish release**. No local build or signing
+secrets are required (the Mac app remains ad hoc signed).
 
-For a build without publishing, open **Actions → Desktop installers → Run workflow**.
+If a build fails, no tag or release is created; fix the error and run it again.
+To redo a finished draft, delete both the draft and its tag first.
+
+For a build without a release, open **Actions → Desktop installers → Run workflow**.
 The same files are available in the completed run's **desktop-installers** artifact
-for 14 days. Relevant pushes and pull requests also build artifacts, but cannot
-upload release assets. Fork pull requests may need maintainer approval to run.
-If a release build fails, fix the error and rerun the release workflow; successful
-reruns replace assets with the same names. A release must allow asset uploads;
-immutable releases need a separate draft-before-publish release process.
+for 14 days.
 
 ## Build locally on macOS
 
