@@ -1,6 +1,6 @@
 import {homedir} from 'node:os';
 import {join, isAbsolute} from 'node:path';
-import {mkdirSync, writeFileSync} from 'node:fs';
+import {mkdirSync, writeFileSync, existsSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 
 export function dataDirectory(platform = process.platform, home = homedir(), local = process.env.LOCALAPPDATA) {
@@ -23,6 +23,20 @@ export function parsePort(value: unknown): number {
   const port = Number(value);
   if (port < 1024 || port > 65535) throw Error('Choose a port from 1024 to 65535.');
   return port;
+}
+
+/** A launcher upgrade must not replace an existing application or local edits. */
+export function provisionProject(bytes: Uint8Array, expected: string, destination: string) {
+  const project = existsSync(join(destination, 'pyproject.toml'));
+  const code = existsSync(join(destination, 'iSpy'));
+  if (project || code) {
+    if (!project || !existsSync(join(destination, 'iSpy', 'core', 'game_loop.py'))) {
+      throw Error('The existing iSpy source is incomplete. Restore the missing files in ' + destination + ' before starting. The launcher will not overwrite them.');
+    }
+    return false;
+  }
+  extractProject(bytes, expected, destination);
+  return true;
 }
 
 export function progressPage() {

@@ -6,9 +6,9 @@ import {mkdirSync, existsSync, readFileSync, writeFileSync, openSync, closeSync,
 import {join} from 'node:path';
 import {homedir} from 'node:os';
 import {createServer} from 'node:net';
-import {dataDirectory, digest, extractProject, progressPage, parsePort} from './core';
+import {dataDirectory, digest, extractProject, provisionProject, progressPage, parsePort} from './core';
 import {openPopup} from './popup';
-import {ensureEnvironment} from './environment';
+import {ensureEnvironment, needsEnvironmentSetup} from './environment';
 import {requestShutdown, terminateChild, waitFor} from './runtime';
 
 const args = process.argv.slice(2);
@@ -178,17 +178,18 @@ async function installAndStart() {
     writeFileSync(preferences, JSON.stringify({port}));
     savedPort = port;
   }
-  stage('Preparing the bundled application…');
+  stage('Preparing the installed application…');
   const payload = new Uint8Array(await Bun.file(projectAsset).arrayBuffer());
-  extractProject(payload, manifest.projectSha256, source);
-  const uvBytes = new Uint8Array(await Bun.file(uvAsset).arrayBuffer());
-  if (digest(uvBytes) !== manifest.uvSha256) throw Error('The bundled Python installer failed its integrity check.');
-  writeFileSync(uv, uvBytes);
-  if (!windows) chmodSync(uv, 0o755);
-  await run(uv, ['--version']);
-  if (selfTest) {console.log(JSON.stringify({selfTest: 'passed', platform: process.platform, arch: process.arch, sourceVersion: manifest.commit})); return;}
+  if (selfTest) extractProject(payload, manifest.projectSha256, source);
+  else provisionProject(payload, manifest.projectSha256, source);
   const marker = join(data, 'installed-version');
-  if (!existsSync(python) || !existsSync(marker) || readFileSync(marker, 'utf8') !== manifest.projectSha256) {
+  if (selfTest || needsEnvironmentSetup(python, marker)) {
+    const uvBytes = new Uint8Array(await Bun.file(uvAsset).arrayBuffer());
+    if (digest(uvBytes) !== manifest.uvSha256) throw Error('The bundled Python installer failed its integrity check.');
+    writeFileSync(uv, uvBytes);
+    if (!windows) chmodSync(uv, 0o755);
+    await run(uv, ['--version']);
+    if (selfTest) {console.log(JSON.stringify({selfTest: 'passed', platform: process.platform, arch: process.arch, sourceVersion: manifest.commit})); return;}
     stage('Downloading Python and preparing an isolated environment…');
     await ensureEnvironment(uv, environment, python, run);
     if (windows) {

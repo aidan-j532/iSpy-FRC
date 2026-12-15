@@ -1,8 +1,28 @@
 import {test, expect} from 'bun:test';
-import {mkdtempSync, readFileSync, existsSync} from 'node:fs';
+import {mkdtempSync, readFileSync, existsSync, writeFileSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {digest, extractProject, dataDirectory, parsePort} from './core';
+import {digest, extractProject, provisionProject, dataDirectory, parsePort} from './core';
+
+test('provision once preserves edited and untracked files when a newer bundle is opened', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'ispy-provision-'));
+  const bundle = (version: string) => Bun.gzipSync(Buffer.from(JSON.stringify({
+    'pyproject.toml': Buffer.from('[project]').toString('base64'),
+    'iSpy/core/game_loop.py': Buffer.from(version).toString('base64'),
+  })));
+  try {
+    const first = bundle('original'), newer = bundle('new bundle');
+    expect(provisionProject(first, digest(first), directory)).toBe(true);
+    writeFileSync(join(directory, 'iSpy/core/game_loop.py'), 'local edit');
+    writeFileSync(join(directory, 'iSpy/local.txt'), 'untracked work');
+    expect(provisionProject(newer, digest(newer), directory)).toBe(false);
+    expect(readFileSync(join(directory, 'iSpy/core/game_loop.py'), 'utf8')).toBe('local edit');
+    expect(readFileSync(join(directory, 'iSpy/local.txt'), 'utf8')).toBe('untracked work');
+    rmSync(join(directory, 'iSpy/core/game_loop.py'));
+    expect(() => provisionProject(newer, digest(newer), directory)).toThrow('incomplete');
+    expect(existsSync(join(directory, 'iSpy/core/game_loop.py'))).toBe(false);
+  } finally {rmSync(directory, {recursive: true, force: true});}
+});
 
 test('project payload extracts with an integrity check', () => {
   const directory = mkdtempSync(join(tmpdir(), 'ispy-launcher-'));

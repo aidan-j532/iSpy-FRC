@@ -1,5 +1,9 @@
 import {existsSync} from 'node:fs';
 
+export function needsEnvironmentSetup(python: string, marker: string) {
+  return !existsSync(python) || !existsSync(marker);
+}
+
 /** Payload updates need refreshed dependencies, not a new virtual environment. */
 export async function ensureEnvironment(
   uv: string, environment: string, python: string,

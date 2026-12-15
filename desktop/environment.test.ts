@@ -2,7 +2,19 @@ import {test, expect} from 'bun:test';
 import {mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {ensureEnvironment} from './environment';
+import {ensureEnvironment, needsEnvironmentSetup} from './environment';
+
+test('bundle version changes do not reprovision an existing environment', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ispy-setup-marker-'));
+  const python = join(root, 'python'), marker = join(root, 'installed-version');
+  try {
+    expect(needsEnvironmentSetup(python, marker)).toBe(true);
+    writeFileSync(python, 'interpreter');
+    expect(needsEnvironmentSetup(python, marker)).toBe(true);
+    writeFileSync(marker, 'older bundled version');
+    expect(needsEnvironmentSetup(python, marker)).toBe(false);
+  } finally {rmSync(root, {recursive: true, force: true});}
+});
 
 test('real uv setup survives an update and recovers interrupted creation', async () => {
   const uv = Bun.which('uv');

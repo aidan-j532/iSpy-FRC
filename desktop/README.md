@@ -3,7 +3,15 @@
 The Windows EXE and Apple Silicon Mac app contain the application source and uv.
 On first launch, a basic setup window asks for the dashboard port and shows
 progress while Python, dependencies, and models download. Later launches use
-the saved installation.
+the saved installation. The launcher is an installer/starter, not an updater:
+opening, reopening, and restarting never check GitHub or replace an existing
+application source tree. Installing a newer launcher also leaves existing code
+and dependencies in place. First-time setup can be retried if it did not finish.
+
+Local code edits are preserved automatically; no update opt-out setting is needed.
+If source files are missing from an existing installation, startup reports the
+problem rather than overwriting the working copy. Application updates are outside
+the launcher's scope; a manual web-UI update flow is a separate future feature.
 
 While iSpy runs, its native control window stays in the taskbar or Dock.
 Minimizing or closing the window keeps iSpy running. Opening the launcher again
