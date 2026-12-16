@@ -4,7 +4,7 @@ import {runInNewContext} from 'node:vm';
 
 const code = readFileSync(new URL('../iSpy/web/static/js/connection.js', import.meta.url), 'utf8');
 const flush = () => new Promise(resolve => setTimeout(resolve, 0));
-const response = (data: object, ok = true) => ({ok, json: async () => data});
+const response = (data: object, ok = true, status = ok ? 200 : 500) => ({ok, status, json: async () => data});
 function setup(fetch: Function, source = code) {
   const classes = () => {
     const values = new Set<string>();
@@ -52,7 +52,7 @@ test('an unsupervised process keeps the sidebar restart button visible', async (
 });
 
 test('failed supervisor detection leaves sidebar visibility unchanged', async () => {
-  const s = setup(async () => response({error: 'Unavailable'}, false));
+  const s = setup(async () => response({error: 'Unavailable'}, false, 503));
   s.sidebar.hidden = true;
   await expect(s.window.ispyDetectSupervisor()).rejects.toThrow('HTTP 503');
   expect(s.sidebar.hidden).toBe(true);
