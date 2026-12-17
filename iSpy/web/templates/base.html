@@ -463,6 +463,14 @@
             if (!r.ok) throw new Error("HTTP " + r.status);
             const j = await r.json();
 
+            // The supervisor owns :5000 whenever the vision child is not
+            // serving the web UI (stopped, restarting, crashed, web UI off).
+            // Go to its control page instead of leaving a stale dashboard up.
+            if (j && j.served_by === "supervisor") {
+              window.location.replace("/");
+              return;
+            }
+
             if (!j || j.state !== "running") {
               unhealthy = true;
               const [title, subtitle] = copy[j && j.state] || [

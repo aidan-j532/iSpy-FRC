@@ -778,6 +778,36 @@ class QuantizeDatasetTests(unittest.TestCase):
                         resp = mod._create()
                     self.assertEqual(resp[1], 409)
 
+    def test_image_upload_generates_dataset_txt_and_data_yaml(self):
+        import io
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch(
+                "iSpy.web.modules.datasets.Path.cwd", return_value=Path(tmp)
+            ):
+                mod = DatasetsModule({"config": None})
+            app = flask.Flask(__name__)
+            mod.register_routes(app)
+            client = app.test_client()
+            resp = client.post("/api/datasets", json={"name": "fresh"})
+            self.assertEqual(resp.status_code, 200)
+
+            ok, encoded = cv2.imencode(
+                ".jpg", np.zeros((64, 64, 3), dtype=np.uint8)
+            )
+            self.assertTrue(ok)
+            resp = client.post(
+                "/api/datasets/fresh/images",
+                data={"file": (io.BytesIO(encoded.tobytes()), "frame.jpg")},
+                content_type="multipart/form-data",
+            )
+            self.assertEqual(resp.status_code, 200)
+
+            ds = Path(tmp) / "QuantizeDataset" / "fresh"
+            self.assertEqual((ds / "dataset.txt").read_text().splitlines(), ["frame.jpg"])
+            self.assertTrue((ds / "data.yaml").exists())
+            self.assertIn(str(ds.resolve()), (ds / "data.yaml").read_text())
+
 
 # ---------------------------------------------------------------------------
 # Day 6: cross-platform discovery / runtime checks

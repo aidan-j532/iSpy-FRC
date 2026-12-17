@@ -3,6 +3,7 @@ from flask import jsonify, render_template, request, send_from_directory
 from iSpy.web.Backend.WebModule import WebModule, ensure_disk_space
 from iSpy.dataset.dataset import (
     add_image_to_dataset_txt,
+    ensure_quantization_dataset_files,
     remove_image_from_dataset_txt,
 )
 
@@ -173,6 +174,7 @@ class DatasetsModule(WebModule):
         f.save(str(dest))
 
         add_image_to_dataset_txt(d, dest.name)
+        ensure_quantization_dataset_files(d)
 
         return jsonify(success=True, filename=dest.name)
 

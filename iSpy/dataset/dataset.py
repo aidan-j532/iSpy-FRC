@@ -1,3 +1,4 @@
+import json
 import logging
 import math
 from pathlib import Path
@@ -145,6 +146,7 @@ def _rebuild_dataset_txt(ds: Path, root: Path | None = None):
         p
         for p in _find_images(search_root)
         if "valid" not in p.relative_to(search_root).parts
+        and "Trash" not in p.relative_to(search_root).parts
     ]
     if imgs:
         (ds / "dataset.txt").write_text(
@@ -155,6 +157,11 @@ def _rebuild_dataset_txt(ds: Path, root: Path | None = None):
 
 def add_image_to_dataset_txt(ds_root: Path, rel_path: str):
     txt = ds_root / "dataset.txt"
+    if not txt.exists():
+        # Rebuild from disk so pre-existing images in the folder are included
+        # along with the newly added one.
+        if _rebuild_dataset_txt(ds_root):
+            return
     existing = txt.read_text().splitlines() if txt.exists() else []
     if rel_path not in existing:
         existing.append(rel_path)
@@ -165,6 +172,56 @@ def remove_image_from_dataset_txt(ds_root: Path, rel_path: str):
     if txt.exists():
         lines = [l for l in txt.read_text().splitlines() if l.strip() != rel_path]
         txt.write_text("\n".join(lines) + ("\n" if lines else ""))
+
+def write_data_yaml(
+    dataset_path: str | Path, *, names: list[str] | None = None
+) -> Path:
+    """Write a YOLO-style data.yaml pointing at the dataset folder."""
+    ds = Path(dataset_path)
+    ds.mkdir(parents=True, exist_ok=True)
+    class_names = [str(name) for name in names] if names else ["object"]
+    train = ds.resolve()
+    valid_images = ds / "valid" / "images"
+    val = (
+        valid_images.resolve()
+        if valid_images.is_dir() and _find_images(valid_images)
+        else train
+    )
+    data_yaml = ds / "data.yaml"
+    data_yaml.write_text(
+        f"train: {train}\n"
+        f"val: {val}\n"
+        f"nc: {len(class_names)}\n"
+        f"names: {json.dumps(class_names)}\n"
+    )
+    return data_yaml
+
+def ensure_quantization_dataset_files(dataset_path: str | Path) -> list[str]:
+    """Create missing dataset.txt / data.yaml for a folder with images.
+
+    Returns the names of the files that were created.
+    """
+    ds = Path(dataset_path)
+    if not ds.is_dir():
+        return []
+    imgs = [
+        p
+        for p in _find_images(ds)
+        if "valid" not in p.relative_to(ds).parts
+        and "Trash" not in p.relative_to(ds).parts
+    ]
+    if not imgs:
+        return []
+
+    created = []
+    if not (ds / "dataset.txt").exists():
+        _rebuild_dataset_txt(ds)
+        if (ds / "dataset.txt").exists():
+            created.append("dataset.txt")
+    if not (ds / "data.yaml").exists():
+        write_data_yaml(ds)
+        created.append("data.yaml")
+    return created
 
 def add_validate_images(
     dataset_path: str | Path,
@@ -236,6 +293,8 @@ def prepare_quantization_dataset(
     _rebuild_dataset_txt(ds)
 
     add_validate_images(ds, count=count, imgsz=imgsz)
+    if not (ds / "data.yaml").exists():
+        write_data_yaml(ds)
 
     final_count = len(_find_train_images(ds))
     logger.info(

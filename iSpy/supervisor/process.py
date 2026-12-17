@@ -355,18 +355,14 @@ class Supervisor:
         self.state = "booting"
         self._since = time.time()
         self.message = ""
-        popen_kwargs = {}
-        if os.name == "nt":
-            # `ispy start` is often launched from a console on Windows; keep
-            # the child from flashing a second console window.
-            popen_kwargs["creationflags"] = getattr(
-                subprocess, "CREATE_NO_WINDOW", 0x08000000
-            )
+        # Do not use CREATE_NO_WINDOW here. On Windows it detaches the child
+        # from the console and drops inherited stdout/stderr, so `ispy start`
+        # stops printing logs once the vision child launches. A console child
+        # inherits this console without opening a second window.
         self.proc = subprocess.Popen(
             cmd,
             cwd=os.getcwd(),
             env=env,
-            **popen_kwargs,
         )
         logger.info(
             "Launched vision child pid=%s: %s", self.proc.pid, " ".join(cmd)

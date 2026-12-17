@@ -440,55 +440,82 @@ def validate_quantization_dataset_wrapper(
 ) -> bool:
     root = Path(dataset_path)
 
-    from iSpy.dataset.dataset import _find_images
-
-    per_model_dirs = (
-        [
-            d
-            for d in root.iterdir()
-            if d.is_dir() and d.name not in ("valid",) and (d / "dataset.txt").exists()
-        ]
-        if root.exists()
-        else []
+    from iSpy.dataset.dataset import (
+        ensure_quantization_dataset_files,
+        validate_quantization_dataset,
     )
 
-    has_images = root.exists() and bool(_find_images(root))
-    if not per_model_dirs and not has_images:
+    if not root.is_dir():
         logger.info("No quantization datasets found.")
         return True
 
-    logger.info("Quantization dataset(s) found: %d", len(per_model_dirs) or 1)
+    img_exts = (".jpg", ".jpeg", ".png", ".bmp", ".tiff")
 
-    if not per_model_dirs:
-        result = validate_quantization_dataset(dataset_path)
+    def _dataset_images(d: Path) -> list[Path]:
+        return [
+            p
+            for p in d.rglob("*")
+            if p.is_file()
+            and p.suffix.lower() in img_exts
+            and "valid" not in p.relative_to(d).parts
+            and "Trash" not in p.relative_to(d).parts
+        ]
+
+    def _log_result(result: dict, label: str) -> None:
         if result["valid"]:
             logger.info(
-                "Quantization dataset valid: %d images, rknn=%s, yolo_data=%s",
+                "Quantization dataset valid%s: %d images, rknn=%s, yolo_data=%s",
+                f" for {label}" if label else "",
                 result["image_count"],
                 result["rknn_ready"],
                 result["yolo_data_ready"],
             )
         else:
-            logger.warning("Quantization dataset issues (%s):", dataset_path)
+            logger.warning("Quantization dataset issues (%s):", label or dataset_path)
             for issue in result["issues"]:
                 logger.warning("  - %s", issue)
+
+    # Datasets live in top-level folders (QuantizeDataset/<name>). Generate
+    # missing dataset.txt / data.yaml before validating so uploaded or copied
+    # datasets are ready without manual setup.
+    dataset_dirs = [
+        child
+        for child in sorted(root.iterdir())
+        if child.is_dir()
+        and child.name not in ("valid", "Trash")
+        and (_dataset_images(child) or (child / "dataset.txt").exists())
+    ]
+
+    if not dataset_dirs:
+        # Legacy layout: images directly under QuantizeDataset/.
+        if not _dataset_images(root):
+            logger.info("No quantization datasets found.")
+            return True
+        created = ensure_quantization_dataset_files(root)
+        for filename in created:
+            logger.warning(
+                "Quantization dataset '%s' is missing %s - generated it automatically.",
+                root.name,
+                filename,
+            )
+        result = validate_quantization_dataset(str(root))
+        _log_result(result, "")
         return result["valid"]
 
+    logger.info("Quantization dataset(s) found: %d", len(dataset_dirs))
+
     all_valid = True
-    for model_dir in per_model_dirs:
-        result = validate_quantization_dataset(str(model_dir))
-        if result["valid"]:
-            logger.info(
-                "Quantization dataset valid for %s: %d images, rknn=%s, yolo_data=%s",
+    for model_dir in dataset_dirs:
+        created = ensure_quantization_dataset_files(model_dir)
+        for filename in created:
+            logger.warning(
+                "Quantization dataset '%s' is missing %s - generated it automatically.",
                 model_dir.name,
-                result["image_count"],
-                result["rknn_ready"],
-                result["yolo_data_ready"],
+                filename,
             )
-        else:
-            logger.warning("Quantization dataset issues (%s):", model_dir)
-            for issue in result["issues"]:
-                logger.warning("  - %s", issue)
+        result = validate_quantization_dataset(str(model_dir))
+        _log_result(result, model_dir.name)
+        if not result["valid"]:
             all_valid = False
 
     return all_valid
@@ -499,7 +526,14 @@ def validate_system() -> bool:
         validate_config_files()
 
         if not validate_quantization_dataset_wrapper():
-            raise RuntimeError("Quantization dataset validation failed.")
+            # Quantization datasets are optional calibration inputs. An
+            # incomplete or invalid dataset should not prevent vision from
+            # booting; the converter can reject it later if quantization is
+            # actually requested.
+            logger.warning(
+                "Quantization dataset validation failed - continuing boot "
+                "(datasets remain usable only after their issues are fixed)."
+            )
 
         if not run_unit_tests():
             raise RuntimeError("Unit tests failed during boot validation.")

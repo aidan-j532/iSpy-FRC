@@ -23,6 +23,7 @@ from iSpy.supervisor.child import bind_with_retry, supervisor_running
 from iSpy.supervisor.process import Supervisor
 from iSpy.supervisor.state import (
     DEFAULT_MAX_ATTEMPTS,
+    _pid_alive,
     child_snapshot,
     read_log_tail,
     snapshot,
@@ -171,6 +172,50 @@ class StateSnapshotTests(unittest.TestCase):
                 state = snapshot()
         self.assertEqual(state["state"], "running")
         self.assertEqual(state["phase"], "running")
+
+    def test_pid_alive_tracks_real_process_lifecycle(self):
+        proc = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(30)"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            self.assertTrue(_pid_alive(proc.pid))
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=10)
+        self.assertFalse(_pid_alive(proc.pid))
+        self.assertFalse(_pid_alive(0))
+        self.assertFalse(_pid_alive(-1))
+
+    def test_live_child_pid_different_from_spawned_pid_upgrades_booting(self):
+        proc = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(30)"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            with _TmpCwd():
+                control_channel.update_supervisor_state(
+                    state="booting", pid=proc.pid + 100000
+                )
+                control_channel.update_service_state(
+                    status="running", phase="running", pid=proc.pid
+                )
+                state = snapshot()
+            self.assertEqual(state["state"], "running")
+            self.assertEqual(state["phase"], "running")
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=10)
 
     def test_stale_child_state_from_another_pid_is_ignored(self):
         with _TmpCwd():
@@ -365,6 +410,12 @@ class StatusHandoffTests(unittest.TestCase):
 
 
 class PageRenderTests(unittest.TestCase):
+    ACTIONS = (
+        "/api/supervisor/start",
+        "/api/supervisor/stop",
+        "/api/supervisor/restart",
+    )
+
     def test_web_off_page_offers_normal_settings_restart(self):
         page = render_page(
             {
@@ -379,6 +430,8 @@ class PageRenderTests(unittest.TestCase):
         self.assertIn("Restart with normal settings", page)
         self.assertIn("/api/supervisor/restart-normal", page)
         self.assertIn("performance_level", page)
+        self.assertIn('data-web-enabled="false"', page)
+        self.assertNotIn('id="web-off-controls" hidden', page)
 
     def test_booting_page_shows_the_child_phase_and_polls(self):
         page = render_page(
@@ -394,7 +447,40 @@ class PageRenderTests(unittest.TestCase):
         self.assertIn("/api/supervisor/state", page)
         self.assertIn("served_by", page)
 
-    def test_crash_page_shows_attempt_and_log_tail(self):
+    def test_every_state_uses_the_same_control_page_with_three_buttons(self):
+        for state in (
+            "idle",
+            "booting",
+            "restarting",
+            "stopping",
+            "running",
+            "crashed",
+            "crash_loop_stopped",
+        ):
+            with self.subTest(state=state):
+                page = render_page(
+                    {
+                        "state": state,
+                        "phase": "working",
+                        "web_enabled": True,
+                        "attempt_label": "2/5",
+                        "last_error": "boom",
+                        "log_tail": ["Traceback", "ImportError: boom"],
+                    }
+                ).decode("utf-8")
+                self.assertIn('id="supervisor-control"', page)
+                self.assertIn(f'data-state="{state}"', page)
+                for path in self.ACTIONS:
+                    self.assertIn(path, page)
+                for action in ("start", "stop", "restart"):
+                    self.assertIn(f'data-action="{action}"', page)
+                self.assertIn("/api/supervisor/state", page)
+                self.assertIn('j.state === "running"', page)
+                self.assertIn('window.location.reload()', page)
+                self.assertIn('id="web-off-controls" hidden', page)
+                self.assertNotIn("ImportError: boom", page)
+
+    def test_crash_control_page_keeps_attempt_and_error_summary(self):
         page = render_page(
             {
                 "state": "crashed",
@@ -407,7 +493,13 @@ class PageRenderTests(unittest.TestCase):
         ).decode("utf-8")
         self.assertIn("Restart attempt 2/5", page)
         self.assertIn("vision process exited with code 1", page)
-        self.assertIn("ImportError: boom", page)
+
+    def test_child_dashboard_redirects_to_supervisor_when_supervisor_serves(self):
+        base = (
+            REPO_ROOT / "iSpy" / "web" / "templates" / "base.html"
+        ).read_text(encoding="utf-8")
+        self.assertIn('j.served_by === "supervisor"', base)
+        self.assertIn('window.location.replace("/")', base)
 
 
 class StateMachineTests(unittest.TestCase):
@@ -603,6 +695,47 @@ class RestartNormalActionTests(unittest.TestCase):
         restart.assert_called_once()
 
 
+class ChildLogForwardingTests(unittest.TestCase):
+    def test_child_stdout_and_stderr_reach_the_supervisor_console(self):
+        child_code = (
+            "import sys; print('child-out', flush=True); "
+            "print('child-err', file=sys.stderr, flush=True)"
+        )
+        script = (
+            "import sys\n"
+            "from iSpy.supervisor.process import Supervisor\n"
+            "class DummyStatus:\n"
+            "    serving = True\n"
+            "child = [sys.executable, '-c', "
+            + repr(child_code)
+            + "]\n"
+            "sup = Supervisor(child_command=child, host='127.0.0.1', port=0)\n"
+            "sup.status_server = DummyStatus()\n"
+            "with sup._lock:\n"
+            "    sup._spawn_locked()\n"
+            "sup.proc.wait(timeout=10)\n"
+            "sys.stdout.flush()\n"
+            "sys.stderr.flush()\n"
+        )
+        env = os.environ.copy()
+        existing = env.get("PYTHONPATH")
+        env["PYTHONPATH"] = str(REPO_ROOT) + (
+            os.pathsep + existing if existing else ""
+        )
+        with tempfile.TemporaryDirectory() as cwd:
+            proc = subprocess.run(
+                [sys.executable, "-c", script],
+                cwd=cwd,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("child-out", proc.stdout)
+        self.assertIn("child-err", proc.stderr)
+
+
 class DefaultChildCommandTests(unittest.TestCase):
     def test_supervisor_spawns_ispy_run_with_only_runtime_args(self):
         # Boot/validation/tests happen in ispy-boot before the supervisor
@@ -625,6 +758,11 @@ class DefaultChildCommandTests(unittest.TestCase):
             ) as popen:
                 with supervisor._lock:
                     supervisor._spawn_locked()
+                # Let the watcher finish while cwd is still the temp dir; it
+                # records the child-exit state relative to cwd.
+                for watcher in list(supervisor._watchers):
+                    watcher.join(timeout=5)
+            self.assertNotIn("creationflags", popen.call_args.kwargs)
             cmd = popen.call_args.args[0]
             self.assertEqual(
                 cmd,

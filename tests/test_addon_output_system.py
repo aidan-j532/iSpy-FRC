@@ -4,6 +4,8 @@ NetworkTables publishing (auto type detection, JSON fallback, selectable
 sources). See the add-on source and tests for the output contract."""
 
 import json
+import os
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -16,6 +18,24 @@ from iSpy.plugins.bases import (
 )
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1] / "iSpy" / "plugins"
+
+
+class _TmpCwd:
+    """Keep runtime state writes (control channel/service state) isolated."""
+
+    def __init__(self):
+        self._tmp = None
+        self._old = None
+
+    def __enter__(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self._old = os.getcwd()
+        os.chdir(self._tmp.name)
+        return Path(self._tmp.name)
+
+    def __exit__(self, *exc):
+        os.chdir(self._old)
+        self._tmp.cleanup()
 
 BARE_CONTEXT = {
     "config": iSpyAddonConfig({}),
@@ -156,7 +176,8 @@ class DuplicateOutputKeyTests(unittest.TestCase):
             "frame_processors": {},
         }
         with self.assertLogs("iSpy.iSpy", level="WARNING") as captured:
-            vision = iSpy(cameras=[], config=cfg)
+            with _TmpCwd():
+                vision = iSpy(cameras=[], config=cfg)
         try:
             clash_logs = [m for m in captured.output if "'clash'" in m]
             self.assertTrue(clash_logs, f"no collision warning in {captured.output}")
@@ -449,23 +470,25 @@ class SaveSettingsOutputKeyValidationTests(unittest.TestCase):
 
         from iSpy.web.Backend.PluginStatus import PluginStatusModule
 
-        cfg = iSpyConfig()
-        cfg.config["app_mode"] = False
-        cfg.config["plugins"] = {
-            "trackers": {},
-            "utilities": {"example/example_utility": {}},
-            "frame_processors": {},
-        }
-        mod = PluginStatusModule({"config": cfg, "vision_instance": Mock()})
-        req = Mock()
-        req.get_json.return_value = {
-            "name": "example/example_utility",
-            "type": "utility",
-            "settings": settings,
-        }
-        with flask.Flask(__name__).app_context():
-            with mock.patch("iSpy.web.Backend.PluginStatus.request", req):
-                resp = mod._save_settings()
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(iSpyConfig, "_configure_logging"):
+                cfg = iSpyConfig(file_path=str(Path(tmp) / "config.json"))
+            cfg.config["app_mode"] = False
+            cfg.config["plugins"] = {
+                "trackers": {},
+                "utilities": {"example/example_utility": {}},
+                "frame_processors": {},
+            }
+            mod = PluginStatusModule({"config": cfg, "vision_instance": Mock()})
+            req = Mock()
+            req.get_json.return_value = {
+                "name": "example/example_utility",
+                "type": "utility",
+                "settings": settings,
+            }
+            with flask.Flask(__name__).app_context():
+                with mock.patch("iSpy.web.Backend.PluginStatus.request", req):
+                    resp = mod._save_settings()
         return resp, cfg
 
     def test_valid_key_saved_normalized(self):

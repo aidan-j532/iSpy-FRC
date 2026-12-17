@@ -105,6 +105,7 @@ pre.log{margin:18px 0 0;padding:16px;background:var(--log-bg);border:1px solid v
 .small{font-size:.86rem}
 code{font:.9em/1.4 ui-monospace,SFMono-Regular,Consolas,monospace;background:var(--bg);
   border:1px solid var(--border);border-radius:4px;padding:1px 5px}
+[hidden]{display:none!important}
 @media (max-width:520px){.shell{padding:28px 16px}.card{padding:22px}.meta{grid-template-columns:1fr}}
 """
 
@@ -175,114 +176,23 @@ def _log_block(state: dict, *, element_id: str | None = None) -> str:
     return f'<pre class="log"{id_attr}>{_esc(text)}</pre>'
 
 
-def _poll_js(state_key: str, web_enabled: bool | None = None) -> str:
-    expected_web = "null" if web_enabled is None else json.dumps(bool(web_enabled))
-    return f"""
-(function () {{
-  const expectedState = {_script_json(state_key)};
-  const expectedWeb = {expected_web};
-  let failures = 0;
-  async function poll() {{
-    try {{
-      const r = await fetch("/api/supervisor/state", {{cache: "no-store"}});
-      if (!r.ok) throw new Error("http " + r.status);
-      const j = await r.json();
-      failures = 0;
-      const phaseEl = document.getElementById("boot-phase");
-      if (phaseEl && j.phase) phaseEl.textContent = j.phase;
-      const logEl = document.getElementById("boot-log");
-      if (logEl && Array.isArray(j.log_tail)) {{
-        logEl.textContent = j.log_tail.length
-          ? j.log_tail.join("\\n")
-          : "No log output yet - Outputs/log.txt is not readable.";
-      }}
-      const childTookOver = j.served_by && j.served_by !== "supervisor";
-      if (childTookOver || j.state !== expectedState || (expectedWeb !== null && !!j.web_enabled !== expectedWeb)) {{
-        window.location.reload();
-      }}
-    }} catch (e) {{
-      // During `ispy setup` the server intentionally disappears when setup
-      // finishes; reloading there would just replace the page with a browser
-      // error. Other pages keep polling and the next successful request reloads.
-      failures++;
-    }}
-  }}
-  setInterval(poll, 2000);
-}})();
-"""
-
-
-def _action_js() -> str:
+def _fresh_boot_poll_js() -> str:
     return """
-window.ispyAction = async function (path, opts) {
-  opts = opts || {};
-  if (opts.confirm && !window.confirm(opts.confirm)) return;
-  const err = document.getElementById("action-error");
-  const buttons = document.querySelectorAll("button[data-action]");
-  buttons.forEach(function (b) { b.disabled = true; });
-  if (err) err.textContent = "";
-  try {
-    const r = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"});
-    let j = {};
-    try { j = await r.json(); } catch (e) {}
-    if (!r.ok || j.ok === false) throw new Error(j.error || ("HTTP " + r.status));
-    if (err) err.textContent = opts.wait || "Working...";
-  } catch (e) {
-    if (err) err.textContent = e.message || String(e);
-    buttons.forEach(function (b) { b.disabled = false; });
+(function () {
+  async function poll() {
+    try {
+      const r = await fetch("/api/supervisor/state", {cache: "no-store"});
+      if (!r.ok) return;
+      const j = await r.json();
+      if (j && (j.state !== "fresh_boot" || (j.served_by && j.served_by !== "supervisor"))) {
+        window.location.reload();
+      }
+    } catch (e) {
+      // Setup owns the port briefly and then exits; keep waiting.
+    }
   }
-};
-"""
-
-
-def _restarting_body(state: dict, messages: dict) -> str:
-    title = "iSpy is restarting" if state.get("state") == "restarting" else "iSpy is stopping"
-    subtitle = (
-        "You will be reconnected once it boots up."
-        if state.get("state") == "restarting"
-        else "The web UI will return when iSpy is ready."
-    )
-    choices = messages["restarting"]
-    image = messages.get("image")
-    image_html = (
-        '<img src="/restarting-image" alt="iSpy restarting">' if image else ""
-    )
-    return f"""
-<main class="card restart-card">
-  {image_html}
-  <h1>{_esc(title)}</h1>
-  <p class="sub">{_esc(subtitle)}</p>
-  <span class="wiggle" id="rotating-message">{_esc(random.choice(choices))}</span>
-  <p class="small muted">This page reconnects automatically.</p>
-</main>
-<script>
-(function () {{
-  const messages = {_script_json(choices)};
-  let i = 0;
-  const el = document.getElementById("rotating-message");
-  setInterval(function () {{
-    i = (i + 1) % messages.length;
-    el.textContent = messages[i];
-  }}, 8000);
-}})();
-</script>
-"""
-
-
-def _idle_body() -> str:
-    return f"""
-<div class="shell">
-  {_brand()}
-  <main class="card">
-    <h1>iSpy isn't running</h1>
-    <p class="sub">The vision process is stopped. Start it to bring the pipeline and web UI back.</p>
-    <div class="actions">
-      <button class="primary" data-action onclick="ispyAction('/api/supervisor/start', {{wait:'Starting iSpy...'}})">Start iSpy</button>
-    </div>
-    <div class="error" id="action-error"></div>
-    <div class="note small">The status page stays available on port 5000 while iSpy starts.</div>
-  </main>
-</div>
+  setInterval(poll, 2000);
+})();
 """
 
 
@@ -310,148 +220,262 @@ def _fresh_boot_body(messages: dict, state: dict) -> str:
 """
 
 
-def _booting_body(state: dict) -> str:
-    phase = state.get("phase") or "Starting the vision process"
-    return f"""
-<div class="shell">
-  {_brand()}
-  <main class="card">
-    <h1>iSpy is booting</h1>
-    <p class="sub">The vision process is starting. The full UI will load automatically.</p>
-    <div class="phase"><span class="dot"></span><span id="boot-phase">{_esc(phase)}</span></div>
-    <div class="note small">This can take a little longer while models and camera pipelines initialize.</div>
-    {_log_block(state, element_id="boot-log")}
-  </main>
-</div>
-"""
-
-
-def _web_off_body(state: dict) -> str:
-    reason = state.get("web_off_reason") or "the web UI is disabled for this run"
-    return f"""
-<div class="shell">
-  {_brand()}
-  <main class="card">
-    <h1>The iSpy web UI is off for this run</h1>
-    <p class="sub">Vision is still running. {_esc(reason)}. The full dashboard is not being served.</p>
-    <div class="note warn">Detection, trackers, NetworkTables and the device connection are untouched.</div>
-    <div class="actions">
-      <button class="primary" data-action onclick="ispyAction('/api/supervisor/restart-normal', {{wait:'Restarting with normal settings...'}})">Restart with normal settings</button>
-    </div>
-    <div class="error" id="action-error"></div>
-    <div class="note small">This sets performance_level back to 4 (Full Features) and restarts iSpy. It is the same as running <code>ispy performance 4</code> and restarting.</div>
-  </main>
-</div>
-"""
-
-
-def _running_unavailable_body(state: dict) -> str:
-    return f"""
-<div class="shell">
-  {_brand()}
-  <main class="card">
-    <h1>iSpy is running, but its web UI did not take over the port</h1>
-    <p class="sub">Vision is alive; port 5000 is still held by the supervisor. Restart iSpy to try again.</p>
-    {_log_block(state)}
-    <div class="actions">
-      <button class="primary" data-action onclick="ispyAction('/api/supervisor/restart', {{confirm:'This stops vision and the device connection for a few seconds. Do not do this during operation. Continue?', wait:'Restarting iSpy...'}})">Restart iSpy</button>
-    </div>
-    <div class="error" id="action-error"></div>
-  </main>
-</div>
-"""
-
-
-def _crashed_body(state: dict) -> str:
-    stopped = state.get("state") == "crash_loop_stopped"
-    attempt = state.get("attempt_label") or "0/5"
-    if stopped:
-        title = "iSpy stopped after repeated crashes"
-        sub = (
-            f"It crashed {attempt} times, so the automatic restart loop stopped. "
-            "Check the log below, fix the cause, then restart."
+def _control_details(state: dict) -> tuple[str, str]:
+    """Return the initial heading/detail text for the supervisor control page."""
+    current = state.get("state") or "idle"
+    if current == "idle":
+        return "iSpy is stopped", "Use Start or Restart to launch iSpy."
+    if current == "booting":
+        return (
+            "iSpy is starting",
+            state.get("phase") or "Starting the vision process. This page updates automatically.",
         )
-        action = "Restart iSpy"
-    else:
-        title = "iSpy crashed"
-        sub = (
-            f"Restart attempt {attempt}. The supervisor will try again automatically. "
-            "You can also restart now."
+    if current == "restarting":
+        return (
+            "iSpy is restarting",
+            state.get("phase")
+            or "Restarting the vision process. This page updates automatically.",
         )
-        action = "Restart now"
-    error = state.get("last_error") or ""
+    if current == "stopping":
+        return (
+            "iSpy is stopping",
+            state.get("phase") or "Stopping the vision process.",
+        )
+    if current == "running":
+        if not state.get("web_enabled", True):
+            reason = (
+                state.get("web_off_reason")
+                or "the web UI is disabled for this run"
+            )
+            return (
+                "The iSpy web UI is off for this run",
+                f"Vision is still running. {reason}. The full dashboard is not being served.",
+            )
+        return (
+            "iSpy is running",
+            "Waiting for the dashboard to take over. This page updates automatically.",
+        )
+    if current == "crashed":
+        attempt = state.get("attempt_label") or "0/5"
+        error = state.get("last_error") or ""
+        detail = (
+            f"Restart attempt {attempt}. The supervisor will try again automatically."
+        )
+        if error:
+            detail = f"{detail} {error}"
+        return "iSpy crashed", detail
+    if current == "crash_loop_stopped":
+        attempt = state.get("attempt_label") or "0/5"
+        error = state.get("last_error") or ""
+        detail = f"It crashed {attempt} times, so the automatic restart loop stopped."
+        if error:
+            detail = f"{detail} {error}"
+        return "iSpy stopped after repeated crashes", detail
+    detail = state.get("phase") or state.get("message") or ""
+    return f"iSpy is {current}", detail
+
+
+def _control_body(state: dict) -> str:
+    current = state.get("state") or "idle"
+    title, detail = _control_details(state)
+    web_off = current == "running" and not state.get("web_enabled", True)
+    reason = (
+        state.get("web_off_reason") or "the web UI is disabled for this run"
+    )
+    hidden_attr = "" if web_off else " hidden"
+    web_enabled_attr = "true" if state.get("web_enabled", True) else "false"
     return f"""
 <div class="shell">
   {_brand()}
-  <main class="card">
-    <h1>{_esc(title)}</h1>
-    <p class="sub">{_esc(sub)}</p>
-    <dl class="meta">
-      <div><dt>Attempt</dt><dd>{_esc(attempt)}</dd></div>
-      <div><dt>State</dt><dd>{_esc(state.get("state"))}</dd></div>
-      <div><dt>Last error</dt><dd>{_esc(error or "process exited")}</dd></div>
-    </dl>
-    {_log_block(state)}
+  <main class="card" id="supervisor-control" data-state="{_esc(current)}" data-web-enabled="{web_enabled_attr}" data-web-off-reason="{_esc(reason)}">
+    <h1 id="supervisor-title">{_esc(title)}</h1>
+    <p class="sub" id="supervisor-detail">{_esc(detail)}</p>
     <div class="actions">
-      <button class="primary" data-action onclick="ispyAction('/api/supervisor/restart', {{confirm:'This stops vision and the device connection for a few seconds. Do not do this during operation. Continue?', wait:'Restarting iSpy...'}})">{_esc(action)}</button>
+      <button class="primary" data-action="start" onclick="ispyAction('/api/supervisor/start', {{wait:'Starting iSpy...'}})">Start iSpy</button>
+      <button data-action="stop" onclick="ispyAction('/api/supervisor/stop', {{wait:'Stopping iSpy...'}})">Stop iSpy</button>
+      <button data-action="restart" onclick="ispyAction('/api/supervisor/restart', {{wait:'Restarting iSpy...'}})">Restart iSpy</button>
+    </div>
+    <div id="web-off-controls"{hidden_attr}>
+      <div class="note warn">Detection, trackers, NetworkTables and the device connection are untouched.</div>
+      <div class="actions">
+        <button class="primary" data-action="restart-normal" onclick="ispyAction('/api/supervisor/restart-normal', {{wait:'Restarting with normal settings...'}})">Restart with normal settings</button>
+      </div>
+      <div class="note small" id="web-off-reason">Vision is still running. {_esc(reason)}. This sets performance_level back to 4 (Full Features) and restarts iSpy. It is the same as running <code>ispy performance 4</code> and restarting.</div>
     </div>
     <div class="error" id="action-error"></div>
+    <div class="note small">This page polls the supervisor automatically and opens the dashboard as soon as iSpy is running.</div>
   </main>
 </div>
+"""
+
+
+def _control_js() -> str:
+    return """
+(function () {
+  let busy = false;
+  const root = document.getElementById("supervisor-control");
+  let current = {
+    state: (root && root.dataset.state) || "idle",
+    web_enabled: !root || root.dataset.webEnabled !== "false",
+    web_off_reason: (root && root.dataset.webOffReason) || "",
+  };
+
+  function describe(j) {
+    const state = (j && j.state) || "idle";
+    let title = "iSpy is " + state;
+    let detail = (j && (j.phase || j.message)) || "";
+    if (state === "idle") {
+      title = "iSpy is stopped";
+      detail = "Use Start or Restart to launch iSpy.";
+    } else if (state === "booting") {
+      title = "iSpy is starting";
+      detail = (j && j.phase) || "Starting the vision process. This page updates automatically.";
+    } else if (state === "restarting") {
+      title = "iSpy is restarting";
+      detail = (j && j.phase) || "Restarting the vision process. This page updates automatically.";
+    } else if (state === "stopping") {
+      title = "iSpy is stopping";
+      detail = (j && j.phase) || "Stopping the vision process.";
+    } else if (state === "running") {
+      if (j && j.web_enabled === false) {
+        title = "The iSpy web UI is off for this run";
+        detail = "Vision is still running. " +
+          ((j && j.web_off_reason) || "the web UI is disabled for this run") +
+          ". The full dashboard is not being served.";
+      } else {
+        title = "iSpy is running";
+        detail = "Waiting for the dashboard to take over. This page updates automatically.";
+      }
+    } else if (state === "crashed") {
+      title = "iSpy crashed";
+      detail = "Restart attempt " + ((j && j.attempt_label) || "0/5") +
+        ". The supervisor will try again automatically.";
+      if (j && j.last_error) detail += " " + j.last_error;
+    } else if (state === "crash_loop_stopped") {
+      title = "iSpy stopped after repeated crashes";
+      detail = "It crashed " + ((j && j.attempt_label) || "0/5") +
+        " times, so the automatic restart loop stopped.";
+      if (j && j.last_error) detail += " " + j.last_error;
+    }
+    return {title: title, detail: detail};
+  }
+
+  function actionAllowed(action, j) {
+    const state = (j && j.state) || "idle";
+    if (action === "start") {
+      return state === "idle" || state === "crashed" || state === "crash_loop_stopped";
+    }
+    if (action === "stop") {
+      return state !== "idle" && state !== "stopping" && state !== "fresh_boot";
+    }
+    return state !== "fresh_boot";
+  }
+
+  function updateButtons() {
+    document.querySelectorAll("button[data-action]").forEach(function (button) {
+      button.disabled = busy || !actionAllowed(button.dataset.action, current);
+    });
+  }
+
+  function applyState(j) {
+    current = j || {};
+    const state = current.state || "idle";
+    document.body.dataset.state = state;
+    const titleEl = document.getElementById("supervisor-title");
+    const detailEl = document.getElementById("supervisor-detail");
+    const described = describe(current);
+    if (titleEl) titleEl.textContent = described.title;
+    if (detailEl) detailEl.textContent = described.detail;
+    const webOff = state === "running" && current.web_enabled === false;
+    const webOffEl = document.getElementById("web-off-controls");
+    if (webOffEl) webOffEl.hidden = !webOff;
+    const reasonEl = document.getElementById("web-off-reason");
+    if (reasonEl) {
+      reasonEl.textContent = "Vision is still running. " +
+        (current.web_off_reason || "the web UI is disabled for this run") +
+        ". This sets performance_level back to 4 (Full Features) and restarts iSpy. " +
+        "It is the same as running ispy performance 4 and restarting.";
+    }
+    updateButtons();
+  }
+
+  let polling = false;
+  async function poll() {
+    if (polling) return;
+    polling = true;
+    try {
+      const r = await fetch("/api/supervisor/state", {cache: "no-store"});
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      const j = await r.json();
+      const childServes = j && j.served_by && j.served_by !== "supervisor";
+      if (childServes) {
+        // The child's Flask app owns :5000 now. Once its runtime is ready,
+        // reload into the real dashboard; until then stay on this control
+        // page (its actions still work through the child's proxy routes).
+        if (j.state === "running") {
+          window.location.reload();
+          return;
+        }
+      }
+      applyState(j);
+    } catch (e) {
+      // The port can be briefly unbound during the hand-off; keep polling.
+    } finally {
+      polling = false;
+    }
+  }
+
+  window.ispyAction = async function (path, opts) {
+    opts = opts || {};
+    if (busy) return;
+    const err = document.getElementById("action-error");
+    busy = true;
+    updateButtons();
+    if (err) err.textContent = opts.wait || "Working...";
+    try {
+      const r = await fetch(path, {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: "{}",
+      });
+      let j = {};
+      try { j = await r.json(); } catch (e) {}
+      if (!r.ok || j.ok === false) {
+        throw new Error(j.error || ("HTTP " + r.status));
+      }
+      if (err) err.textContent = "";
+    } catch (e) {
+      if (err) err.textContent = e.message || String(e);
+    } finally {
+      busy = false;
+      updateButtons();
+      poll();
+    }
+  };
+
+  // The server already painted the initial heading/detail (including crash
+  // attempt and error text); only sync button availability until poll()
+  // returns a complete snapshot.
+  document.body.dataset.state = current.state || "idle";
+  updateButtons();
+  poll();
+  setInterval(poll, 1000);
+})();
 """
 
 
 def render_page(state: dict) -> bytes:
-    messages = load_messages()
-    current = state.get("state")
-    action_js = _action_js()
-    if current in ("restarting", "stopping"):
+    if state.get("state") == "fresh_boot":
+        messages = load_messages()
         return _shell(
-            "Restarting" if current == "restarting" else "Stopping",
-            _restarting_body(state, messages),
-            restart=True,
-            extra_js=action_js + _poll_js(current),
-        )
-    if current == "fresh_boot":
-        return _shell(
-            "Fresh boot",
+            "iSpy is setting up",
             _fresh_boot_body(messages, state),
-            extra_js=action_js + _poll_js("fresh_boot"),
-        )
-    if current == "booting":
-        return _shell(
-            "Booting",
-            _booting_body(state),
-            extra_js=action_js + _poll_js("booting"),
-        )
-    if current == "crashed":
-        return _shell(
-            "Crashed",
-            _crashed_body(state),
-            extra_js=action_js + _poll_js("crashed"),
-        )
-    if current == "crash_loop_stopped":
-        return _shell(
-            "Crash loop stopped",
-            _crashed_body(state),
-            extra_js=action_js + _poll_js("crash_loop_stopped"),
-        )
-    if current == "running":
-        if not state.get("web_enabled", True):
-            return _shell(
-                "Web UI off",
-                _web_off_body(state),
-                extra_js=action_js + _poll_js("running", web_enabled=False),
-            )
-        return _shell(
-            "Web UI unavailable",
-            _running_unavailable_body(state),
-            extra_js=action_js + _poll_js("running", web_enabled=True),
+            extra_js=_fresh_boot_poll_js(),
         )
     return _shell(
-        "Not running",
-        _idle_body(),
-        extra_js=action_js + _poll_js("idle"),
+        "iSpy Control",
+        _control_body(state),
+        extra_js=_control_js(),
     )
 
 
