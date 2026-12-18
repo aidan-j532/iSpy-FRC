@@ -11,13 +11,15 @@ and dependencies in place. First-time setup can be retried if it did not finish.
 Local code edits are preserved automatically; no update opt-out setting is needed.
 If source files are missing from an existing installation, startup reports the
 problem rather than overwriting the working copy. Application updates are outside
-the launcher's scope; a manual web-UI update flow is a separate future feature.
+the launcher's scope; Settings → Updates checks and applies updates explicitly.
 
 While iSpy runs, its native control window stays in the taskbar or Dock.
 Minimizing or closing the window keeps iSpy running. Opening the launcher again
-restores the existing control window. Open Dashboard opens the web interface;
-Restart stops the current runtime before starting another; Stop releases the
-runtime and exits the launcher completely.
+restores the existing control window. Open Dashboard opens the web interface.
+The launcher starts the Python supervisor on the saved port. Restart replaces
+the vision runtime while keeping the supervisor running; Stop shuts down both
+and exits the launcher. The supervisor also activates pending web-UI updates and
+restores the previous code if startup fails.
 
 Settings and models are stored in `%LOCALAPPDATA%/iSpy FRC` on Windows and
 `~/Library/Application Support/iSpy FRC` on macOS, outside the app bundle.
@@ -25,6 +27,13 @@ The saved dashboard port is in `launcher-settings.json`. Setup diagnostics are
 in `launcher.log`. Windows uses the system WebView2 runtime for its native window.
 
 ## GitHub releases
+
+For unpublished update testing, explicitly set `ISPY_TEST_UPDATE_MANIFEST` to a
+local JSON manifest and enter `local-test` in Settings → Updates. The manifest
+contains a 40-character hexadecimal `commit` identity, a sibling `.tar.gz`
+`archive` filename, and its SHA256 `sha256`. Apply pins that checksum and uses
+the normal validation, supervisor activation, and rollback flow. This feed is
+disabled by default; it neither publishes files nor contacts GitHub.
 
 Open **Actions → Release → Run workflow**, choose the branch, and enter a new tag
 such as `v3.0.0`. The workflow builds the Windows EXE, Apple Silicon DMG and

@@ -21,6 +21,7 @@ from iSpy.core.control_channel import (
 )
 from iSpy.supervisor.config import write_normal_web_settings
 from iSpy.supervisor.status_server import StatusServer
+from iSpy.core.application_updates import UpdateStore
 
 logger = logging.getLogger("iSpy.supervisor")
 
@@ -76,11 +77,13 @@ class Supervisor:
                 "START": self.request_start,
                 "STOP": self.request_stop,
                 "RESTART": self.request_restart,
+                "SHUTDOWN": self._request_shutdown,
                 "PING": lambda: None,
             },
             state_updater=update_supervisor_state,
         )
         self._watchers: set[threading.Thread] = set()
+        self._updates = UpdateStore()
 
     # ------------------------------------------------------------------
     # state
@@ -198,6 +201,9 @@ class Supervisor:
             self._record_locked()
         clear_child_state()
         logger.info("Supervisor stopped")
+
+    def _request_shutdown(self):
+        self._stopping.set()
 
     # ------------------------------------------------------------------
     # actions (called by the status API / control channel)
@@ -331,6 +337,7 @@ class Supervisor:
             return
         if self.proc is not None and self.proc.poll() is None:
             return
+        trial = self._updates.activate()
         if not self.status_server.serving:
             # _ensure_status_server() normally did this; keep a last attempt here
             # so a spawn never leaves the port unanswered after a hand-off.
@@ -376,6 +383,36 @@ class Supervisor:
         )
         self._watchers.add(watcher)
         watcher.start()
+        if trial:
+            threading.Thread(target=self._verify_update_startup, args=(self.proc,),
+                             name="ispy-update-startup", daemon=True).start()
+
+    def _verify_update_startup(self, proc):
+        deadline = time.monotonic() + 90
+        healthy_since = None
+        while time.monotonic() < deadline:
+            with self._lock:
+                if self.proc is not proc or proc.poll() is not None:
+                    return
+                child = read_child_state()
+                if child.get("status") == "running" and child.get("pid") == proc.pid:
+                    healthy_since = healthy_since or time.monotonic()
+                    if time.monotonic() - healthy_since >= 3:
+                        self._updates.confirm()
+                        return
+                else:
+                    healthy_since = None
+            time.sleep(0.25)
+        # The normal watcher performs rollback and restores the previous child.
+        with self._lock:
+            if self.proc is proc and proc.poll() is None:
+                proc.terminate()
+            else:
+                return
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
 
     def _watch_child(self, proc: subprocess.Popen):
         rc = proc.wait()
@@ -387,6 +424,8 @@ class Supervisor:
             if self._restart_requested or self._stop_requested:
                 # The stop/restart worker owns the next state transition.
                 return
+            if self._updates.rollback("Updated runtime failed to complete startup verification"):
+                rc = 1
             clear_child_state()
             if rc == 0:
                 self.state = "idle"

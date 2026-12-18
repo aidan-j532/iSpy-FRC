@@ -19,7 +19,7 @@ test('provision once preserves edited and untracked files when a newer bundle is
     expect(readFileSync(join(directory, 'iSpy/core/game_loop.py'), 'utf8')).toBe('local edit');
     expect(readFileSync(join(directory, 'iSpy/local.txt'), 'utf8')).toBe('untracked work');
     rmSync(join(directory, 'iSpy/core/game_loop.py'));
-    expect(() => provisionProject(newer, digest(newer), directory)).toThrow('incomplete');
+    expect(() => provisionProject(newer, digest(newer), directory)).toThrow('files are missing');
     expect(existsSync(join(directory, 'iSpy/core/game_loop.py'))).toBe(false);
   } finally {rmSync(directory, {recursive: true, force: true});}
 });

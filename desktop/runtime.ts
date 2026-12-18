@@ -9,6 +9,10 @@ export function processAlive(pid: number | undefined) {
 
 /** iSpy's existing local control channel releases cameras and the web listener. */
 export function requestShutdown(port: number) {
+  return requestControl(port, 'SHUTDOWN');
+}
+
+export function requestControl(port: number, command: 'SHUTDOWN' | 'STOP' | 'RESTART' | 'PING') {
   if (!Number.isInteger(port) || port < 1 || port > 65535) return Promise.reject(Error('iSpy control channel is unavailable.'));
   return new Promise<void>((resolve, reject) => {
     const socket = connect({host: '127.0.0.1', port});
@@ -16,7 +20,7 @@ export function requestShutdown(port: number) {
     let settled = false;
     const finish = (error?: Error) => {if (settled) return; settled = true; socket.destroy(); error ? reject(error) : resolve();};
     socket.setTimeout(3000, () => finish(Error('iSpy did not acknowledge shutdown.')));
-    socket.once('connect', () => socket.write('SHUTDOWN\n'));
+    socket.once('connect', () => socket.write(command + '\n'));
     socket.on('data', bytes => {
       reply += bytes.toString();
       if (reply.length > 4096) finish(Error('Invalid iSpy control response.'));

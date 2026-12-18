@@ -142,6 +142,10 @@
 
   // Direct, unsupervised restart path. Supervisor-managed processes use the
   // /api/supervisor/* controls in Settings instead.
+  window.awaitISpyRestart = runtimeId => {
+    awaitingRuntime = runtimeId;
+    window.connLost('iSpy is restarting', 'This page reconnects automatically.', 'restart');
+  };
   window.restartISpy = async button => {
     if (restartButton) return;
     restartButton = button;
@@ -154,8 +158,7 @@
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || 'Restart failed');
-      awaitingRuntime = result.runtime_id;
-      window.connLost('iSpy is restarting', 'This page reconnects automatically.', 'restart');
+      window.awaitISpyRestart(result.runtime_id);
     } catch (error) {
       button.disabled = false;
       setRestartLabel(button, 'Restart iSpy');

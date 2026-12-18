@@ -10,6 +10,7 @@ block head %}
 <h1>Settings</h1>
 
 <div class="settings-tabs" id="tabs">
+  <button class="settings-tab" onclick="switchTab('updates', this)">Updates</button>
   <button class="settings-tab active" onclick="switchTab('general', this)">
     General
   </button>
@@ -45,6 +46,18 @@ block head %}
   <span id="msg" class="settings-msg"></span>
 </div>
 
+<div id="tab-updates" class="settings-tab-content" style="display: none">
+  <div class="settings-section">
+    <h3>Application updates</h3>
+    <p>Check for a release, then apply it to install and restart.</p>
+    <label for="update-ref">Tag, branch, or commit (optional)</label>
+    <input id="update-ref" type="text" placeholder="Latest release if blank" maxlength="200" />
+    <button class="btn btn-secondary" id="updates-check">Check for updates</button>
+    <button class="btn btn-ok" id="updates-apply" disabled>Apply and restart</button>
+    <p id="updates-message" role="status">No update checked.</p>
+    <p class="text-dim">Keeps settings, models, and recordings. Applying requires the supervisor (ispy start). Dependency changes require manual installation.</p>
+  </div>
+</div>
 <div id="tab-general" class="settings-tab-content">
   <div class="settings-section">
     <h3>
@@ -1867,4 +1880,5 @@ block head %}
   }
 </script>
 
+<script src="{{ url_for('static', filename='js/updates.js') }}"></script>
 {% endblock %}
