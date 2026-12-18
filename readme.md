@@ -59,7 +59,7 @@ launcher binaries remain installer-updated.
 
 ## Documentation
 
-Full documentation lives in [`iSpy-Docs/`](iSpy-Docs/) and is published at the project site. Topics:
+Full documentation lives in [`iSpy-Docs/`](iSpy-Docs/) and is published at the project site, or the [Github Page](aidan-j532.github.io/iSpy-FRC/) Topics:
 
 - [Getting started](iSpy-Docs/docs/getting-started.mdx)
 - [Installation](iSpy-Docs/docs/installation.mdx)
