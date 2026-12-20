@@ -142,6 +142,31 @@ _ALLOWED_NETWORKS = tuple(
 )
 
 
+# public DNS resolvers used for internet reachability probes
+# (these are literal IPs so DNS round-tripping won't leak to LAN-only paths)
+_PUBLIC_DNS = (("1.1.1.1", 53), ("8.8.8.8", 53))
+
+
+def _probe_internet(timeout: float = 2.0) -> bool:
+    """Check if the public internet is reachable via DNS-level TCP probes.
+
+    Uses ``_original_connect`` directly so it bypasses the offline socket guard.
+    Probes a small fixed set of public DNS servers; returns True as soon as one
+    reply is received.  If all probes fail, returns False (no internet)."""
+    import socket as _sock
+
+    for host, port in _PUBLIC_DNS:
+        try:
+            s = _sock.socket(_sock.AF_INET, _sock.SOCK_STREAM)
+            s.settimeout(timeout)
+            _original_connect(s, (host, port))
+            s.close()
+            return True
+        except Exception:
+            continue
+    return False
+
+
 def _ip_is_local(ip) -> bool:
     mapped = getattr(ip, "ipv4_mapped", None)
     if mapped is not None:

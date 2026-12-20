@@ -8,6 +8,23 @@ from iSpy.boot.args import add_runtime_arguments, runtime_child_arguments
 
 os.environ.setdefault("OPENCV_LOG_LEVEL", "ERROR")
 
+
+def _ensure_utf8_stdio() -> None:
+    # When the child's output is redirected, sys.stdout is bound to the
+    # legacy locale encoding with strict errors; log records holding
+    # characters outside that encoding would raise in StreamHandler.emit.
+    # Reconfigure stdio to UTF-8 with replacement so console logging
+    # cannot fail.
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            if getattr(stream, "encoding", None) not in (None, "utf-8"):
+                stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError, OSError):
+            pass
+
+
+_ensure_utf8_stdio()
+
 def _configure_quiet_logging() -> None:
     root = logging.getLogger()
     for handler in list(root.handlers):

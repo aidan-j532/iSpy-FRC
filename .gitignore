@@ -63,3 +63,4 @@ __pycache__/
 .claude/
 CLAUDE.local.md
 opencode.json
+tello_edu_follow_person.py

@@ -4,12 +4,55 @@
   let probing = false;
   let lost = false;
   let awaitingRuntime = null;
-  let restartButton = null;
+  let controlPending = null;
   const reasons = new Set();
 
-  function setRestartLabel(button, text) {
-    const label = button.querySelector?.('[data-restart-label]') || button;
-    label.textContent = text;
+  const CONTROL_LABELS = {
+    stop: 'Stop iSpy',
+    restart: 'Restart iSpy',
+  };
+  const CONTROL_PENDING_LABELS = {
+    stop: 'Stopping...',
+    restart: 'Restarting...',
+  };
+
+  function titleCase(text) {
+    return String(text || '')
+      .replace(/\b([a-z])/g, function (letter) { return letter.toUpperCase(); })
+      .replace(/\bISpy\b/g, 'iSpy');
+  }
+
+  function setControlLabel(button, text) {
+    if (!button || typeof button.setAttribute !== 'function') return;
+    button.setAttribute('aria-label', text);
+    button.setAttribute('title', text);
+  }
+
+  function controlActionButtons() {
+    return document.querySelectorAll('[data-ispy-control-action]');
+  }
+
+  function resetControl() {
+    controlPending = null;
+    controlActionButtons().forEach(function (button) {
+      button.disabled = false;
+      const action = button.getAttribute('data-ispy-control-action');
+      setControlLabel(button, CONTROL_LABELS[action] || action || '');
+    });
+    const control = document.getElementById('ispy-control');
+    if (control) {
+      control.classList.remove('open');
+      const toggle = document.getElementById('ispy-control-toggle');
+      if (toggle) toggle.setAttribute('aria-expanded', 'false');
+    }
+  }
+
+  function closeControl() {
+    const control = document.getElementById('ispy-control');
+    if (!control) return;
+    control.classList.remove('open');
+    const toggle = document.getElementById('ispy-control-toggle');
+    if (toggle) toggle.setAttribute('aria-expanded', 'false');
   }
 
   function clearConnection() {
@@ -21,11 +64,7 @@
     document.body.classList.remove('connection-lost');
     clearTimeout(retryTimer);
     retryTimer = null;
-    if (restartButton) {
-      restartButton.disabled = false;
-      setRestartLabel(restartButton, 'Restart iSpy');
-      restartButton = null;
-    }
+    resetControl();
     if (recovered) {
       document.querySelectorAll('img').forEach(img => {
         const url = new URL(img.src, location.href);
@@ -87,11 +126,12 @@
     if (typeof overlay.querySelector === 'function') {
       const titleElement = overlay.querySelector('.conn-overlay-title');
       const subtitleElement = overlay.querySelector('.conn-overlay-subtitle');
-      if (title && titleElement) titleElement.textContent = title;
+      if (title && titleElement) titleElement.textContent = titleCase(title);
       if (subtitle && subtitleElement) {
-        const dotted = window.ispyDottedTextHTML?.(subtitle);
+        const subtitleText = titleCase(subtitle);
+        const dotted = window.ispyDottedTextHTML?.(subtitleText);
         if (dotted) subtitleElement.innerHTML = dotted;
-        else subtitleElement.textContent = subtitle;
+        else subtitleElement.textContent = subtitleText;
       }
     }
     overlay.classList.add('visible');
@@ -116,8 +156,10 @@
     supervisor = data || null;
     window.ispySupervisorState = supervisor;
     if (data && typeof data.detected === 'boolean') {
-      document.querySelectorAll('.sidebar-bottom').forEach(element => {
-        element.hidden = data.detected;
+      document.querySelectorAll('#ispy-control').forEach(function (element) {
+        if (element && element.dataset) {
+          element.dataset.supervised = data.detected ? 'true' : 'false';
+        }
       });
     }
     if (data && typeof window.dispatchEvent === 'function') {
@@ -140,27 +182,99 @@
     return applySupervisorDetection(result);
   };
 
-  // Direct, unsupervised restart path. Supervisor-managed processes use the
-  // /api/supervisor/* controls in Settings instead.
-  window.restartISpy = async button => {
-    if (restartButton) return;
-    restartButton = button;
+  // Circular control actions: the Stop/Restart buttons act. A supervised
+  // process uses the supervisor control channel; an unsupervised one
+  // uses the local web app routes.
+  function isSupervised() {
+    const state = window.ispySupervisorState;
+    if (state && typeof state.detected === 'boolean') return state.detected;
+    const control = document.getElementById('ispy-control');
+    if (control) return control.dataset.supervised === 'true';
+    return false;
+  }
+
+  async function controlAction(action) {
+    if (controlPending) return;
+    if (action !== 'stop' && action !== 'restart') return;
+    if (typeof window.confirm === 'function' && !window.confirm(
+      action === 'stop'
+        ? 'Stop iSpy now? Vision, trackers and the device connection will stop until iSpy is started again.'
+        : 'Restart iSpy now? Vision, trackers and the device connection will drop for a few seconds. Do not do this during operation.'
+    )) return;
+    const button = document.querySelector('[data-ispy-control-action="' + action + '"]');
+    if (!button) return;
+    controlPending = action;
     button.disabled = true;
-    setRestartLabel(button, 'Restarting…');
+    setControlLabel(button, CONTROL_PENDING_LABELS[action]);
+    const url = isSupervised() ? '/api/supervisor/' + action : '/api/' + action;
     try {
-      const response = await fetch('/api/restart', {
-        method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}',
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: '{}',
         signal: AbortSignal.timeout(5000),
       });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error || 'Restart failed');
-      awaitingRuntime = result.runtime_id;
-      window.connLost('iSpy is restarting', 'This page reconnects automatically.', 'restart');
+      let result = {};
+      try { result = await response.json(); } catch (e) {}
+      if (!response.ok || result.ok === false || result.success === false) {
+        throw new Error(result.error || result.message || ('HTTP ' + response.status));
+      }
+      if (isSupervised()) {
+        if (action === 'stop') {
+          window.connLost('iSpy Is Stopping', 'The Web UI Will Return Shortly.', 'supervisor');
+        } else {
+          window.connLost('iSpy Is Restarting', 'This Page Reconnects Automatically.', 'supervisor');
+        }
+      } else if (action === 'restart') {
+        awaitingRuntime = result.runtime_id || null;
+        window.connLost('iSpy Is Restarting', 'This Page Reconnects Automatically.', 'restart');
+      } else {
+        window.connLost('iSpy Is Stopping', 'The Web UI Will Return Shortly.', 'generic');
+      }
     } catch (error) {
+      controlPending = null;
       button.disabled = false;
-      setRestartLabel(button, 'Restart iSpy');
-      restartButton = null;
-      showToast(error.message, 'error');
+      setControlLabel(button, CONTROL_LABELS[action]);
+      if (typeof window.showToast === 'function') {
+        window.showToast(error.message || String(error), 'error');
+      }
     }
-  };
+  }
+  window.ispyControlAction = controlAction;
+
+  // Circular control wiring: the toggle opens/closes the Stop/Restart
+  // stack; a click outside or Escape closes it.
+  function initControl() {
+    if (typeof document === 'undefined' || typeof document.getElementById !== 'function') return;
+    const control = document.getElementById('ispy-control');
+    if (!control) return;
+    const toggle = document.getElementById('ispy-control-toggle');
+    if (toggle) {
+      toggle.addEventListener('click', function (event) {
+        event.stopPropagation();
+        const open = control.classList.toggle('open');
+        toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+      });
+    }
+    control.querySelectorAll('[data-ispy-control-action]').forEach(function (button) {
+      if (typeof button.addEventListener !== 'function') return;
+      button.addEventListener('click', function () {
+        controlAction(button.getAttribute('data-ispy-control-action'));
+      });
+    });
+    document.addEventListener('click', function (event) {
+      if (typeof control.contains !== 'function' || !control.contains(event.target)) {
+        closeControl();
+      }
+    });
+    document.addEventListener('keydown', function (event) {
+      if (event.key === 'Escape') closeControl();
+    });
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initControl);
+  } else {
+    initControl();
+  }
 })();

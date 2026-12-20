@@ -1,27 +1,39 @@
 {
   "image": "iSpy/web/static/loading.svg",
+  "taglines": [
+    "iSpy is <span>loading</span>",
+    "iSpy is <span>watching</span>",
+    "iSpy is <span class=\"ok\">tracking</span>",
+    "iSpy is <span class=\"warn\">working on it</span>",
+    "iSpy is <span>processing</span>",
+    "iSpy is <span class=\"ok\">ready</span>",
+    "iSpy is <span class=\"muted\">thinking</span>",
+    "iSpy is <span>looking for targets</span>",
+    "iSpy is <span class=\"accent\">running</span>",
+    "iSpy is <span class=\"ok\">up and running</span>"
+  ],
   "restarting": [
-    "Get a sip of water.",
-    "Stretch your legs for a second.",
-    "Check that the robot battery is still connected.",
-    "This is a good time to make a note in the match log.",
-    "Take a breath - the field will still be there.",
-    "Look away from the screen for a moment.",
-    "Make sure nobody is standing in the robot's path.",
-    "One quick stretch, then back to it.",
-    "Tell your drive team the vision system is rebooting.",
-    "Almost there."
+    "Restarting iSpy...",
+    "Applying changes...",
+    "Bringing the cameras back online.",
+    "Restarting the vision pipeline.",
+    "Reloading configuration...",
+    "Almost back online.",
+    "Waiting for services to start.",
+    "Reinitializing cameras...",
+    "Starting the web interface.",
+    "This shouldn't take long."
   ],
   "fresh_boot": [
-    "Fresh boots take a little longer than normal ones.",
-    "Grab a snack - first-time setup downloads models.",
-    "This is the install path, so it only happens once.",
-    "Check that the board has a network connection.",
-    "The camera configuration will be ready when this finishes.",
-    "You can watch progress in Outputs/log.txt.",
-    "Have a look at the robot while iSpy sets itself up.",
-    "Take a walk and come back in a minute.",
-    "First boot also prepares the vision models.",
-    "Thanks for waiting - the web UI will be back shortly."
+    "Setting up iSpy for the first time.",
+    "Installing required dependencies...",
+    "Downloading vision models...",
+    "Preparing the camera configuration.",
+    "Setting up the inference backend.",
+    "This takes a little longer on first boot.",
+    "Checking the system configuration...",
+    "Installing model dependencies...",
+    "Almost finished with initial setup.",
+    "The first boot only happens once."
   ]
 }

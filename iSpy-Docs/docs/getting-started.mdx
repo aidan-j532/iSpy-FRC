@@ -26,6 +26,8 @@ ispy setup
 
 `ispy setup` creates fresh generated state, downloads the default model files, writes the initial config, and may detect a connected camera. It is destructive: it can replace existing configuration, models, outputs, and dataset state. Use it only for a new checkout or when you intentionally want a fresh setup; back up anything you need first. Do not run it to restart iSpy. First setup needs internet access to download the default models. If no camera is detected, you can add it in the web UI.
 
+To run the fresh setup and then continue straight into the supervised vision process, use `ispy setup --first-time` in place of the two commands. Adding `-s` installs and starts the watchdog service instead; in that case the command exits after setup and the service runs the supervisor. Runtime-only flags such as `--web`, `--dry`, and `--replay` apply to a foreground `--first-time` run and are not written into the service definition.
+
 ## 3. Start iSpy
 
 After fresh setup completes, start the camera pipelines and web UI:

@@ -20,6 +20,14 @@ The web app binds to `0.0.0.0` on port `5000`, so another device on the same net
 
 Because it listens on all interfaces, any device that can reach the vision computer may be able to reach the dashboard. Keep it on the team's trusted robot LAN or a similarly controlled network; do not port-forward it to the public internet. Use the network firewall to restrict access if the computer is also connected to a broader network.
 
+## Supervisor status and hand-off
+
+When iSpy is started with `ispy start` or `ispy-boot` (the default supervised mode), port `5000` stays available while the vision process boots, stops, restarts, or recovers from a crash. Open `http://localhost:5000/` to reach the supervisor control page. It is a minimal centered screen with the iSpy logo, the tagline “iSpy is awesome”, and a single **Start iSpy** button while iSpy is stopped; it keeps checking the supervisor automatically. Stop and Restart are not offered on this control page; they live in the circular control in the web UI.
+
+The hero's tagline is chosen at random from the editable `taglines` list in `iSpy/assets/ui_messages.json` every time the control page loads or refreshes. Wrap words in `<span>` (accent orange) or `<span class="accent">`, `<span class="ok">`, `<span class="warn">`, `<span class="bad">`, or `<span class="muted">` for color; any other markup is shown as plain text.
+
+Once the vision process is running and its dashboard takes over port `5000`, the page opens the dashboard automatically. If the supervisor takes port `5000` back — for example after a stop, crash, or restart — an open dashboard redirects back to the supervisor control page on its next status check. While iSpy is supervised, the web UI's circular control expands icon buttons for **Stop iSpy** and **Restart iSpy** to the left of the button; there is no sidebar restart button. The control page's single button becomes **Restart with normal settings** when the vision process is running with the web UI disabled. If you run `ispy-run` directly instead (or disable the supervisor with `ISPY_NO_SUPERVISOR=1`), there is no supervisor control page.
+
 ## What the UI is for
 
 The main pages are:

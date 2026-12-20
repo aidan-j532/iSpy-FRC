@@ -337,6 +337,7 @@ class iSpyConfig:
             "game_mode_web_off_next_run": False,
             "game_mode_app_mode_backup": None,
             "offline_mode": False,
+            "internet_connection": False,
             "max_fps": 0,
             "onboarding": {
                 "completed": False,

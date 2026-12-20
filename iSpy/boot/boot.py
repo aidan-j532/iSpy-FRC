@@ -41,8 +41,19 @@ _READINESS_WAIT_TIMEOUT_S = 1200
 # libs cant kill my logging
 _REAL_STDOUT_FD = os.dup(1)
 _REAL_STDERR_FD = os.dup(2)
-_REAL_STDOUT = os.fdopen(_REAL_STDOUT_FD, "w", buffering=1, closefd=False)
-_REAL_STDERR = os.fdopen(_REAL_STDERR_FD, "w", buffering=1, closefd=False)
+# Log messages can contain characters outside the legacy locale encoding
+# (device format strings, arrows, ellipses, ...). A stream bound to that encoding
+# with strict errors makes StreamHandler.emit raise, and logging then prints
+# the "--- Logging error ---" block for every such record. Bind UTF-8 with
+# replacement instead; the UTF-8 file handler keeps the original characters.
+_REAL_STDOUT = os.fdopen(
+    _REAL_STDOUT_FD, "w", buffering=1, closefd=False,
+    encoding="utf-8", errors="replace",
+)
+_REAL_STDERR = os.fdopen(
+    _REAL_STDERR_FD, "w", buffering=1, closefd=False,
+    encoding="utf-8", errors="replace",
+)
 
 def _remove_path_for_cleanup(path: Path) -> None:
     def onerror(func, p, exc_info):
@@ -865,6 +876,21 @@ def on_boot(
 
     performance.arm_from_config(config)
 
+    # Check internet_connection after the full config is loaded.
+    # If the user requested internet connection monitoring and the probe fails,
+    # set an offline reason (but never downgrade an explicit config/game_mode
+    # /environment reason that is already active).
+    from iSpy.core import network_policy
+    if config.get("internet_connection", False):
+        if not network_policy.is_offline():
+            network_policy.set_offline(
+                True,
+                "internet_connection",
+            )
+        else:
+            # there is already an explicit reason; do not downgrade it
+            pass
+
     cleanup_missing_cameras(config)
     cleanup_broken_images(config)
 
@@ -913,6 +939,23 @@ def _run_game_loop_inline(config, args) -> None:
     from iSpy.core.game_loop import main as game_loop_main
 
     game_loop_main(config, dry=getattr(args, "dry", False))
+
+
+def _run_after_boot(config, args) -> int:
+    """Start the supervisor, or run the loop inline when supervision is off.
+
+    Shared by the normal boot path and ``ispy setup --first-time``, which has
+    already completed the fresh boot sequence before calling this.
+    """
+    from iSpy.supervisor.config import supervisor_disabled
+
+    if supervisor_disabled():
+        _run_game_loop_inline(config, args)
+        return 0
+
+    from iSpy.supervisor.process import run_supervisor
+
+    return run_supervisor(runtime_child_arguments(args), autostart=True)
 
 
 def _boot_then_run(args, *, fresh: bool = False) -> int:
@@ -977,15 +1020,7 @@ def _boot_then_run(args, *, fresh: bool = False) -> int:
     if fresh_only:
         return 0
 
-    from iSpy.supervisor.config import supervisor_disabled
-
-    if supervisor_disabled():
-        _run_game_loop_inline(config, args)
-        return 0
-
-    from iSpy.supervisor.process import run_supervisor
-
-    return run_supervisor(runtime_child_arguments(args), autostart=True)
+    return _run_after_boot(config, args)
 
 
 def main(argv=None) -> int:

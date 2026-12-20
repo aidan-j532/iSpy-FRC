@@ -10,6 +10,18 @@ ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets"
 MESSAGES_FILE = ASSETS_DIR / "ui_messages.json"
 
 DEFAULT_MESSAGES = {
+    "taglines": [
+        "iSpy is <span>awesome</span>",
+        "iSpy is <span>watching</span>",
+        'iSpy is <span class="ok">locked in</span>',
+        'iSpy is <span class="warn">on the case</span>',
+        "iSpy is <span>fast</span>",
+        'iSpy is <span class="ok">ready to win</span>',
+        'iSpy is <span class="muted">thinking</span>',
+        "iSpy is <span>seeing everything</span>",
+        'iSpy is <span class="accent">unstoppable</span>',
+        'iSpy is <span class="ok">better than ever</span>',
+    ],
     "restarting": [
         "Get a sip of water.",
         "Stretch your legs for a second.",
@@ -75,6 +87,9 @@ def load_messages() -> dict:
         data = {}
 
     return {
+        "taglines": _clean_list(
+            data.get("taglines"), DEFAULT_MESSAGES["taglines"]
+        ),
         "restarting": _clean_list(
             data.get("restarting"), DEFAULT_MESSAGES["restarting"]
         ),

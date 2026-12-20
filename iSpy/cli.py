@@ -22,6 +22,15 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Fresh first-time install (equivalent to `python -m iSpy.boot.boot -f`)",
     )
     add_boot_arguments(setup)
+    setup.add_argument(
+        "--first-time",
+        action="store_true",
+        help=(
+            "After the fresh setup and boot checks, start the supervisor "
+            "instead of exiting (with -s, the installed service is the "
+            "supervisor)"
+        ),
+    )
 
     # `ispy start` is the boot-first entry point: it runs the same boot
     # sequence as `ispy-boot` (setup checks, validation, unit tests) in
@@ -211,6 +220,23 @@ def _run_setup(args) -> int:
     """
     from iSpy.supervisor.config import supervisor_disabled
 
+    install_service = bool(args.service and not args.replay)
+    if getattr(args, "first_time", False) and install_service:
+        runtime_flags = []
+        if getattr(args, "web", False):
+            runtime_flags.append("--web")
+        if getattr(args, "dry", False):
+            runtime_flags.append("--dry")
+        if getattr(args, "replay", ""):
+            runtime_flags.append("--replay")
+        if runtime_flags:
+            print(
+                f"iSpy: {', '.join(runtime_flags)} only apply to a "
+                "foreground supervisor and are not passed to the installed "
+                "service; the service starts with the saved configuration.",
+                file=sys.stderr,
+            )
+
     server = None
     state_module = None
     # With -s the boot sequence starts the installed service at the end. Do
@@ -252,12 +278,15 @@ def _run_setup(args) -> int:
         from iSpy.boot import boot
 
         config = boot.on_boot(
-            install_service=args.service and not args.replay,
+            install_service=install_service,
             fresh=True,
             wait=args.wait and not args.replay,
             force_web=getattr(args, "web", False),
         )
-        if args.replay:
+        # `--first-time` hands replay arguments to the supervised child, which
+        # applies them when it loads the config. Plain setup keeps configuring
+        # replay here as before.
+        if args.replay and not getattr(args, "first_time", False):
             boot._configure_replay(
                 config,
                 args.replay,
@@ -273,6 +302,12 @@ def _run_setup(args) -> int:
                 state_module("idle")
             except Exception:
                 pass
+
+    # `--first-time` continues into the same supervisor hand-off `ispy start`
+    # uses. When the service was installed it is already the supervisor, so
+    # setup exits after installing it instead of starting a second one.
+    if getattr(args, "first_time", False) and not install_service:
+        return boot._run_after_boot(config, args)
 
     logging.shutdown()
     sys.stdout.flush()

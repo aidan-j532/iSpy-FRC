@@ -448,13 +448,13 @@
         let unhealthy = false;
         let firstPoll = true;
         const copy = {
-          fresh_boot: ["iSpy is setting up", "First-time setup is still running."],
-          booting: ["iSpy is booting", "The vision process is starting."],
-          restarting: ["iSpy is restarting", "This page reconnects automatically."],
-          stopping: ["iSpy is stopping", "The web UI will return shortly."],
-          crashed: ["iSpy crashed", "The supervisor is restarting it automatically."],
-          crash_loop_stopped: ["iSpy stopped", "Repeated crashes stopped the auto-restart loop."],
-          idle: ["iSpy is stopped", "Start it from Settings or the status page on port 5000."],
+          fresh_boot: ["iSpy Is Setting Up", "First-Time Setup Is Still Running."],
+          booting: ["iSpy Is Booting", "The Vision Process Is Starting."],
+          restarting: ["iSpy Is Restarting", "This Page Reconnects Automatically."],
+          stopping: ["iSpy Is Stopping", "The Web UI Will Return Shortly."],
+          crashed: ["iSpy Crashed", "The Supervisor Is Restarting It Automatically."],
+          crash_loop_stopped: ["iSpy Stopped", "Repeated Crashes Stopped The Auto-Restart Loop."],
+          idle: ["iSpy Is Stopped", "Start It From The Status Page On Port 5000."],
         };
 
         async function pollSupervisor() {
@@ -474,8 +474,8 @@
             if (!j || j.state !== "running") {
               unhealthy = true;
               const [title, subtitle] = copy[j && j.state] || [
-                "iSpy is unavailable",
-                "Waiting for the supervisor...",
+                "iSpy Is Unavailable",
+                "Waiting For The Supervisor...",
               ];
               window.connLost(
                 title,
@@ -495,7 +495,7 @@
             unhealthy = true;
             window.connLost(
               "Connection Lost",
-              "Waiting for iSpy to come back...",
+              "Waiting For iSpy To Come Back...",
               "supervisor"
             );
           } finally {
@@ -813,13 +813,6 @@
         {% endif %}
         </div>
 
-        <div class="sidebar-bottom"{% if supervisor_enabled %} hidden{% endif %}>
-          <button type="button" class="sidebar-restart" id="restart-ispy" onclick="restartISpy(this)" title="Restart iSpy" aria-label="Restart iSpy">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M20 7v5h-5M20 12a8 8 0 1 0-2.3 5.7"/></svg>
-            <span data-restart-label>Restart iSpy</span>
-          </button>
-        </div>
-
         <label class="sidebar-theme" title="Dark mode">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
@@ -888,8 +881,21 @@
             &times;
           </button>
         </div>
-        {% block content %}{% endblock %}
+            {% block content %}{% endblock %}
       </main>
+    </div>
+    <div class="ispy-control" id="ispy-control" data-supervised="{{ 'true' if supervisor_enabled else 'false' }}">
+      <div class="ispy-control-actions" id="ispy-control-actions">
+        <button type="button" class="ispy-control-action" data-ispy-control-action="stop" aria-label="Stop iSpy" title="Stop iSpy">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6.5" y="6.5" width="11" height="11" rx="1.5" fill="currentColor" stroke="none"/></svg>
+        </button>
+        <button type="button" class="ispy-control-action" data-ispy-control-action="restart" aria-label="Restart iSpy" title="Restart iSpy">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
+        </button>
+      </div>
+      <button type="button" class="ispy-control-toggle" id="ispy-control-toggle" aria-expanded="false" aria-controls="ispy-control-actions" aria-label="iSpy controls" title="iSpy controls">
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>
+      </button>
     </div>
     <div class="toast-container" id="toast-container"></div>
     {% block scripts %}{% endblock %}

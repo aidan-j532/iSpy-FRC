@@ -20,7 +20,6 @@
 {% block content %}
 <header class="dashboard-header">
   <h1>Dashboard</h1>
-  <div id="vision-status" class="vision-banner">Connecting&hellip;</div>
 </header>
 
 <div class="grid stats-grid" id="stats">
@@ -118,7 +117,6 @@ function applyTick(data) {
   document.getElementById('s-lag').innerHTML = (data.camera_lag_ms ?? '--') + '<span class="stat-unit">ms</span>';
   if (data.uptime_s != null) document.getElementById('s-up').textContent = formatUptime(data.uptime_s);
   clearStatSkeletons();
-  if (data.vision_running != null) applyVisionBanner(!!data.vision_running);
 
   const classes = data.detection_classes || {};
   const clsEntries = Object.entries(classes);
@@ -142,12 +140,6 @@ function applyTick(data) {
   }
 
   if (data.system) applySystem(data.system);
-}
-
-function applyVisionBanner(running) {
-  const visionBanner = document.getElementById('vision-status');
-  visionBanner.className = 'vision-banner ' + (running ? 'vision-ok' : 'vision-bad');
-  visionBanner.textContent = running ? 'Vision is running' : 'Vision is not running, data will be stale';
 }
 
 // Group plugins by their section prefix, e.g. "FRC/object_tracker" -> "FRC",
@@ -224,8 +216,6 @@ function applyFull(data) {
   applyTick(data);
 
   document.getElementById('s-up').textContent = formatUptime(data.uptime_s);
-
-  applyVisionBanner(!!data.vision_running);
 
   const model = data.model || {};
   document.getElementById('model-info').innerHTML = model.name
@@ -472,14 +462,5 @@ window.addEventListener('resize', () => {
 });
 
 connectSSE();
-
-async function pollVisionStatus() {
-  try {
-    const r = await fetch('/api/status');
-    const j = await r.json();
-    applyVisionBanner(!!j.vision_running);
-  } catch (e) {}
-}
-ispyPoll(pollVisionStatus, 5000);
 </script>
 {% endblock %}

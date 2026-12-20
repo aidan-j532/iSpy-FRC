@@ -195,20 +195,6 @@ html[data-theme="dark"] .sidebar .brand .brand-logo-dark { display: inline-block
 }
 .sidebar-footer .footer-version { font-family: var(--mono); font-size: 0.68rem; }
 
-/* Shown only when no process supervisor manages this iSpy process. */
-.sidebar-bottom { margin-top: auto; padding-top: 18px; }
-.sidebar-bottom[hidden] { display: none; }
-.sidebar-bottom:not([hidden]) + .sidebar-theme { margin-top: 0; }
-.sidebar-restart {
-  display: flex; align-items: center; gap: 10px; width: 100%;
-  padding: 10px; border: 1px solid var(--border); border-radius: var(--radius);
-  background: var(--bg-surface); color: var(--text-dim); cursor: pointer;
-  font: inherit; font-size: 0.85rem; text-align: left;
-}
-.sidebar-restart:hover { color: var(--text); border-color: var(--accent); }
-.sidebar-restart:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.sidebar-restart svg { width: 16px; height: 16px; flex-shrink: 0; }
-
 /* Theme toggle in the sidebar */
 .sidebar-theme {
   display: flex; align-items: center; gap: 10px;
@@ -257,7 +243,6 @@ h2 { font-size: 1.12rem; font-weight: 600; margin: 0 0 12px 0; }
   gap: 24px; margin-bottom: 20px;
 }
 .dashboard-header h1 { margin: 0; }
-.dashboard-header .vision-banner { margin: 0; min-width: 260px; }
 .stats-grid {
   grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 0; margin-bottom: 24px;
@@ -438,7 +423,6 @@ pre {
 .dash-columns { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
 @media (max-width: 900px) { .dash-columns { grid-template-columns: 1fr; } }
 .dash-col-left, .dash-col-right { display: flex; flex-direction: column; }
-.dashboard-header .vision-banner::before { width: 7px; height: 7px; }
 
 .camera-grid { display: flex; flex-direction: column; gap: 6px; }
 .cam-item {
@@ -564,6 +548,84 @@ pre {
 .toast-warn { border-left: 3px solid var(--warn); color: var(--warn); }
 @keyframes toast-in { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
 
+/* Circular control: a high-visibility FAB whose Stop/Restart icon buttons
+   slide out to its left on hover, focus or tap. */
+.ispy-control {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 9000;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  pointer-events: none;
+}
+.ispy-control > * { pointer-events: auto; }
+.ispy-control-toggle {
+  width: 52px; height: 52px; flex-shrink: 0;
+  border-radius: 50%;
+  border: 1px solid var(--accent-hover);
+  background: var(--accent);
+  color: var(--btn-text);
+  cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center;
+  box-shadow: 0 0 0 4px var(--bg), 0 8px 22px rgba(227,82,5,0.45);
+  transition: background var(--transition), border-color var(--transition), color var(--transition), transform var(--transition), box-shadow var(--transition);
+}
+.ispy-control-toggle:hover, .ispy-control-toggle:focus-visible {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+  transform: translateY(-1px) scale(1.05);
+  box-shadow: 0 0 0 4px var(--bg), 0 12px 26px rgba(227,82,5,0.55);
+}
+.ispy-control-toggle svg { width: 22px; height: 22px; }
+.ispy-control-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+.ispy-control-actions {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  padding-right: 10px;
+  opacity: 0;
+  transform: translateX(16px) scale(0.8);
+  transform-origin: right center;
+  pointer-events: none;
+  transition: opacity 0.18s ease, transform 0.24s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.ispy-control:hover .ispy-control-actions,
+.ispy-control:focus-within .ispy-control-actions,
+.ispy-control.open .ispy-control-actions {
+  opacity: 1;
+  transform: translateX(0) scale(1);
+  pointer-events: auto;
+}
+.ispy-control-action {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 42px; height: 42px; padding: 0; flex-shrink: 0;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: var(--bg-elevated);
+  color: var(--text);
+  cursor: pointer;
+  box-shadow: 0 4px 12px rgba(0,0,0,0.18);
+  transition: background var(--transition), border-color var(--transition), color var(--transition), transform var(--transition), box-shadow var(--transition);
+}
+.ispy-control-action svg { width: 18px; height: 18px; flex-shrink: 0; }
+.ispy-control-action:hover:not(:disabled), .ispy-control-action:focus-visible {
+  background: var(--bg-surface);
+  border-color: var(--accent);
+  color: var(--accent-strong);
+  transform: translateY(-1px);
+  box-shadow: 0 6px 16px rgba(0,0,0,0.22);
+}
+.ispy-control-action[data-ispy-control-action="stop"]:hover:not(:disabled),
+.ispy-control-action[data-ispy-control-action="stop"]:focus-visible {
+  border-color: var(--bad);
+  color: var(--bad);
+}
+.ispy-control-action:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ispy-control-action:disabled { opacity: 0.55; cursor: not-allowed; }
+
 .modal-overlay {
   position: fixed; inset: 0; background: rgba(0,0,0,0.45); z-index: 10000;
   display: flex; align-items: center; justify-content: center;
@@ -666,28 +728,6 @@ pre {
 .settings-msg:empty { display: none; }
 .settings-msg { font-size: 0.85rem; }
 .msg-ok { color: var(--ok); }
-.supervisor-meta {
-  display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-  gap: 10px; margin: 0 0 16px;
-}
-.supervisor-meta > div {
-  background: var(--bg-surface); border: 1px solid var(--border);
-  border-radius: var(--radius-sm); padding: 10px 12px; min-width: 0;
-}
-.supervisor-meta dt {
-  color: var(--text-dim); font-size: 0.72rem; text-transform: uppercase;
-  letter-spacing: 0.05em;
-}
-.supervisor-meta dd { margin: 2px 0 0; font-size: 0.88rem; overflow-wrap: anywhere; }
-.supervisor-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.supervisor-log {
-  margin: 0; padding: 12px 14px; max-height: 280px; overflow: auto;
-  background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius);
-  font-family: var(--mono); font-size: 0.78rem; line-height: 1.45;
-  white-space: pre-wrap; overflow-wrap: anywhere;
-}
-.supervisor-error { margin-top: 8px; }
-#supervisor-controls[hidden], #supervisor-not-detected[hidden], #supervisor-error[hidden] { display: none; }
 #tab-about .card > .settings-section { margin-bottom: 0; }
 #tab-about .form-row:last-child { margin-bottom: 0; }
 .about-me-body { display: flex; flex-direction: column; gap: 14px; }
@@ -864,7 +904,9 @@ pre {
     align-items: center;
     justify-content: center;
 
-    background: rgba(0, 0, 0, 0.65);
+    background: rgba(0, 0, 0, 0.55);
+    -webkit-backdrop-filter: blur(10px);
+    backdrop-filter: blur(10px);
 
     
     pointer-events: all;
@@ -1229,21 +1271,17 @@ body.connection-lost {
   .sidebar-theme svg, .sidebar-theme-label { display: none; }
   .sidebar-theme .switch { margin-left: 0; }
 
-  /* Preserve Restart iSpy on mobile. */
-  .sidebar-bottom { width: 40px; }
-  .sidebar-restart {
-    width: 40px;
-    justify-content: center;
-    padding: 10px;
-  }
-  .sidebar-restart span { display: none; }
+  .ispy-control { right: 14px; bottom: 14px; }
+  .ispy-control-toggle { width: 46px; height: 46px; }
+  .ispy-control-toggle svg { width: 20px; height: 20px; }
+  .ispy-control-actions { gap: 6px; padding-right: 8px; }
+  .ispy-control-action { width: 38px; height: 38px; }
   .content { padding: 16px; }  .conn-banner { margin: -16px -16px 16px; }
   .form-row { flex-direction: column; align-items: stretch; gap: 4px; }
   .form-label { min-width: auto; }
   .dash-service-bar { flex-direction: column; gap: 12px; }
   .service-controls { flex-wrap: wrap; }
   .dashboard-header { align-items: flex-start; flex-direction: column; gap: 8px; }
-  .dashboard-header .vision-banner { min-width: 0; }
   .stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .stats-grid .stat-card { border-bottom: 1px solid var(--border); }
   .stats-grid .stat-card:nth-child(2n) { border-right: 0; }

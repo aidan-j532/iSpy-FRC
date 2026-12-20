@@ -2264,7 +2264,19 @@ function updateCameraFooter(card, cam) {
   // reuse the existing dot, re-creating it restarts the css animation phase and the
   // shared blink clock cant get it back in sync with the other dots
   footer.querySelector('.status-dot').className = 'status-dot ' + statusDotClass(cam);
-  footer.querySelector('.cam-status').textContent = status;
+  const statusEl = footer.querySelector('.cam-status');
+  statusEl.textContent = status;
+  // Explain the combined status text: the status word(s) plus the capture
+  // rate. "optimizing"/"building"/"converting"/"download" means the model
+  // is still being prepared; "Needs Calibration" (red) blocks the pipeline,
+  // while "Needs Calibration for Better Accuracy" (yellow) still runs in
+  // approximate mode. "N FPS captured (M requested)" means N frames per
+  // second were captured and M is the requested capture rate (0 when unset).
+  statusEl.title =
+    "Camera status: " + status +
+    ". 'optimizing'/'building'/'converting'/'download' means the model is still being prepared; " +
+    "'Needs Calibration' (red) blocks the pipeline, while 'Needs Calibration for Better Accuracy' (yellow) still runs approximate mode; " +
+    "the 'N FPS captured (M requested)' part means N frames per second were captured and M is the requested capture rate (0 when unset).";
   updateCameraSnapshotButton(footer, cam);
 }
 
@@ -4167,7 +4179,7 @@ async function finishCharucoCalibration() {
       <img class="conn-overlay-icon" src="{{ loading_icon_src }}" alt="" />
       <div class="conn-overlay-title">Calibrating</div>
       <div class="conn-overlay-subtitle">
-        this may take a while<span class="loading-dots"><span>.</span><span>.</span><span>.</span></span>
+        This May Take A While<span class="loading-dots"><span>.</span><span>.</span><span>.</span></span>
       </div>
     </div>
   `;

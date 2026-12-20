@@ -76,6 +76,7 @@ class iSpyWebApp:
         self._runtime_id = uuid.uuid4().hex
         self._restart_lock = threading.Lock()
         self._restart_pending = False
+        self._stop_pending = False
         self._server = None
 
         self.flask_app = Flask(
@@ -94,6 +95,7 @@ class iSpyWebApp:
         self.context = context
         self.flask_app.add_url_rule("/api/runtime", "runtime", self._runtime)
         self.flask_app.add_url_rule("/api/restart", "restart", self._restart, methods=["POST"])
+        self.flask_app.add_url_rule("/api/stop", "stop", self._stop, methods=["POST"])
 
         self.flask_app.context_processor(self._template_context)
 
@@ -209,18 +211,23 @@ class iSpyWebApp:
         response.headers["Cache-Control"] = "no-store"
         return response
 
-    def _restart(self):
+    def _json_same_origin(self) -> bool:
         # JSON plus same-origin validation prevents a foreign page from
-        # triggering a local restart through a form or cross-origin fetch.
+        # triggering a local restart or stop through a form or cross-origin fetch.
         origin = request.headers.get("Origin")
-        if not request.is_json or (origin and origin.rstrip("/") != request.host_url.rstrip("/")):
+        return request.is_json and (
+            not origin or origin.rstrip("/") == request.host_url.rstrip("/")
+        )
+
+    def _restart(self):
+        if not self._json_same_origin():
             return jsonify(error="Restart requires a same-origin JSON request"), 403
         if supervisor_running():
             return (
                 jsonify(
                     error=(
                         "iSpy is managed by the process supervisor. "
-                        "Use the Supervisor controls in Settings."
+                        "Use the Supervisor control page on port 5000."
                     )
                 ),
                 409,
@@ -237,6 +244,32 @@ class iSpyWebApp:
                 timer.daemon = True
                 timer.start()
         return jsonify(success=True, runtime_id=self._runtime_id, restarting=True), 202
+
+    def _stop(self):
+        if not self._json_same_origin():
+            return jsonify(error="Stop requires a same-origin JSON request"), 403
+        if supervisor_running():
+            return (
+                jsonify(
+                    error=(
+                        "iSpy is managed by the process supervisor. "
+                        "Use the Supervisor control page on port 5000."
+                    )
+                ),
+                409,
+            )
+        vision = self.context.get("vision_instance")
+        if vision is None:
+            return jsonify(error="iSpy is still starting"), 503
+        if vision.replay_mode:
+            return jsonify(error="Stop replay before stopping iSpy"), 409
+        with self._restart_lock:
+            if not self._stop_pending:
+                self._stop_pending = True
+                timer = threading.Timer(0.75, vision.request_stop)
+                timer.daemon = True
+                timer.start()
+        return jsonify(success=True, runtime_id=self._runtime_id, stopping=True), 202
 
     def update(self, frame_data: dict):
         profile = performance.get_profile()

@@ -105,6 +105,10 @@ class MessageLoaderTests(unittest.TestCase):
                 ):
                     loaded = supervisor_messages.load_messages()
         self.assertEqual(
+            loaded["taglines"], supervisor_messages.DEFAULT_MESSAGES["taglines"]
+        )
+        self.assertGreaterEqual(len(loaded["taglines"]), 5)
+        self.assertEqual(
             loaded["restarting"], supervisor_messages.DEFAULT_MESSAGES["restarting"]
         )
         self.assertGreaterEqual(len(loaded["restarting"]), 10)
@@ -120,6 +124,7 @@ class MessageLoaderTests(unittest.TestCase):
             path.write_text(
                 json.dumps(
                     {
+                        "taglines": ['iSpy is <span class="ok">testing</span>'],
                         "restarting": ["One", "Two"],
                         "fresh_boot": ["Setup"],
                         "image": str(image),
@@ -136,9 +141,15 @@ class MessageLoaderTests(unittest.TestCase):
                     encoding="utf-8",
                 )
                 second = supervisor_messages.load_messages()
+        self.assertEqual(
+            first["taglines"], ['iSpy is <span class="ok">testing</span>']
+        )
         self.assertEqual(first["restarting"], ["One", "Two"])
         self.assertEqual(first["image"], str(image))
         self.assertEqual(second["restarting"], ["Changed"])
+        self.assertEqual(
+            second["taglines"], supervisor_messages.DEFAULT_MESSAGES["taglines"]
+        )
 
 
 class StateSnapshotTests(unittest.TestCase):
@@ -410,12 +421,6 @@ class StatusHandoffTests(unittest.TestCase):
 
 
 class PageRenderTests(unittest.TestCase):
-    ACTIONS = (
-        "/api/supervisor/start",
-        "/api/supervisor/stop",
-        "/api/supervisor/restart",
-    )
-
     def test_web_off_page_offers_normal_settings_restart(self):
         page = render_page(
             {
@@ -426,61 +431,147 @@ class PageRenderTests(unittest.TestCase):
                 "log_tail": [],
             }
         ).decode("utf-8")
-        self.assertIn("web UI is off for this run", page)
+        self.assertIn('id="hero-action"', page)
+        self.assertIn('data-action="restart-normal"', page)
         self.assertIn("Restart with normal settings", page)
         self.assertIn("/api/supervisor/restart-normal", page)
-        self.assertIn("performance_level", page)
         self.assertIn('data-web-enabled="false"', page)
-        self.assertNotIn('id="web-off-controls" hidden', page)
+        self.assertIn(
+            'title="performance level 0 (Max FPS) has the web UI off"', page
+        )
+        self.assertNotIn('id="web-off-controls"', page)
 
-    def test_booting_page_shows_the_child_phase_and_polls(self):
-        page = render_page(
-            {
-                "state": "booting",
-                "phase": "loading vision pipelines",
-                "web_enabled": True,
-                "attempt_label": "0/5",
-                "log_tail": [],
-            }
-        ).decode("utf-8")
-        self.assertIn("loading vision pipelines", page)
+    def test_booting_page_is_the_hero_and_polls(self):
+        with mock.patch(
+            "iSpy.supervisor.status_server.random.choice",
+            return_value="iSpy is <span>awesome</span>",
+        ):
+            page = render_page(
+                {
+                    "state": "booting",
+                    "phase": "loading vision pipelines",
+                    "web_enabled": True,
+                    "attempt_label": "0/5",
+                    "log_tail": [],
+                }
+            ).decode("utf-8")
+        self.assertIn("iSpy is <span>awesome</span>", page)
+        self.assertIn("ispy-theme", page)
+        self.assertIn('id="hero-action" hidden></button>', page)
+        self.assertNotIn("loading vision pipelines", page)
         self.assertIn("/api/supervisor/state", page)
         self.assertIn("served_by", page)
 
-    def test_every_state_uses_the_same_control_page_with_three_buttons(self):
-        for state in (
-            "idle",
-            "booting",
-            "restarting",
-            "stopping",
-            "running",
-            "crashed",
-            "crash_loop_stopped",
-        ):
-            with self.subTest(state=state):
-                page = render_page(
+    def test_hero_tagline_comes_at_random_from_the_editable_list_per_render(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "ui_messages.json"
+            path.write_text(
+                json.dumps(
                     {
-                        "state": state,
-                        "phase": "working",
-                        "web_enabled": True,
-                        "attempt_label": "2/5",
-                        "last_error": "boom",
-                        "log_tail": ["Traceback", "ImportError: boom"],
+                        "taglines": [
+                            'iSpy is <span class="ok">watching</span>',
+                            'iSpy is <span class="warn">on the case</span>',
+                            "iSpy is <b>bold</b> & <script>alert(1)</script>",
+                        ]
                     }
-                ).decode("utf-8")
+                ),
+                encoding="utf-8",
+            )
+            with mock.patch.object(supervisor_messages, "MESSAGES_FILE", path):
+                with mock.patch(
+                    "iSpy.supervisor.status_server.random.choice",
+                    side_effect=[
+                        'iSpy is <span class="ok">watching</span>',
+                        'iSpy is <span class="warn">on the case</span>',
+                        "iSpy is <b>bold</b> & <script>alert(1)</script>",
+                    ],
+                ) as choose:
+                    first = render_page({"state": "idle"}).decode("utf-8")
+                    second = render_page({"state": "idle"}).decode("utf-8")
+                    third = render_page({"state": "idle"}).decode("utf-8")
+        self.assertIn(
+            '<h1 class="hero-title">iSpy is <span class="ok">watching</span></h1>',
+            first,
+        )
+        self.assertIn(
+            '<h1 class="hero-title">iSpy is <span class="warn">on the case</span></h1>',
+            second,
+        )
+        # Arbitrary markup in the editable list is escaped, not rendered.
+        self.assertIn(
+            '<h1 class="hero-title">iSpy is &lt;b&gt;bold&lt;/b&gt; &amp; '
+            "&lt;script&gt;alert(1)&lt;/script&gt;</h1>",
+            third,
+        )
+        self.assertNotIn("<b>bold</b>", third)
+        self.assertNotIn("<script>alert(1)</script>", third)
+        self.assertEqual(choose.call_count, 3)
+
+    def test_hero_tagline_unknown_color_class_falls_back_to_accent(self):
+        with mock.patch(
+            "iSpy.supervisor.status_server.random.choice",
+            return_value='iSpy is <span class="neon">awesome</span>',
+        ):
+            page = render_page({"state": "idle"}).decode("utf-8")
+        self.assertIn(
+            '<h1 class="hero-title">iSpy is <span class="accent">awesome</span></h1>',
+            page,
+        )
+
+    def test_every_state_shows_only_the_allowed_action(self):
+        # The supervisor control page is a minimal hero: logo, tagline and a
+        # single action button. Start is the only action while stopped;
+        # Restart with normal settings replaces it when vision runs with the
+        # web UI disabled.
+        cases = [
+            ("idle", True, ["start"]),
+            ("booting", True, []),
+            ("restarting", True, []),
+            ("stopping", True, []),
+            ("running", True, []),
+            ("running", False, ["restart-normal"]),
+            ("crashed", True, ["start"]),
+            ("crash_loop_stopped", True, ["start"]),
+        ]
+        for state, web_enabled, actions in cases:
+            with self.subTest(state=state, web_enabled=web_enabled):
+                with mock.patch(
+                    "iSpy.supervisor.status_server.random.choice",
+                    return_value="iSpy is <span>awesome</span>",
+                ):
+                    page = render_page(
+                        {
+                            "state": state,
+                            "phase": "working",
+                            "web_enabled": web_enabled,
+                            "attempt_label": "2/5",
+                            "last_error": "vision exited",
+                            "log_tail": ["Traceback", "ImportError: boom"],
+                        }
+                    ).decode("utf-8")
                 self.assertIn('id="supervisor-control"', page)
                 self.assertIn(f'data-state="{state}"', page)
-                for path in self.ACTIONS:
-                    self.assertIn(path, page)
-                for action in ("start", "stop", "restart"):
+                for action in actions:
                     self.assertIn(f'data-action="{action}"', page)
+                    self.assertIn(f"/api/supervisor/{action}", page)
+                for action in ("start", "restart-normal", "stop", "restart"):
+                    if action not in actions:
+                        self.assertNotIn(f'data-action="{action}"', page)
+                self.assertIn("iSpy is <span>awesome</span>", page)
+                self.assertIn('class="brand-logo brand-logo-light"', page)
+                self.assertIn('class="brand-logo brand-logo-dark"', page)
                 self.assertIn("/api/supervisor/state", page)
                 self.assertIn('j.state === "running"', page)
                 self.assertIn('window.location.reload()', page)
-                self.assertIn('id="web-off-controls" hidden', page)
+                # NOTHING ELSE: no old status card, notes, logs or crash text.
+                self.assertNotIn('id="supervisor-title"', page)
+                self.assertNotIn('id="supervisor-detail"', page)
+                self.assertNotIn('id="web-off-controls"', page)
+                self.assertNotIn("vision exited", page)
                 self.assertNotIn("ImportError: boom", page)
+                self.assertNotIn("<pre", page)
 
-    def test_crash_control_page_keeps_attempt_and_error_summary(self):
+    def test_crash_hero_offers_start_without_error_clutter(self):
         page = render_page(
             {
                 "state": "crashed",
@@ -491,8 +582,10 @@ class PageRenderTests(unittest.TestCase):
                 "log_tail": ["Traceback ...", "ImportError: boom"],
             }
         ).decode("utf-8")
-        self.assertIn("Restart attempt 2/5", page)
-        self.assertIn("vision process exited with code 1", page)
+        self.assertIn("Start iSpy", page)
+        self.assertNotIn("Restart attempt 2/5", page)
+        self.assertNotIn("vision process exited with code 1", page)
+        self.assertNotIn("ImportError: boom", page)
 
     def test_child_dashboard_redirects_to_supervisor_when_supervisor_serves(self):
         base = (

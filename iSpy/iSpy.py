@@ -510,6 +510,12 @@ class iSpy:
         self.restart_requested = True
         self._handle_shutdown()
 
+    def request_stop(self):
+        # A stop is not a restart: clear the restart flag so the runtime
+        # main loop treats the shutdown as a normal exit.
+        self.restart_requested = False
+        self._handle_shutdown()
+
     def _handle_shutdown(self):
         if self.shutdown_event.is_set():
             return

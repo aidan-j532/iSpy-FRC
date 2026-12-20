@@ -13,10 +13,12 @@ class TestWebRestart(unittest.TestCase):
         self.web._runtime_id = "before"
         self.web._restart_lock = threading.Lock()
         self.web._restart_pending = False
+        self.web._stop_pending = False
         self.vision = MagicMock(replay_mode=False)
         self.web.context = {"vision_instance": self.vision}
         app = Flask(__name__)
         app.add_url_rule("/api/restart", view_func=self.web._restart, methods=["POST"])
+        app.add_url_rule("/api/stop", view_func=self.web._stop, methods=["POST"])
         app.add_url_rule("/api/runtime", view_func=self.web._runtime)
         self.client = app.test_client()
 
@@ -30,25 +32,56 @@ class TestWebRestart(unittest.TestCase):
             timer.return_value.start.assert_called_once()
             self.vision.request_restart.assert_not_called()
 
+    def test_stop_is_acknowledged_once_before_shutdown(self):
+        with patch("iSpy.web.Backend.WebApp.threading.Timer") as timer:
+            for _ in range(2):
+                response = self.client.post("/api/stop", json={}, headers={"Origin": "http://localhost"})
+                self.assertEqual(response.status_code, 202)
+                self.assertEqual(response.json["runtime_id"], "before")
+                self.assertTrue(response.json["stopping"])
+            timer.assert_called_once_with(0.75, self.vision.request_stop)
+            timer.return_value.start.assert_called_once()
+            self.vision.request_stop.assert_not_called()
+
     def test_cross_origin_and_form_posts_are_rejected(self):
         for args in ({"json": {}, "headers": {"Origin": "https://foreign.example"}}, {"data": ""}):
             self.assertEqual(self.client.post("/api/restart", **args).status_code, 403)
+        for args in ({"json": {}, "headers": {"Origin": "https://foreign.example"}}, {"data": ""}):
+            self.assertEqual(self.client.post("/api/stop", **args).status_code, 403)
         self.assertFalse(self.web._restart_pending)
+        self.assertFalse(self.web._stop_pending)
 
     def test_startup_and_replay_cannot_restart(self):
         self.web.context["vision_instance"] = None
-        self.assertEqual(self.client.post("/api/restart", json={}).status_code, 503)
+        self.assertEqual(self.client.post("/api/restart", json={}, headers={"Origin": "http://localhost"}).status_code, 503)
         self.web.context["vision_instance"] = self.vision
         self.vision.replay_mode = True
-        self.assertEqual(self.client.post("/api/restart", json={}).status_code, 409)
+        self.assertEqual(self.client.post("/api/restart", json={}, headers={"Origin": "http://localhost"}).status_code, 409)
+
+    def test_stop_startup_and_replay_are_rejected(self):
+        self.web.context["vision_instance"] = None
+        self.assertEqual(self.client.post("/api/stop", json={}, headers={"Origin": "http://localhost"}).status_code, 503)
+        self.web.context["vision_instance"] = self.vision
+        self.vision.replay_mode = True
+        self.assertEqual(self.client.post("/api/stop", json={}, headers={"Origin": "http://localhost"}).status_code, 409)
 
     def test_supervised_process_uses_supervisor_controls_not_self_restart(self):
         with patch("iSpy.web.Backend.WebApp.supervisor_running", return_value=True):
             response = self.client.post("/api/restart", json={})
         self.assertEqual(response.status_code, 409)
         self.assertIn("Supervisor", response.json["error"])
+        self.assertIn("port 5000", response.json["error"])
         self.assertFalse(self.web._restart_pending)
         self.vision.request_restart.assert_not_called()
+
+    def test_supervised_stop_uses_supervisor_controls(self):
+        with patch("iSpy.web.Backend.WebApp.supervisor_running", return_value=True):
+            response = self.client.post("/api/stop", json={}, headers={"Origin": "http://localhost"})
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("Supervisor", response.json["error"])
+        self.assertIn("port 5000", response.json["error"])
+        self.assertFalse(self.web._stop_pending)
+        self.vision.request_stop.assert_not_called()
 
     def test_runtime_identity_is_not_cacheable(self):
         response = self.client.get("/api/runtime")

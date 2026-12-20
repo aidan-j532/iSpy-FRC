@@ -76,6 +76,28 @@ class TestGlobalChrome(unittest.TestCase):
         ):
             self.assertIn(needle, css)
 
+    def test_connection_overlay_text_is_title_cased(self):
+        base = read("base.html")
+        cameras = read("cameras.html")
+        for needle in (
+            '"iSpy Is Booting"',
+            '"The Vision Process Is Starting."',
+            '"iSpy Is Restarting"',
+            '"The Web UI Will Return Shortly."',
+            '"Waiting For iSpy To Come Back..."',
+        ):
+            self.assertIn(needle, base)
+        self.assertIn("This May Take A While", cameras)
+        self.assertNotIn("this may take a while", cameras)
+
+    def test_connection_overlay_dims_and_blurs_background(self):
+        css = (STATIC / "css" / "design.css").read_text(encoding="utf-8")
+        start = css.index(".conn-overlay {")
+        block = css[start : css.index("}", start)]
+        self.assertIn("background: rgba(0, 0, 0, 0.55)", block)
+        self.assertIn("backdrop-filter: blur(10px)", block)
+        self.assertIn("-webkit-backdrop-filter: blur(10px)", block)
+
 
 class TestGuidedTour(unittest.TestCase):
     BASE = read("base.html")
@@ -415,28 +437,33 @@ class TestSupervisorControlsSeparation(unittest.TestCase):
     CONNECTION = (STATIC / "js" / "connection.js").read_text(encoding="utf-8")
     CSS = (STATIC / "css" / "design.css").read_text(encoding="utf-8")
 
-    def test_sidebar_restart_is_hidden_by_default_when_supervisor_enabled(self):
-        self.assertRegex(
-            self.BASE,
-            r'<div class="sidebar-bottom"\{[^}]*supervisor_enabled[^}]*\}[^>]*>',
-        )
-        self.assertIn('onclick="restartISpy(this)"', self.BASE)
+    def test_circular_control_always_present_in_base_html(self):
+        self.assertIn('id="ispy-control"', self.BASE)
+        self.assertIn('id="ispy-control-toggle"', self.BASE)
+        self.assertIn('aria-expanded="false"', self.BASE)
+        self.assertIn('data-ispy-control-action="stop"', self.BASE)
+        self.assertIn('data-ispy-control-action="restart"', self.BASE)
+        self.assertNotIn('data-ispy-control-action="start"', self.BASE)
+        self.assertIn('aria-label="Stop iSpy" title="Stop iSpy"', self.BASE)
+        self.assertIn('aria-label="Restart iSpy" title="Restart iSpy"', self.BASE)
+        self.assertNotIn("data-control-label", self.BASE)
+        self.assertEqual(self.BASE.count('class="ispy-control-action"'), 2)
+
+    def test_base_has_no_sidebar_restart(self):
+        self.assertNotIn("restartISpy", self.BASE)
+        self.assertNotIn(".sidebar-bottom", self.BASE + self.CONNECTION)
+        self.assertNotIn(".sidebar-restart", self.BASE + self.CONNECTION)
         self.assertEqual(self.BASE.count("js/connection.js"), 1)
 
-    def test_base_detects_supervisor_for_sidebar_visibility(self):
-        self.assertIn("window.ispyDetectSupervisor", self.BASE)
-        self.assertIn("/api/supervisor/detect", self.CONNECTION)
-        self.assertIn("element.hidden = data.detected", self.CONNECTION)
-        self.assertIn("ispy:supervisor", self.CONNECTION)
-
-    def test_settings_has_supervisor_tab_with_detect_and_controls(self):
-        self.assertNotIn("switchTab('about', this)", self.SETTINGS)
-        self.assertIn("switchTab('supervisor', this)", self.SETTINGS)
-        self.assertIn('id="tab-supervisor"', self.SETTINGS)
-        self.assertIn('onclick="detectSupervisor()"', self.SETTINGS)
-        self.assertIn("Detect supervisor", self.SETTINGS)
-        for action in ("start", "stop", "restart"):
-            self.assertIn(f"supervisorAction('{action}')", self.SETTINGS)
+    def test_settings_has_no_supervisor_tab(self):
+        for needle in (
+            "switchTab('supervisor', this)",
+            'id="tab-supervisor"',
+            "supervisorAction(",
+            "Detect supervisor",
+            "restart-ispy-status",
+        ):
+            self.assertNotIn(needle, self.SETTINGS)
         for field in (
             "supervisor-state",
             "supervisor-phase",
@@ -448,28 +475,40 @@ class TestSupervisorControlsSeparation(unittest.TestCase):
             "supervisor-last-error",
             "supervisor-message",
             "supervisor-log",
-            "restart-ispy-status",
         ):
-            self.assertIn(f'id="{field}"', self.SETTINGS)
-        self.assertIn('"/api/supervisor/" + action', self.SETTINGS)
+            self.assertNotIn(f'id="{field}"', self.SETTINGS)
 
-    def test_settings_does_not_override_the_sidebar_restart_handler(self):
-        self.assertNotRegex(
-            self.SETTINGS, r"function\s+restartISpy\s*\("
-        )
-        self.assertIn("window.restartISpy = async button", self.CONNECTION)
-        self.assertIn("'/api/restart'", self.CONNECTION)
+    def test_base_detects_supervisor_for_control_visibility(self):
+        self.assertIn("window.ispyDetectSupervisor", self.BASE)
+        self.assertIn("/api/supervisor/detect", self.CONNECTION)
+        self.assertIn("element.dataset.supervised", self.CONNECTION)
+        self.assertIn("ispy:supervisor", self.CONNECTION)
 
-    def test_sidebar_and_supervisor_styles_are_present(self):
+    def test_connection_js_control_wiring(self):
         for needle in (
-            ".sidebar-bottom { margin-top: auto; padding-top: 18px; }",
-            ".sidebar-bottom[hidden] { display: none; }",
-            ".sidebar-restart {",
-            ".supervisor-meta {",
-            ".supervisor-log {",
+            "window.ispyControlAction = controlAction",
+            "async function controlAction(action)",
+            "function isSupervised()",
+            "function resetControl()",
+            "function initControl()",
+            "CONTROL_LABELS",
+            "function controlActionButtons()",
+        ):
+            self.assertIn(needle, self.CONNECTION)
+
+    def test_css_control_rules(self):
+        for needle in (
+            ".ispy-control {",
+            ".ispy-control:hover .ispy-control-actions",
+            ".ispy-control:focus-within .ispy-control-actions",
+            ".ispy-control.open .ispy-control-actions",
+            "z-index: 9000",
+            "background: var(--accent);",
+            "flex-direction: row;",
+            "transform: translateX(16px) scale(0.8);",
+            "width: 42px; height: 42px;",
         ):
             self.assertIn(needle, self.CSS)
-        self.assertIn("padding: 8px 10px; margin-top: auto;", self.CSS)
 
 
 class TestSidebarDarkModeSwitch(unittest.TestCase):
@@ -512,6 +551,17 @@ class TestDashboardSystemStats(unittest.TestCase):
     def test_cpu_memory_temp_values_match_stat_card_size(self):
         self.assertIn(".stats-grid .stat-value { font-size: 1.35rem; }", self.CSS)
         self.assertIn("font-size: 1.35rem; font-weight: 600;", self.CSS[self.CSS.index(".sys-val {") :])
+
+    def test_dashboard_has_no_vision_status_banner(self):
+        for needle in (
+            "vision-status",
+            "applyVisionBanner",
+            "Vision is running",
+            "Vision is not running",
+            "pollVisionStatus",
+        ):
+            self.assertNotIn(needle, self.DASHBOARD)
+        self.assertNotIn(".dashboard-header .vision-banner", self.CSS)
 
 
 class TestAdvancedSettingsSwitches(unittest.TestCase):
@@ -605,16 +655,14 @@ class TestAnimatedWaitingDots(unittest.TestCase):
         self.assertIn("window.ispyDottedTextHTML", self.BASE)
         recovery = (STATIC / "js" / "connection.js").read_text(encoding="utf-8")
         self.assertIn("js/connection.js", self.BASE)
-        self.assertIn("window.ispyDottedTextHTML?.(subtitle)", recovery)
+        self.assertIn("window.ispyDottedTextHTML?.(subtitleText)", recovery)
+        self.assertIn("function titleCase(text)", recovery)
+        self.assertIn("titleElement.textContent = titleCase(title)", recovery)
         self.assertIn('class="loading-dots"', self.BASE)
 
-    def test_restart_status_uses_animated_dots(self):
-        self.assertIn(
-            'setRestartStatus("Waiting for iSpy to come back...")', self.SETTINGS
-        )
-        self.assertIn("window.ispyDottedTextHTML", self.SETTINGS)
-        self.assertIn(".loading-dots span", self.CSS)
-        self.assertIn("@keyframes reconnect-dot", self.CSS)
+    def test_restart_status_is_gone_from_settings(self):
+        self.assertNotIn("setRestartStatus", self.SETTINGS)
+        self.assertNotIn("Waiting for iSpy to come back...", self.SETTINGS)
 
 
 class TestAboutMeSection(unittest.TestCase):

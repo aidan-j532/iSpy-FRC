@@ -4,7 +4,7 @@ name: Deploy iSpy-FRC Documentation
 on:
   push:
     branches:
-      - Docs
+      - main
     paths:
       - 'iSpy-Docs/**'
       - '.github/workflows/deploy-docs.yml'

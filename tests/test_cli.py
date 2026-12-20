@@ -7,6 +7,8 @@ then starts the supervisor with runtime-only child arguments. The
 supervisor spawns `ispy-run` (iSpy.core.game_loop) as the vision child.
 """
 
+import contextlib
+import io
 import os
 import sys
 import types
@@ -222,6 +224,107 @@ class SetupTests(unittest.TestCase):
         server_cls.assert_not_called()
 
 
+class FirstTimeSetupTests(unittest.TestCase):
+    def _run(self, argv, *, disabled=False):
+        events = []
+        server = mock.Mock()
+        server.stop.side_effect = lambda: events.append("server.stop")
+
+        def fake_supervisor(*args, **kwargs):
+            events.append(("supervisor", args, kwargs))
+            return 0
+
+        exited = []
+        with mock.patch(
+            "iSpy.supervisor.config.supervisor_disabled", return_value=disabled
+        ):
+            with mock.patch(
+                "iSpy.supervisor.status_server.StatusServer", return_value=server
+            ) as server_cls:
+                with mock.patch(
+                    "iSpy.core.control_channel.update_supervisor_state"
+                ):
+                    with mock.patch(
+                        "iSpy.supervisor.state.mark_supervisor_exit"
+                    ):
+                        with mock.patch(
+                            "iSpy.boot.boot.on_boot", return_value="CONFIG"
+                        ) as boot_step:
+                            with mock.patch(
+                                "iSpy.supervisor.process.run_supervisor",
+                                side_effect=fake_supervisor,
+                            ) as supervisor:
+                                with mock.patch.object(
+                                    cli.os, "_exit", side_effect=exited.append
+                                ):
+                                    result = cli.main(argv)
+        return result, boot_step, supervisor, server_cls, events, exited
+
+    def test_first_time_setup_starts_supervisor_after_stopping_fresh_boot_page(self):
+        result, boot_step, supervisor, _, events, exited = self._run(
+            ["setup", "--first-time"]
+        )
+        self.assertEqual(result, 0)
+        self.assertTrue(boot_step.call_args.kwargs["fresh"])
+        self.assertFalse(boot_step.call_args.kwargs["install_service"])
+        supervisor.assert_called_once_with([], autostart=True)
+        self.assertEqual(
+            events,
+            [
+                "server.stop",
+                ("supervisor", ([],), {"autostart": True}),
+            ],
+        )
+        self.assertEqual(exited, [])
+
+    def test_first_time_setup_forwards_runtime_flags_to_the_child(self):
+        _, _, supervisor, _, _, exited = self._run(
+            ["setup", "--first-time", "--web", "--dry"]
+        )
+        supervisor.assert_called_once_with(["--web", "--dry"], autostart=True)
+        self.assertEqual(exited, [])
+
+    def test_first_time_setup_with_service_leaves_supervisor_to_the_service(self):
+        result, boot_step, supervisor, server_cls, _, exited = self._run(
+            ["setup", "--first-time", "--service"]
+        )
+        self.assertEqual(result, 0)
+        self.assertTrue(boot_step.call_args.kwargs["install_service"])
+        supervisor.assert_not_called()
+        server_cls.assert_not_called()
+        self.assertEqual(exited, [0])
+
+    def test_first_time_setup_with_supervisor_disabled_runs_inline(self):
+        with mock.patch("iSpy.boot.boot._run_game_loop_inline") as inline:
+            result, boot_step, supervisor, server_cls, _, exited = self._run(
+                ["setup", "--first-time"], disabled=True
+            )
+        self.assertEqual(result, 0)
+        self.assertTrue(boot_step.call_args.kwargs["fresh"])
+        inline.assert_called_once()
+        supervisor.assert_not_called()
+        server_cls.assert_not_called()
+        self.assertEqual(exited, [])
+
+    def test_first_time_setup_with_replay_runs_foreground_instead_of_service(self):
+        result, boot_step, supervisor, _, _, exited = self._run(
+            ["setup", "--first-time", "--service", "--replay", "session"]
+        )
+        self.assertEqual(result, 0)
+        self.assertFalse(boot_step.call_args.kwargs["install_service"])
+        supervisor.assert_called_once_with(["--replay", "session"], autostart=True)
+        self.assertEqual(exited, [])
+
+    def test_first_time_service_warns_that_runtime_flags_are_not_forwarded(self):
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            self._run(["setup", "--first-time", "--service", "--dry", "--web"])
+        message = stderr.getvalue()
+        self.assertIn("--web", message)
+        self.assertIn("--dry", message)
+        self.assertIn("not passed to the installed service", message)
+
+
 class ParserTests(unittest.TestCase):
     def test_a_command_is_required(self):
         with self.assertRaises(SystemExit):
@@ -231,6 +334,11 @@ class ParserTests(unittest.TestCase):
         args = cli._build_parser().parse_args(["start"])
         self.assertFalse(args.command == "setup")
         self.assertFalse(args.wait)
+
+    def test_setup_first_time_flag_defaults_off(self):
+        parser = cli._build_parser()
+        self.assertFalse(parser.parse_args(["setup"]).first_time)
+        self.assertTrue(parser.parse_args(["setup", "--first-time"]).first_time)
 
     def test_vision_child_command_is_gone(self):
         # The supervisor now spawns `ispy-run` (iSpy.core.game_loop)
