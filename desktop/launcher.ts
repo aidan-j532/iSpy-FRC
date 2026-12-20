@@ -9,7 +9,7 @@ import {createServer} from 'node:net';
 import {dataDirectory, digest, extractProject, provisionProject, progressPage, parsePort} from './core';
 import {openPopup} from './popup';
 import {ensureEnvironment, needsEnvironmentSetup} from './environment';
-import {requestShutdown, terminateChild, waitFor} from './runtime';
+import {requestShutdown, requestControl, processAlive, terminateChild, waitFor} from './runtime';
 
 const args = process.argv.slice(2);
 const option = (key: string) => args.includes(key) ? args[args.indexOf(key) + 1] : undefined;
@@ -103,10 +103,23 @@ function stage(message: string) {state = {...state, stage: message, port, busy: 
 function controlPort(): number | undefined {
   try {const value = JSON.parse(readFileSync(join(source, 'Outputs', 'service_state.json'), 'utf8')).control_port; return Number.isInteger(value) && value > 0 && value <= 65535 ? value : undefined;} catch {return undefined;}
 }
+function supervisorPort(): number | undefined {
+  try {
+    const state = JSON.parse(readFileSync(join(source, '.ispy-run', 'supervisor_state.json'), 'utf8'));
+    if (vision && state.supervisor_pid !== vision.pid) return;
+    if (!processAlive(state.supervisor_pid)) return;
+    return Number.isInteger(state.control_port) && state.control_port > 0 && state.control_port <= 65535 ? state.control_port : undefined;
+  } catch {return;}
+}
 async function stopRuntime() {
   if (!managedRuntime && !vision) return;
   const control = controlPort();
-  if (control && (state.running || await available())) {
+  const supervisor = supervisorPort();
+  if (supervisor) {
+    const pid = JSON.parse(readFileSync(join(source, '.ispy-run', 'supervisor_state.json'), 'utf8')).supervisor_pid;
+    await requestShutdown(supervisor);
+    if (!await waitFor(() => !processAlive(pid) && !controlPort(), 20000)) throw Error('iSpy has not stopped. Try Stop again.');
+  } else if (control && (state.running || await available())) {
     try {await requestShutdown(control);} catch (error) {appendFileSync(log, `Shutdown: ${error}\n`);}
     if (await waitFor(async () => !await available() && !controlPort(), 15000)) {
       if (vision) await waitFor(() => vision?.exitCode !== null, 2500);
@@ -157,7 +170,7 @@ async function installAndStart() {
     if (await available()) {
       writeFileSync(preferences, JSON.stringify({port}));
       savedPort = port;
-      if (!controlPort()) throw Error('This iSpy is already running outside this launcher. Stop it in its original launcher, then try again.');
+      if (!controlPort()) throw Error('iSpy is running elsewhere. Stop it in its original launcher, then retry.');
       managedRuntime = true;
       state = {stage: 'iSpy is running.', port, busy: false, running: true, ready: true, url};
       openBrowser(url);
@@ -178,7 +191,7 @@ async function installAndStart() {
     writeFileSync(preferences, JSON.stringify({port}));
     savedPort = port;
   }
-  stage('Preparing the installed application…');
+  stage('Preparing iSpy…');
   const payload = new Uint8Array(await Bun.file(projectAsset).arrayBuffer());
   if (selfTest) extractProject(payload, manifest.projectSha256, source);
   else provisionProject(payload, manifest.projectSha256, source);
@@ -190,26 +203,26 @@ async function installAndStart() {
     if (!windows) chmodSync(uv, 0o755);
     await run(uv, ['--version']);
     if (selfTest) {console.log(JSON.stringify({selfTest: 'passed', platform: process.platform, arch: process.arch, sourceVersion: manifest.commit})); return;}
-    stage('Downloading Python and preparing an isolated environment…');
+    stage('Setting up Python…');
     await ensureEnvironment(uv, environment, python, run);
     if (windows) {
-      stage('Installing the CPU vision runtime…');
+      stage('Installing the vision runtime…');
       await run(uv, ['pip', 'install', '--python', python, 'torch', '--index-url', 'https://download.pytorch.org/whl/cpu']);
     }
-    stage('Installing iSpy vision libraries. This can take several minutes…');
+    stage('Installing libraries. This may take several minutes…');
     await run(uv, ['pip', 'install', '--python', python, '-e', source]);
     writeFileSync(marker, manifest.projectSha256);
   }
   const config = join(source, 'Config', 'config.json');
   const previous = join(homedir(), 'Applications', 'iSpy-FRC');
   if (!existsSync(config) && !smoke && existsSync(join(previous, 'Config', 'config.json'))) {
-    stage('Keeping your existing camera settings and models…');
+    stage('Copying camera settings and models…');
     mkdirSync(join(source, 'Config'), {recursive: true});
     cpSync(join(previous, 'Config', 'config.json'), config, {force: false});
     if (existsSync(join(previous, 'YoloModels'))) cpSync(join(previous, 'YoloModels'), join(source, 'YoloModels'), {recursive: true, force: false});
   }
   if (!existsSync(config)) {
-    stage('Downloading default vision models and setting up cameras…');
+    stage('Setting up models and cameras…');
     await run(python, ['-m', 'iSpy.cli', 'setup']);
   }
   if (smoke || args.includes('--static-camera')) {
@@ -222,10 +235,11 @@ async function installAndStart() {
     settings.debug_mode = false;
     writeFileSync(config, JSON.stringify(settings, null, 2));
   }
-  stage('Starting the camera pipeline and dashboard…');
+  stage('Starting iSpy…');
   if (quitting) throw Error('Setup was cancelled.');
+  if (!existsSync(join(source, 'iSpy', 'supervisor', '__main__.py'))) throw Error('This installation lacks the supervisor. Install a compatible iSpy version.');
   const fd = openSync(log, 'a');
-  vision = spawn(python, ['-m', 'iSpy.core.game_loop'], {cwd: source, env: environmentVariables(), detached: true, windowsHide: true, stdio: ['ignore', fd, fd]});
+  vision = spawn(python, ['-m', 'iSpy.supervisor', '--start', '--host', '127.0.0.1', '--port', String(port)], {cwd: source, env: environmentVariables(), detached: true, windowsHide: true, stdio: ['ignore', fd, fd]});
   managedRuntime = true;
   closeSync(fd);
   let exited = false;
@@ -248,7 +262,25 @@ async function installAndStart() {
 }
 function start(restart = false) {
   stage(restart ? 'Restarting iSpy…' : 'Starting…');
-  task = (async () => {if (restart) await stopRuntime(); await installAndStart();})().then(() => {
+  task = (async () => {
+    const supervisor = restart && supervisorPort();
+    if (supervisor) {
+      const previous = await (await fetch(url + '/api/runtime', {signal: AbortSignal.timeout(2000), cache: 'no-store'})).json();
+      await requestControl(supervisor, 'RESTART');
+      const ready = await waitFor(async () => {
+        try {
+          const response = await fetch(url + '/api/runtime', {signal: AbortSignal.timeout(1000), cache: 'no-store'});
+          const runtime = await response.json();
+          return response.ok && !!runtime.runtime_id && runtime.runtime_id !== previous.runtime_id && !!controlPort();
+        } catch {return false;}
+      }, 120000);
+      if (!ready) throw Error('Restart timed out. Check the launcher log.');
+      state = {stage: 'iSpy is running.', port, busy: false, running: true, ready: true, url};
+    } else {
+      if (restart) await stopRuntime();
+      await installAndStart();
+    }
+  })().then(() => {
     task = null;
     if (!persistent) {releaseLock(); server.stop(true); process.exit(0);}
   }).catch(error => {
@@ -265,7 +297,7 @@ if (persistent) setInterval(async () => {
   if (monitoring || task || quitting || !state.running) return;
   monitoring = true;
   try {
-    if (await available()) missedHealthChecks = 0;
+    if (await available() || supervisorPort()) missedHealthChecks = 0;
     else if (++missedHealthChecks >= 10) {
       state = {...state, running: false, ready: false, busy: false, error: 'iSpy stopped. Click Start to run it again.'};
       missedHealthChecks = 0;

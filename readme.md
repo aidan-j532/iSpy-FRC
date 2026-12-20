@@ -34,9 +34,33 @@ ispy start
 
 `ispy setup` is a destructive, one-time fresh setup. For later runs, use `ispy start`. See [Installation](iSpy-Docs/docs/installation.mdx) for platform details.
 
+## Manual application updates
+
+In Settings → Updates, click **Check** to select the latest stable GitHub release,
+or enter a specific tag, branch, or commit. Checking resolves the selection to a
+fixed commit; it does not download or install application code. Click **Apply and
+restart** separately to download and validate it. Opening Settings, starting the
+launcher, and restarting iSpy do not check GitHub automatically. With the web UI
+disabled in Game Mode, update routes are unavailable.
+
+Apply requires the process supervisor (`ispy start`) and Python 3.11 or newer.
+The supervisor activates staged code before launching the next runtime. A runtime
+must report running with its matching process ID for three seconds within a
+90-second startup window; otherwise the previous code is restored and started.
+The dashboard uses its existing runtime-ID reconnection flow.
+
+Only application code and project metadata are replaced. Settings, models,
+recordings, output folders, and the Python environment remain in place. Updates
+that change Python requirements, build configuration, or entry points require a
+manual installation. Target releases must include the compatible manual-update
+protocol; older releases without it are rejected. Update state and successful
+installation backups remain under `.ispy-run/updates` for recovery. Native
+launcher binaries remain installer-updated.
+
 ## Documentation
 
-Full documentation lives in [`iSpy-Docs/`](iSpy-Docs/) and is published at the project site. Topics:
+Full documentation lives in [`iSpy-Docs/`](iSpy-Docs/) and is published on the [project site](https://aidan-j532.github.io/iSpy-FRC/). 
+Topics:
 
 - [Getting started](iSpy-Docs/docs/getting-started.mdx)
 - [Installation](iSpy-Docs/docs/installation.mdx)

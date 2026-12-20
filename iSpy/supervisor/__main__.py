@@ -15,6 +15,7 @@ def main(argv=None) -> int:
     parser.add_argument(
         "--port", type=int, default=5000, help="Web port to own (default: 5000)"
     )
+    parser.add_argument("--host", default="0.0.0.0", help="Web bind address")
     parser.add_argument(
         "--child-arg",
         action="append",
@@ -30,6 +31,7 @@ def main(argv=None) -> int:
     supervisor = Supervisor(
         child_args=args.child_arg,
         port=args.port,
+        host=args.host,
         autostart=args.start,
     )
     return supervisor.run()

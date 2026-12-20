@@ -182,6 +182,12 @@
     return applySupervisorDetection(result);
   };
 
+  // Called by the Settings update flow when the app restarts itself.
+  window.awaitISpyRestart = runtimeId => {
+    awaitingRuntime = runtimeId;
+    window.connLost('iSpy is restarting', 'This page reconnects automatically.', 'restart');
+  };
+
   // Circular control actions: the Stop/Restart buttons act. A supervised
   // process uses the supervisor control channel; an unsupervised one
   // uses the local web app routes.
