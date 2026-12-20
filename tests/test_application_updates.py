@@ -1,4 +1,5 @@
 import io
+import json
 import tempfile
 import tarfile
 import unittest
@@ -100,6 +101,18 @@ class TestUpdateTransactions(unittest.TestCase):
                 self.store.stage(SHA, archive(extra))
             self.assertEqual(self.store.state()["status"], "idle")
         self.assertFalse((self.root / "escape").exists())
+
+    def test_stage_hashes_use_posix_paths_and_backslash_keys_are_rejected(self):
+        state = self.store.stage(SHA, archive())
+        self.assertIn("iSpy/core/game_loop.py", state["hashes"])
+        tampered = json.loads(self.store.file.read_text())
+        tampered["hashes"] = {name.replace("/", "\\"): digest
+                              for name, digest in tampered["hashes"].items()}
+        self.store.file.write_text(json.dumps(tampered))
+        self.assertFalse(self.store.activate())
+        self.assertEqual(self.store.state()["status"], "rolled_back")
+        self.assertIn("rejected before activation", self.store.state()["message"])
+        self.assertIn("1", (self.root / "iSpy/core/game_loop.py").read_text())
 
     def test_second_apply_is_rejected_while_pending(self):
         self.store.stage(SHA, archive())

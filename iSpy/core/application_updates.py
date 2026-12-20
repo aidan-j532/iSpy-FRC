@@ -97,7 +97,7 @@ class UpdateStore:
             for file in (staged / "iSpy").rglob("*.py"):
                 ast.parse(file.read_bytes(), filename=str(file.relative_to(staged)))
             self._check_dependencies(staged)
-            hashes = {str(p.relative_to(staged)): hashlib.sha256(p.read_bytes()).hexdigest()
+            hashes = {p.relative_to(staged).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
                       for p in staged.rglob("*") if p.is_file()}
             state = {"status": "pending", "commit": commit, "folder": folder.name, "hashes": hashes}
             self._write(state)
@@ -154,13 +154,18 @@ class UpdateStore:
         paths = list(staged.rglob("*"))
         if any(path.is_symlink() for path in paths):
             raise ValueError("Staged links are not permitted")
-        if {str(path.relative_to(staged)) for path in paths if path.is_file()} != set(state["hashes"]):
-            raise ValueError("Staged file set changed after validation")
-        for name, expected in state["hashes"].items():
+        actual = {path.relative_to(staged).as_posix() for path in paths if path.is_file()}
+        expected = {}
+        for name, digest in state["hashes"].items():
             path = PurePosixPath(name)
-            if path.is_absolute() or ".." in path.parts or path.parts[0] not in ROOTS:
+            if (not path.parts or "\\" in name or path.is_absolute()
+                    or ".." in path.parts or path.parts[0] not in ROOTS):
                 raise ValueError("Invalid staged path")
-            if hashlib.sha256((staged / name).read_bytes()).hexdigest() != expected:
+            expected[path.as_posix()] = digest
+        if actual != set(expected):
+            raise ValueError("Staged file set changed after validation")
+        for name, digest in expected.items():
+            if hashlib.sha256((staged / name).read_bytes()).hexdigest() != digest:
                 raise ValueError("Staged update changed after validation")
     def rollback(self, reason):
         state = self.state()
