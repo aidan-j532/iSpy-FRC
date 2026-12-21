@@ -293,6 +293,27 @@ class TestAutoOpt(unittest.TestCase):
     def test_nvidia_with_tensorrt_uses_engine(self):
         self.assertEqual(_recommend(has_nvidia=True, has_tensorrt=True), "engine")
 
+    def test_nvidia_without_tensorrt_falls_back_to_onnx(self):
+        self.assertEqual(_recommend(has_nvidia=True, has_tensorrt=False), "onnx")
+
+    def test_nvidia_with_fake_tensorrt_version(self):
+        """Fake tensorrt without __version__ should still be detected."""
+        import iSpy.config.AutoOpt as ao
+        with patch.object(ao, "has_tensorrt", return_value=True):
+            # Module-level cache may need clearing; _recommend patches ao.has_tensorrt
+            # and calls recommend_format which calls ao.has_tensorrt
+            with patch("iSpy.config.AutoOpt.has_tensorrt", return_value=True):
+                # Fake tensorrt that lacks __version__
+                import types
+                fake_trt = types.ModuleType("tensorrt")
+                fake_trt.__version__ = None  # type: ignore[assignment]
+                with patch.dict(sys.modules, {"tensorrt": fake_trt}):
+                    ao.has_tensorrt.cache_clear()
+                    try:
+                        self.assertEqual(_recommend(has_nvidia=True), "onnx")
+                    finally:
+                        ao.has_tensorrt.cache_clear()
+
     def test_tpu_uses_tpu_format(self):
         self.assertEqual(_recommend(has_tpu=True), "tpu")
 

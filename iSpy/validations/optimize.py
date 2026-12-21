@@ -790,7 +790,12 @@ def _plan_jobs(
                 )
             )
             if quantize and fmt not in _QUANTIZABLE:
-                # warning, not an error - the artifact is still useful
+                logger.warning(
+                    "Quantization requested for %s, but this format is not "
+                    "in the quantizable set %s. Quantization will be disabled.",
+                    fmt,
+                    _QUANTIZABLE,
+                )
                 quantize = False
 
             input_size = None

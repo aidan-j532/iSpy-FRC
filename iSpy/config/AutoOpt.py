@@ -184,11 +184,15 @@ def has_nvidia() -> bool:
 @lru_cache()
 def has_tensorrt() -> bool:
     try:
-        import tensorrt  # noqa: F401
+        import tensorrt as trt  # noqa: F401
 
-        return True
+        # Check that the module has a usable __version__ attribute
+        # (some mock/fake modules may not have this)
+        if getattr(trt, "__version__", None) is not None:
+            return True
     except ImportError:
         pass
+    # Fall back to checking if the import command succeeds
     return _cmd_ok("python3 -c 'import tensorrt' 2>/dev/null")
 
 @lru_cache()

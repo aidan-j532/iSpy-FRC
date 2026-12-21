@@ -603,7 +603,7 @@ def _export_ultralytics(
         "tflite": dict(format="tflite", imgsz=input_size, int8=True),
         "openvino": dict(format="openvino", imgsz=input_size, half=True),
         "coreml": dict(format="coreml", imgsz=input_size, nms=True),
-        "engine": dict(format="engine", imgsz=input_size, half=True, device=device),
+        "engine": dict(format="engine", imgsz=input_size, half=True, device=device, nms=True),
     }
 
     kwargs = native_kwargs.get(target_format)
@@ -1408,8 +1408,10 @@ def _convert_hailo(
             f"{task!r}). Pose/Seg/OBB need Hailo model-zoo yaml variants."
         )
 
+    # Hailo compile is always int8, but only if explicitly requested;
+    # default to False to avoid silently quantizing unsupported targets.
     if quantize is None:
-        quantize = True
+        quantize = False
 
     if isinstance(input_size, int):
         h, w = input_size, input_size
