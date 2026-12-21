@@ -712,6 +712,13 @@ class AllBuiltinsEnabledBootTests(unittest.TestCase):
         with mock.patch("time.sleep"), _TmpCwd():
             vision = iSpy(cameras=[], config=cfg, web_app=web_app)
         try:
+            # no real NT server in CI - report connected so /health is "ok"
+            nt = vision.utilities.get("FRC/network_table_handler")
+            if nt is not None:
+                # Patch isConnected before the health check so the endpoint
+                # sees a connected state even though no real NT server exists.
+                nt_is_connected = mock.patch.object(nt, "isConnected", return_value=True)
+                nt_is_connected.start()
             # every built-in add-on loaded onto one live flask app
             for kind in ("trackers", "utilities", "frame_processors"):
                 expected = set(plugins_cfg[kind])
@@ -720,11 +727,6 @@ class AllBuiltinsEnabledBootTests(unittest.TestCase):
                     # core recorder is not an add-on, so it is not in the config
                     expected.add("rollback")
                 self.assertEqual(set(loaded), expected)
-
-            # no real NT server in CI - report connected so /health is "ok"
-            nt = vision.utilities.get("FRC/network_table_handler")
-            if nt is not None:
-                mock.patch.object(nt, "isConnected", return_value=True).start()
 
             client = web_app.flask_app.test_client()
             r = client.get("/health")  # previously: duplicate 'health' endpoint
@@ -750,6 +752,9 @@ class AllBuiltinsEnabledBootTests(unittest.TestCase):
             self.assertNotIn(("utility", "rollback"), listed_addons)
         finally:
             vision._stop_all_plugins()
+            # Ensure the isConnected mock is stopped so teardown is clean
+            if 'nt_is_connected' in locals():
+                nt_is_connected.stop()
 
 
 if __name__ == "__main__":
