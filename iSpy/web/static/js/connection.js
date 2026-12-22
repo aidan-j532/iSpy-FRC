@@ -19,6 +19,7 @@
   function titleCase(text) {
     return String(text || '')
       .replace(/\b([a-z])/g, function (letter) { return letter.toUpperCase(); })
+      .replace(/\bUI\b/gi, 'UI')
       .replace(/\bISpy\b/g, 'iSpy');
   }
 
