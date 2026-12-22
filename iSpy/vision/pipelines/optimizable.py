@@ -41,7 +41,7 @@ def _profile_hardware_warning(target_format: str) -> str | None:
 def _recommended_format_cached() -> str:
     from iSpy.config.AutoOpt import recommend_format
 
-    target = recommend_format(ignore_dependencies=True, runtime_supported=False)
+    target = recommend_format(ignore_dependencies=True)
     if target == "tflite":
         from iSpy.boot.converter_envs import exporter_supported
 

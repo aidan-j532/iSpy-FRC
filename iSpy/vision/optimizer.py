@@ -603,7 +603,7 @@ def _export_ultralytics(
         "tflite": dict(format="tflite", imgsz=input_size, int8=True),
         "openvino": dict(format="openvino", imgsz=input_size, half=True),
         "coreml": dict(format="coreml", imgsz=input_size, nms=True),
-        "engine": dict(format="engine", imgsz=input_size, half=True, device=device, nms=True),
+        "engine": dict(format="engine", imgsz=input_size, device=device, nms=True),
     }
 
     kwargs = native_kwargs.get(target_format)
@@ -655,7 +655,9 @@ def _export_ultralytics(
             kwargs["end2end"] = False
         if target_format == "engine":
             kwargs["device"] = device
-            kwargs["half"] = True
+            # FP32 engine export; half/int8 would trigger ModelOpt on TRT 11
+            # and conflict with the FP32 metadata contract.
+            # Quantization (int8) is a separate pipeline decision.
 
         logger.info(
             "Dataset-aware %s quantization enabled (data=%s)",

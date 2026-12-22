@@ -1242,11 +1242,19 @@ class GenericYolo:
             raise RuntimeError(
                 "TensorRT execution context missing - engine failed to load"
             )
+
+        # Engine inference requires a CUDA-capable GPU / TensorRT runtime.
+        # Do not create an invalid cuda:-1 stream; instead, raise a clear error.
+        if not torch.cuda.is_available():
+            raise RuntimeError(
+                "TensorRT engine inference requires a CUDA-capable GPU, "
+                "but no CUDA-capable device is available. "
+                "Fall back to a .pt or .onnx model for CPU inference."
+            )
+
         device_index = int(self.device) if isinstance(self.device, int) else 0
-        if device_index < 0 or (
-            torch.cuda.is_available() and device_index >= torch.cuda.device_count()
-        ):
-            device_index = 0 if torch.cuda.is_available() else -1
+        if device_index < 0 or device_index >= torch.cuda.device_count():
+            device_index = 0
 
         if self._engine_stream is None:
             cuda_device = torch.device(f"cuda:{device_index}")

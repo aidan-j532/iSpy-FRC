@@ -181,6 +181,8 @@ def has_nvidia() -> bool:
         return False
     return proc.returncode == 0 and proc.stdout.strip().endswith("1")
 
+import sys
+
 @lru_cache()
 def has_tensorrt() -> bool:
     try:
@@ -192,8 +194,24 @@ def has_tensorrt() -> bool:
             return True
     except ImportError:
         pass
-    # Fall back to checking if the import command succeeds
-    return _cmd_ok("python3 -c 'import tensorrt' 2>/dev/null")
+    # Fall back to checking if tensorrt is importable from the current interpreter
+    # Use sys.executable so we check the right Python environment (not PATH-dependent)
+    try:
+        result = subprocess.run(
+            [sys.executable, "-c", "import tensorrt"],  # noqa: S605
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=5,
+        )
+        if result.returncode == 0:
+            import tensorrt as trt  # noqa: F401
+
+            if getattr(trt, "__version__", None) is not None:
+                return True
+    except Exception:
+        pass
+    return False
 
 @lru_cache()
 def has_tpu_hardware() -> bool:
@@ -386,13 +404,27 @@ def recommend_format(
         return "tpu"
 
     if has_nvidia():
-        if (has_tensorrt() or ignore_dependencies) and runtime_supported:
+        trt_available = has_tensorrt() or ignore_dependencies
+        if trt_available and runtime_supported:
             logger.info("NVIDIA GPU detected - using .engine format for maximum FPS.")
             return "engine"
-        logger.info(
-            "NVIDIA GPU detected but .engine runtime unsupported - falling back "
-            "to ONNX (install tensorrt for a significant FPS boost)."
-        )
+        # Diagnose what's actually missing so the fallback message is accurate
+        if not trt_available and not runtime_supported:
+            logger.info(
+                "NVIDIA GPU detected but .engine runtime unsupported and "
+                "TensorRT not installed - falling back to ONNX "
+                "(install tensorrt for a significant FPS boost)."
+            )
+        elif not trt_available:
+            logger.info(
+                "NVIDIA GPU detected but TensorRT not installed - falling back "
+                "to ONNX (install tensorrt for a significant FPS boost)."
+            )
+        else:
+            logger.info(
+                "NVIDIA GPU detected but .engine runtime unsupported - falling back "
+                "to ONNX."
+            )
         return "onnx"
 
     if os.name != "nt" and has_intel_vpu():
