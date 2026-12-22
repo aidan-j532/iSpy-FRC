@@ -540,6 +540,11 @@ class _FakeRequest:
 class iSpyAddonLoadingTests(unittest.TestCase):
     def _build_config(self):
         cfg = iSpyConfig()
+        # Keep the recorder output outside _TmpCwd(); that directory is
+        # deleted after iSpy boots, but the health check runs afterward.
+        rollback_dir = tempfile.mkdtemp(prefix="ispy_rollback_")
+        self.addCleanup(_rmtree, rollback_dir, ignore_errors=True)
+        cfg.config["rollback"]["data_dir"] = rollback_dir
         cfg.config["app_mode"] = False
         recordings_dir = tempfile.mkdtemp(prefix="ispy_rollback_")
         self.addCleanup(_rmtree, recordings_dir)
