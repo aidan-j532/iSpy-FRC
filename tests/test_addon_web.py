@@ -728,6 +728,15 @@ class AllBuiltinsEnabledBootTests(unittest.TestCase):
                     expected.add("rollback")
                 self.assertEqual(set(loaded), expected)
 
+            # No cameras means no vision loop runs, so the health module's
+            # loop timestamp is never refreshed after boot. Simulate one loop
+            # tick so /health is not stale (boot can exceed
+            # health_stale_threshold on slow CI runners).
+            health = web_app.modules["health"]
+            health.update(
+                {"fps": 60, "vision_s": 0.01, "detection_count": 0}
+            )
+
             client = web_app.flask_app.test_client()
             r = client.get("/health")  # previously: duplicate 'health' endpoint
             self.assertEqual(r.status_code, 200)
