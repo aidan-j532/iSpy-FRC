@@ -22,6 +22,86 @@ If a command says there is no config even though you can see one in another fold
 
 The Python package installs these entry points; their definitions are in `pyproject.toml`.
 
+## Command-line workflows and flags
+
+Run these commands from the iSpy project directory with the intended Python virtual environment activated. The project directory is the one that contains (or will contain) `Config/`; it is not necessarily the directory where the Python package is installed.
+
+### Which command should I use?
+
+| Goal | Command | Behavior |
+| --- | --- | --- |
+| Fresh initialization, then stop | `ispy-boot -f` | Clears generated state, recreates the default setup, provisions the selected backend dependencies, runs boot checks, and exits without starting the supervisor. **Destructive.** |
+| Start an initialized installation | `ispy` or `ispy start` | Runs normal boot checks and tests, then starts the supervisor and its `ispy-run` vision child. |
+| Run the boot sequence without the `ispy` wrapper | `ispy-boot` | Checks the existing setup and starts the supervisor. With no flags, this is the normal non-fresh boot path. |
+| Fresh setup using the unified CLI | `ispy setup` | Another supported fresh-initialization command. It exits after setup unless `--first-time` is supplied. **Do not run it as a restart.** |
+| Fresh setup and immediately start | `ispy setup --first-time` | Performs fresh initialization, then hands off to the supervisor/vision process. |
+| Run only the vision process | `ispy-run` | Starts the runtime directly, without boot checks or the supervisor. Mainly for debugging or deliberately unsupervised runs. |
+| Show command-specific help | `COMMAND --help` | Prints the options accepted by that installed command. |
+
+`ispy` with no subcommand is an alias for `ispy start`. The fresh setup commands are alternatives: choose `ispy-boot -f` or `ispy setup`, not both. For the low-level board setup flow, use `ispy-boot -f` once and then use `ispy` for normal operation.
+
+### Startup flags
+
+| Flag | Accepted by | What it does |
+| --- | --- | --- |
+| `-f`, `--fresh` | `ispy-boot` | Deletes generated state (`Config/`, `Outputs/`, `YoloModels/`, and `QuantizeDataset/` contents) and builds a fresh default setup. It is setup-only by default and exits without starting the supervisor. **Do not use on an installation whose generated data you need to keep.** |
+| `-s`, `--service` | `ispy-boot`, `ispy start`, `ispy setup` | Installs and starts the Linux watchdog/system service. Use for a supported service deployment, not ordinary interactive development. |
+| `-w`, `--wait` | `ispy-boot`, `ispy start`, `ispy setup` | Waits for configured pipelines to become ready before the supervisor hand-off. Useful for scripted startup; avoid initially when troubleshooting a camera or model that may never become ready. |
+| `--first-time` | `ispy setup` only | Continues from fresh setup into the supervisor/vision process instead of exiting after initialization. |
+| `--web` | Boot commands and `ispy-run` | Forces the web UI on for this run, even when the saved performance profile disables it. It does not change the saved profile. |
+| `--dry` | Boot commands and `ispy-run` | Starts the web UI without starting vision pipelines. Useful for checking the UI without camera/inference work. |
+| `--replay PATH` | Boot commands and `ispy-run` | Replays a recorded session directory or video clip instead of using a live source. |
+| `--replay-speed N` | Boot commands and `ispy-run` | Sets replay speed; default is `1.0`. For example, `--replay-speed 2` plays at double speed. |
+| `--replay-cam NAME` | Boot commands and `ispy-run` | Selects a camera from a recorded session. If omitted, replay uses the first camera. |
+| `--replay-no-loop` | Boot commands and `ispy-run` | Stops at the end of the replay instead of looping. |
+
+The replay, web, and dry flags are runtime options. When passed to `ispy setup`, they only affect a foreground run when `--first-time` is also used; they are not saved into a system service definition. `ispy-run` accepts runtime flags but not boot-only flags such as `-f`, `-s`, or `-w`.
+
+### Examples
+
+```bash
+# First install: initialize generated files and backend dependencies
+ispy-boot -f
+
+# Normal use after first setup
+ispy
+
+# Start the dashboard without running camera/vision pipelines
+ispy --dry
+
+# Temporarily force the web UI on
+ispy --web
+
+# Replay a video twice as fast and stop at the end
+ispy --replay Outputs/recording.mp4 --replay-speed 2 --replay-no-loop
+
+# Install the Linux watchdog service during fresh setup
+ispy-boot -f -s
+```
+
+### Other `ispy` subcommands
+
+| Command | What it does |
+| --- | --- |
+| `ispy performance 0` | Sets the maximum-FPS profile. |
+| `ispy performance 1` | Sets the Performance profile. |
+| `ispy performance 2` | Sets the Balanced profile. |
+| `ispy performance 3` | Sets the Smooth profile. |
+| `ispy performance 4` | Sets the Full Features profile. |
+| `ispy env list` | Lists persistent model-conversion environments, their status, and disk use. |
+| `ispy env path FORMAT` | Prints the path for a format's conversion environment. |
+| `ispy env rebuild FORMAT` | Deletes and rebuilds that format's conversion environment. |
+| `ispy env remove FORMAT` | Removes that format's conversion environment. |
+| `ispy optimize ...` | Runs the model optimization tool; its remaining arguments are passed to `ispy-optimize`. |
+
+For full options, use `ispy --help`, `ispy-boot --help`, `ispy-run --help`, `ispy env --help`, or the relevant tool's `--help` option. The installed version is authoritative if its options differ from this page.
+
+### Jetson note: PyTorch is vendor-managed
+
+On Jetson, iSpy's backend resolver treats PyTorch, TensorRT, and ONNX Runtime as JetPack/vendor-managed components. A fresh `ispy-boot -f` can detect and verify these dependencies, but it does not replace NVIDIA's JetPack-matched PyTorch with a generic PyPI wheel. Install the PyTorch build that matches the installed JetPack release, and create the iSpy virtual environment with `--system-site-packages` so it can see vendor-installed Python packages. Do not run a generic `pip install torch` on Jetson as a shortcut.
+
+See [Device-Specific Setup](./device-setup) for the Jetson environment notes.
+
 ## First setup
 
 On a new checkout, initialize the generated files and default models once:
@@ -67,7 +147,7 @@ ispy start
 
 Pass `--first-time` to `ispy setup` to continue from that fresh boot into the same supervisor hand-off as `ispy start` instead of exiting. With `-s`, the installed service runs the supervisor, so the command exits after setup. Runtime-only flags (`--web`, `--dry`, and `--replay...`) are not written into the service definition; they apply only to a foreground `--first-time` run.
 
-For a direct, unsupervised run, use `ispy-boot -f` once on a new install (or set `ISPY_NO_SUPERVISOR=1`), then use `ispy-run`. For normal operation, prefer `ispy setup` once and `ispy start` afterwards.
+For a direct, unsupervised run, initialize a new install once with `ispy-boot -f` (or `ispy setup`), then use `ispy-run`. For normal supervised operation, choose one fresh-setup command (`ispy-boot -f` or `ispy setup`) and use `ispy` or `ispy start` afterwards.
 
 ## Service commands on Linux
 
