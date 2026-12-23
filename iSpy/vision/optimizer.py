@@ -901,6 +901,18 @@ def _engine_usable(path: Path) -> bool:
     except Exception:
         meta = {}
     verdict = meta.get("validation_verdict")
+    if verdict == "NOT_TESTED":
+        # Engine was built but not quality-validated (e.g., no dataset).
+        # Allow it to be used for inference with a clear warning, so the
+        # user can re-validate when a dataset becomes available.
+        logger.warning(
+            "TensorRT engine %s has NOT_TESTED validation verdict "
+            "(not quality validated - no validation dataset was available). "
+            "The engine will be used for inference; re-validate when "
+            "possible.",
+            path.name,
+        )
+        return True
     if verdict not in ("READY", "REVIEW RECOMMENDED"):
         logger.warning(
             "TensorRT engine %s has no passing quality validation verdict "
@@ -2012,7 +2024,23 @@ def convert_model(
                     return model_file
 
                 verdict = _run_optimized_model_comparison(model_file, str(result_path))
-                if verdict not in ("READY", "REVIEW RECOMMENDED"):
+                if verdict is None:
+                    # Validation was skipped (e.g., no validation dataset available).
+                    # Log clearly and keep the engine active, but do not mark it
+                    # validated. The engine will be used for inference with a
+                    # "not tested" status; re-run conversion with a valid dataset
+                    # when available to obtain a proper verdict.
+                    logger.info(
+                        "TensorRT engine %s was not quality validated "
+                        "(validation dataset not available). Running engine "
+                        "inference without quality verdict.",
+                        result_path,
+                    )
+                    # Set verdict to NOT_TESTED so downstream checks know
+                    # this was intentionally not validated, rather than a
+                    # failure. The engine sidecar will be updated below.
+                    verdict = "NOT_TESTED"
+                if verdict not in ("READY", "REVIEW RECOMMENDED") and verdict != "NOT_TESTED":
                     logger.error(
                         "TensorRT engine %s failed quality validation (%s) - "
                         "removing the engine and keeping the source .pt / "
