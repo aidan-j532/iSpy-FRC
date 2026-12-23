@@ -17,14 +17,21 @@ METADATA_SCHEMA = {
     "quantization": str,
     "quant_scale": float,
     "box_coord_scale": float,
+    "kpt_coord_scale": float,
     "input_layout": str,
     "input_dtype": str,
     "input_letterbox": bool,
     "input_pad_value": int,
     "input_normalize": bool,
     "input_scale": float,
-    "box_coord_scale": float,
-    "kpt_coord_scale": float,
+    # TensorRT engine compatibility + validation provenance. Present on
+    # .engine sidecars; core_metadata_from_pt does not set these.
+    "tensorrt_version": str,
+    "tensorrt_fingerprint": str,
+    "tensorrt_library": str,
+    "engine_python": str,
+    "engine_python_prefix": str,
+    "validation_verdict": str,
 }
 
 def metadata_path_for(model_path: Path) -> Path:

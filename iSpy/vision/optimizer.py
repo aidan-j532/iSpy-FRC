@@ -404,7 +404,7 @@ def _get_installed_version(package_name: str) -> str | None:
     except Exception:
         return None
 
-def _run_optimized_model_comparison(pt_file: str, converted_result: str) -> None:
+def _run_optimized_model_comparison(pt_file: str, converted_result: str) -> str | None:
     converted_path = Path(converted_result)
     if converted_path == Path(pt_file) or converted_path.suffix.lower() == ".pt":
         logger.info(
@@ -412,16 +412,17 @@ def _run_optimized_model_comparison(pt_file: str, converted_result: str) -> None
             "to the source .pt (no optimized artifact was produced).",
             Path(pt_file).name,
         )
-        return
+        return None
 
     valid_dir = default_quantization_dataset_dir() / "valid"
     if not valid_dir.exists():
-        logger.info(
-            "Skipping optimized-model comparison for %s - no %s found.",
+        logger.warning(
+            "Skipping optimized-model comparison for %s - no %s found. "
+            "The artifact has NOT been quality-validated.",
             converted_path.name,
             valid_dir,
         )
-        return
+        return None
 
     logger.info("Running optimized-model comparison for %s...", converted_path.name)
 
@@ -435,24 +436,36 @@ def _run_optimized_model_comparison(pt_file: str, converted_result: str) -> None
             optimized_path=str(converted_path),
             images_dir=str(valid_dir),
             quiet=False,
+            validation_probe=True,
         )
     except (Exception, SystemExit) as e:
         logger.warning(
-            "Optimized-model comparison failed for %s: %s", converted_path.name, e
+            "Optimized-model comparison failed for %s: %s. "
+            "Validation could not complete; treating the artifact as not ready.",
+            converted_path.name,
+            e,
         )
-        return
+        return "VALIDATION FAILED"
 
     if results is None:
-        return  # compare_models already logged why it skipped
+        logger.warning(
+            "Optimized-model comparison produced no result for %s "
+            "(compare_models failed or had no usable test images). "
+            "Treating the artifact as not validated.",
+            converted_path.name,
+        )
+        return "VALIDATION FAILED"
 
-    if results.overall_verdict == "NOT READY":
+    verdict = results.overall_verdict
+    if verdict == "NOT READY":
         logger.warning(
             "Optimized model %s scored NOT READY vs its base .pt: %s. "
-            "Conversion is still being used - review Outputs/optimized_model_report.json.",
+            "The artifact will not be activated - review "
+            "Outputs/optimized_model_report.json.",
             converted_path.name,
             "; ".join(results.verdict_reasons),
         )
-    elif results.overall_verdict == "REVIEW RECOMMENDED":
+    elif verdict == "REVIEW RECOMMENDED":
         logger.info(
             "Optimized model %s: REVIEW RECOMMENDED (%s). See Outputs/optimized_model_report.json.",
             converted_path.name,
@@ -460,6 +473,7 @@ def _run_optimized_model_comparison(pt_file: str, converted_result: str) -> None
         )
     else:
         logger.info("Optimized model %s: READY.", converted_path.name)
+    return verdict
 
 def _purge_pip_cache() -> bool:
     from iSpy.boot.backend_deps import purge_pip_cache
@@ -628,7 +642,21 @@ def _export_ultralytics(
             target_format,
         )
 
-    if data_yaml and target_format in ("tflite", "openvino", "engine"):
+    if target_format == "engine":
+        # Hard-wired to the FP32 hardware-NMS contract: dataset-aware int8 /
+        # ModelOpt export drops nms=True (raw output) while the sidecar/runtime
+        # expect (N, 6) hardware-NMS detections.
+        if data_yaml:
+            logger.warning(
+                "TensorRT engine export uses FP32 hardware-NMS (nms=True) and "
+                "ignores int8/calibration dataset settings (%s).",
+                data_yaml,
+            )
+        logger.info("Exporting %s -> engine with kwargs: %s", model_file, kwargs)
+        with _silence_third_party():
+            return model.export(**kwargs)
+
+    if data_yaml and target_format in ("tflite", "openvino"):
         effective_data_yaml = data_yaml
         if task == "pose":
             try:
@@ -653,11 +681,6 @@ def _export_ultralytics(
         )
         if has_e2e and target_format in _MANUAL_POSTPROCESS_FORMATS:
             kwargs["end2end"] = False
-        if target_format == "engine":
-            kwargs["device"] = device
-            # FP32 engine export; half/int8 would trigger ModelOpt on TRT 11
-            # and conflict with the FP32 metadata contract.
-            # Quantization (int8) is a separate pipeline decision.
 
         logger.info(
             "Dataset-aware %s quantization enabled (data=%s)",
@@ -814,25 +837,96 @@ def _desired_output_path(pt_path: Path, target_format: str) -> Path:
     return out_dir / _artifact_name(pt_path, target_format)
 
 def _engine_loads(path: Path) -> bool:
-    if not path.exists():
+    """Return True only when path deserializes on the current TRT runtime."""
+    if not path.exists() or not path.is_file():
         return False
+    from iSpy.vision.engine_utils import (
+        collect_trt_diagnostics,
+        engine_metadata_mismatch,
+        format_trt_diagnostics,
+        read_engine_plan,
+    )
+
+    diagnostics = collect_trt_diagnostics()
     try:
         import tensorrt as trt
 
-        from iSpy.vision.engine_utils import read_engine_plan
+        mismatch = engine_metadata_mismatch(path, diagnostics)
+        if mismatch:
+            logger.warning(
+                "TensorRT engine %s does not match the current runtime (%s). "
+                "Refusing to reuse it; rebuild it with the installed TensorRT. "
+                "Current runtime: %s",
+                path.name,
+                mismatch,
+                format_trt_diagnostics(diagnostics),
+            )
+            return False
 
         data = read_engine_plan(path)
         runtime = trt.Runtime(trt.Logger(trt.Logger.ERROR))
         engine = runtime.deserialize_cuda_engine(data)
-        return engine is not None
     except Exception as exc:
         logger.warning(
-            "Cached TensorRT engine %s failed to load (%s) - it was likely "
-            "built with a different TensorRT version. Rebuilding.",
+            "TensorRT engine %s failed to load (%s: %s) - it was likely "
+            "built with a different TensorRT version or for different "
+            "hardware/libraries. Rebuilding. Current runtime: %s",
             path.name,
+            type(exc).__name__,
             exc,
+            format_trt_diagnostics(diagnostics),
         )
         return False
+    if engine is None:
+        logger.warning(
+            "TensorRT could not deserialize %s: deserialize_cuda_engine "
+            "returned None (serialization version / library / hardware "
+            "mismatch). The cached engine will not be reused. "
+            "Current runtime: %s",
+            path.name,
+            format_trt_diagnostics(diagnostics),
+        )
+        return False
+    return True
+
+
+def _engine_usable(path: Path) -> bool:
+    """Return True when an engine loads and has a passing quality verdict."""
+    if not _engine_loads(path):
+        return False
+    try:
+        from iSpy.vision.metadata import read_metadata
+
+        meta = read_metadata(path) or {}
+    except Exception:
+        meta = {}
+    verdict = meta.get("validation_verdict")
+    if verdict not in ("READY", "REVIEW RECOMMENDED"):
+        logger.warning(
+            "TensorRT engine %s has no passing quality validation verdict "
+            "(recorded=%r); refusing to reuse it. Rebuild and re-validate.",
+            path.name,
+            verdict,
+        )
+        return False
+    return True
+
+
+def _remove_engine_artifact(path: Path) -> None:
+    """Remove an engine and its sidecar metadata so it can't be reused."""
+    try:
+        from iSpy.vision.metadata import metadata_path_for
+
+        meta_path = metadata_path_for(path)
+    except Exception:
+        meta_path = None
+    for target in (path, meta_path):
+        if target is None:
+            continue
+        try:
+            _remove_path_for_cleanup(target)
+        except Exception as exc:
+            logger.warning("Could not remove invalid engine artifact %s: %s", target, exc)
 
 _ARTIFACT_FORMATS = (
     "onnx",
@@ -858,11 +952,20 @@ def existing_artifact_for(
     formats += [f for f in _ARTIFACT_FORMATS if f not in formats]
     for fmt in formats:
         out = _format_output_dir(fmt) / _artifact_name(source_pt, fmt)
-        if out.exists():
-            try:
-                return out.resolve().relative_to(_PROJECT_ROOT).as_posix()
-            except ValueError:
-                return str(out)
+        if not out.exists():
+            continue
+        if fmt == "engine" and not _engine_usable(out):
+            logger.warning(
+                "Ignoring unusable TensorRT engine %s while resolving artifacts "
+                "for %s - trying fallback formats.",
+                out,
+                source_pt.name,
+            )
+            continue
+        try:
+            return out.resolve().relative_to(_PROJECT_ROOT).as_posix()
+        except ValueError:
+            return str(out)
     return None
 
 from pathlib import Path
@@ -1715,11 +1818,16 @@ def convert_model(
                 logger.info("Cached tflite model found: %s", desired)
                 return str(desired)
         elif target_format == "engine":
-            if desired.exists() and _engine_loads(desired):
+            if desired.exists() and _engine_usable(desired):
                 logger.info("Cached engine model found: %s", desired)
                 return str(desired)
             elif desired.exists():
-                _remove_path_for_cleanup(desired)
+                logger.warning(
+                    "Cached TensorRT engine %s is incompatible, unvalidated, or "
+                    "failed quality validation - deleting it and rebuilding.",
+                    desired,
+                )
+                _remove_engine_artifact(desired)
         else:
             if desired.exists():
                 logger.info("Cached %s model found: %s", target_format, desired)
@@ -1755,6 +1863,19 @@ def convert_model(
     else:
         Path(dataset_root).mkdir(parents=True, exist_ok=True)
 
+    engine_diagnostics = None
+    if target_format == "engine":
+        from iSpy.vision.engine_utils import (
+            collect_trt_diagnostics,
+            format_trt_diagnostics,
+        )
+
+        engine_diagnostics = collect_trt_diagnostics()
+        logger.info(
+            "TensorRT conversion runtime: %s",
+            format_trt_diagnostics(engine_diagnostics),
+        )
+
     try:
         if not _ensure_export_deps():
             logger.error(
@@ -1763,12 +1884,28 @@ def convert_model(
                 target_format,
             )
             return model_file
+        if target_format == "engine":
+            stale_engine = _desired_output_path(pt_path, "engine")
+            if stale_engine.exists():
+                logger.info(
+                    "Removing existing TensorRT engine %s (and metadata) "
+                    "before rebuilding it.",
+                    stale_engine,
+                )
+                _remove_engine_artifact(stale_engine)
         result = _export_ultralytics(model_file, target_format, input_size, data_yaml)
     except AttributeError as e:
         if "EXPLICIT_BATCH" in str(e):
             logger.error(
-                "TensorRT 10+ is incompatible with the ultralytics export path. "
-                "Skipping engine conversion. Falling back to .pt."
+                "TensorRT 10+/11 no longer supports the EXPLICIT_BATCH "
+                "NetworkDefinitionCreationFlag; the exporter must branch on "
+                "tensorrt.__version__. Skipping engine conversion. "
+                "TensorRT runtime: %s",
+                (
+                    format_trt_diagnostics(engine_diagnostics)
+                    if engine_diagnostics is not None
+                    else "<unavailable>"
+                ),
             )
         else:
             logger.error("Conversion to %s failed: %s", target_format, e, exc_info=True)
@@ -1810,6 +1947,22 @@ def convert_model(
                     result_path = desired_path
 
             logger.info("%s export successful: %s", target_format, result_path)
+            if target_format == "engine":
+                from iSpy.vision.engine_utils import (
+                    collect_trt_diagnostics,
+                    format_trt_diagnostics,
+                )
+
+                # The engine is built in this process; refresh diagnostics now
+                # so the stored fingerprint reflects the runtime after export.
+                engine_diagnostics = collect_trt_diagnostics()
+                logger.info(
+                    "TensorRT runtime after engine export: %s",
+                    format_trt_diagnostics(engine_diagnostics),
+                )
+            format_meta = None
+            metadata_written = False
+            meta_path = metadata_path_for(result_path)
             try:
                 pt_meta = read_metadata(pt_path) or metadata_from_pt(pt_path)
                 format_meta = derive_format_metadata(pt_meta, target_format)
@@ -1818,12 +1971,96 @@ def convert_model(
                     if hasattr(input_size, "__iter__")
                     else [int(input_size), int(input_size)]
                 )
-                write_metadata(metadata_path_for(result_path), format_meta)
+                if target_format == "engine":
+                    from iSpy.vision.engine_utils import (
+                        engine_runtime_metadata,
+                        format_trt_diagnostics,
+                    )
+
+                    format_meta.update(engine_runtime_metadata(engine_diagnostics))
+                    format_meta["validation_verdict"] = "PENDING"
+                write_metadata(meta_path, format_meta)
+                metadata_written = True
                 logger.info("Wrote metadata for converted %s", result_path.name)
             except Exception as e:
                 logger.warning(
                     "Could not write metadata for converted %s: %s", result_path.name, e
                 )
+
+            if target_format == "engine":
+                from iSpy.vision.engine_utils import format_trt_diagnostics
+
+                diag_text = format_trt_diagnostics(engine_diagnostics)
+                if format_meta is None or not metadata_written:
+                    logger.error(
+                        "TensorRT engine %s has no readable metadata sidecar "
+                        "(could not derive/write the output contract) - "
+                        "discarding it and keeping the source .pt active.",
+                        result_path,
+                    )
+                    _remove_engine_artifact(result_path)
+                    return model_file
+                if not _engine_loads(result_path):
+                    logger.error(
+                        "TensorRT engine %s was produced but cannot be "
+                        "deserialized by this runtime - discarding it and "
+                        "keeping the source .pt active. Runtime: %s",
+                        result_path,
+                        diag_text,
+                    )
+                    _remove_engine_artifact(result_path)
+                    return model_file
+
+                verdict = _run_optimized_model_comparison(model_file, str(result_path))
+                if verdict not in ("READY", "REVIEW RECOMMENDED"):
+                    logger.error(
+                        "TensorRT engine %s failed quality validation (%s) - "
+                        "removing the engine and keeping the source .pt / "
+                        "existing ONNX model active. Review "
+                        "Outputs/optimized_model_report.json. Runtime: %s",
+                        result_path,
+                        verdict or "skipped/unvalidated",
+                        diag_text,
+                    )
+                    _remove_engine_artifact(result_path)
+                    return model_file
+                try:
+                    format_meta["validation_verdict"] = verdict
+                    format_meta["validation_report"] = (
+                        "Outputs/optimized_model_report.json"
+                    )
+                    write_metadata(meta_path, format_meta)
+                    recorded = read_metadata(result_path) or {}
+                    if recorded.get("validation_verdict") != verdict:
+                        raise RuntimeError(
+                            "validation verdict was not persisted in the metadata "
+                            "sidecar"
+                        )
+                except Exception as e:
+                    logger.warning(
+                        "Could not record validation verdict for %s: %s - "
+                        "discarding the engine.",
+                        result_path.name,
+                        e,
+                    )
+                    _remove_engine_artifact(result_path)
+                    return model_file
+                if not _engine_usable(result_path):
+                    logger.error(
+                        "TensorRT engine %s is not usable after metadata "
+                        "writeback - discarding it and keeping the source .pt "
+                        "active. Runtime: %s",
+                        result_path,
+                        diag_text,
+                    )
+                    _remove_engine_artifact(result_path)
+                    return model_file
+                logger.info(
+                    "TensorRT engine validated (%s) and ready: %s",
+                    verdict,
+                    result_path,
+                )
+                return str(result_path)
 
             _run_optimized_model_comparison(model_file, str(result_path))
             return str(result_path)
@@ -1912,6 +2149,16 @@ def _cached_converter_artifact(
         return _cached_rknn_artifact(pt_path, quantize, force=force)
 
     desired = _desired_output_path(pt_path, target_format)
+    if target_format == "engine":
+        # Verify cached engines against this runtime and recorded quality
+        # validation before treating them as up to date.
+        if desired.exists() and not _engine_usable(desired):
+            logger.warning(
+                "Ignoring cached TensorRT engine %s - it is incompatible with "
+                "this runtime, failed validation, or was never validated.",
+                desired,
+            )
+            return None
     if target_format == "tflite":
         artifact = _find_tflite_artifact(desired)
     else:
@@ -2061,14 +2308,26 @@ def _convert_model_subprocess_report(
 
             if proc.returncode != 0 or not os.path.exists(result_path):
                 error_text, error_type = "", None
+                error_diag = None
                 if os.path.exists(result_path):
                     try:
                         with open(result_path) as rf:
                             err = json.load(rf)
                         error_text = err.get("error", "")
                         error_type = err.get("error_type")
+                        error_diag = err.get("diagnostics")
                     except (OSError, ValueError):
                         error_text = ""
+                if target_format == "engine" and error_diag:
+                    try:
+                        from iSpy.vision.engine_utils import format_trt_diagnostics
+
+                        logger.error(
+                            "TensorRT converter worker diagnostics: %s",
+                            format_trt_diagnostics(error_diag),
+                        )
+                    except Exception:
+                        pass
                 classification = _classify_worker_failure(
                     proc.returncode, error_text, error_type
                 )
@@ -2079,6 +2338,8 @@ def _convert_model_subprocess_report(
                     "exit_code": proc.returncode,
                     "error_type": error_type,
                 }
+                if error_diag:
+                    report["diagnostics"] = error_diag
                 if log_failure:
                     logger.error(
                         "Conversion subprocess for %s -> %s failed: %s",
@@ -2090,6 +2351,16 @@ def _convert_model_subprocess_report(
 
             with open(result_path) as f:
                 result_data = json.load(f)
+            if target_format == "engine" and result_data.get("diagnostics"):
+                try:
+                    from iSpy.vision.engine_utils import format_trt_diagnostics
+
+                    logger.info(
+                        "TensorRT converter worker runtime: %s",
+                        format_trt_diagnostics(result_data["diagnostics"]),
+                    )
+                except Exception:
+                    pass
             result_out = Path(result_data["result"])
             if result_out == Path(model_file):
                 report = {
@@ -2108,6 +2379,46 @@ def _convert_model_subprocess_report(
                         report["error"],
                     )
                 return None, report
+            if target_format == "engine" and result_out.suffix.lower() == ".engine":
+                # The worker validated the engine in its own interpreter. Verify
+                # the parent/inference runtime can also load it and accept its
+                # sidecar before exposing it - otherwise the converter and
+                # runtime are using incompatible TensorRT installs/hardware.
+                if not result_out.exists() or not _engine_usable(result_out):
+                    try:
+                        from iSpy.vision.engine_utils import (
+                            collect_trt_diagnostics,
+                            format_trt_diagnostics,
+                        )
+
+                        parent_diag = collect_trt_diagnostics()
+                        diag_text = format_trt_diagnostics(parent_diag)
+                    except Exception:
+                        parent_diag = None
+                        diag_text = "<unavailable>"
+                    report = {
+                        "status": "conversion",
+                        "error": (
+                            f"TensorRT engine {result_out} built by the converter "
+                            "worker is not loadable/usable in the parent runtime "
+                            f"(runtime/hardware mismatch or failed validation). "
+                            f"Parent runtime: {diag_text}"
+                        ),
+                        "exit_code": 0,
+                    }
+                    if parent_diag is not None:
+                        report["diagnostics"] = parent_diag
+                    logger.error(
+                        "Discarding TensorRT engine %s - the parent/runtime "
+                        "process cannot use it (converter and runtime TensorRT "
+                        "or hardware differ, or validation was not recorded). "
+                        "Parent runtime: %s",
+                        result_out,
+                        diag_text,
+                    )
+                    if result_out.exists():
+                        _remove_engine_artifact(result_out)
+                    return None, report
             return result_out, None
         finally:
             for p in (args_path, result_path):

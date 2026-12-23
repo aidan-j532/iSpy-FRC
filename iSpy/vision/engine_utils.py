@@ -1,5 +1,160 @@
+import hashlib
 import json
+import os
+import platform
+import sys
 from pathlib import Path
+
+
+def _loaded_trt_libraries() -> list[str]:
+    """Return core TensorRT runtime libraries mapped into this process.
+
+    Only the core ``libnvinfer.so`` runtime is fingerprinted. Optional
+    libraries such as ``libnvinfer_plugin`` / ``libnvonnxparser`` are loaded
+    on demand and differ between the export and inference processes even for
+    the same TensorRT install, which would cause spurious cache invalidations.
+    """
+    libraries: set[str] = set()
+    try:
+        maps = Path("/proc/self/maps").read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        maps = ""
+    for line in maps.splitlines():
+        if "libnvinfer" not in line:
+            continue
+        fields = line.split(None, 5)
+        if len(fields) != 6:
+            continue
+        path = fields[5].strip()
+        if not path.startswith("/"):
+            continue
+        stripped = path[: -len(" (deleted)")] if path.endswith(" (deleted)") else path
+        if not os.path.basename(stripped).startswith("libnvinfer.so"):
+            continue
+        libraries.add(os.path.realpath(stripped))
+    if not libraries:
+        # Non-Linux or /proc unavailable: fall back to the installed package dir.
+        try:
+            import tensorrt as trt
+
+            package_dir = Path(trt.__file__).resolve().parent
+            for file_path in package_dir.rglob("libnvinfer.so*"):
+                if file_path.is_file():
+                    libraries.add(os.path.realpath(str(file_path)))
+        except Exception:
+            pass
+    return sorted(libraries)
+
+
+def collect_trt_diagnostics(device=None) -> dict:
+    """Collect interpreter, TensorRT library and hardware runtime diagnostics."""
+    diag = {
+        "python_executable": sys.executable,
+        "python_prefix": sys.prefix,
+        "python_version": platform.python_version(),
+        "platform": f"{platform.system()}/{platform.machine()}",
+        "tensorrt_version": None,
+        "tensorrt_file": None,
+        "tensorrt_libraries": [],
+        "cuda_device": None,
+        "cuda_capability": None,
+        "cuda_version": None,
+    }
+    try:
+        import tensorrt as trt
+
+        diag["tensorrt_version"] = getattr(trt, "__version__", None)
+        diag["tensorrt_file"] = getattr(trt, "__file__", None)
+    except Exception as exc:
+        diag["tensorrt_import_error"] = f"{type(exc).__name__}: {exc}"
+    diag["tensorrt_libraries"] = _loaded_trt_libraries()
+    try:
+        import torch
+
+        diag["cuda_version"] = getattr(torch.version, "cuda", None)
+        if torch.cuda.is_available():
+            index = 0 if device is None else int(device)
+            if 0 <= index < torch.cuda.device_count():
+                diag["cuda_device"] = torch.cuda.get_device_name(index)
+                diag["cuda_capability"] = ".".join(
+                    str(part) for part in torch.cuda.get_device_capability(index)
+                )
+    except Exception:
+        pass
+    return diag
+
+
+def tensorrt_fingerprint(diagnostics: dict | None = None) -> str:
+    """Fingerprint of the TensorRT libraries and hardware an engine runs on."""
+    diag = diagnostics if diagnostics is not None else collect_trt_diagnostics()
+    identity = {
+        "tensorrt_version": diag.get("tensorrt_version"),
+        "tensorrt_file": diag.get("tensorrt_file"),
+        "tensorrt_libraries": list(diag.get("tensorrt_libraries") or []),
+        "platform": diag.get("platform"),
+        "cuda_device": diag.get("cuda_device"),
+        "cuda_capability": diag.get("cuda_capability"),
+        "cuda_version": diag.get("cuda_version"),
+    }
+    payload = json.dumps(identity, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
+
+
+def format_trt_diagnostics(diagnostics: dict | None = None) -> str:
+    diag = diagnostics if diagnostics is not None else collect_trt_diagnostics()
+    libs = ", ".join(diag.get("tensorrt_libraries") or []) or "<none found>"
+    return (
+        f"python={diag.get('python_executable')} "
+        f"prefix={diag.get('python_prefix')} "
+        f"tensorrt={diag.get('tensorrt_version')} "
+        f"tensorrt_file={diag.get('tensorrt_file')} "
+        f"libraries=[{libs}] "
+        f"fingerprint={tensorrt_fingerprint(diag)} "
+        f"hardware={diag.get('platform')} "
+        f"cuda_device={diag.get('cuda_device')} "
+        f"cuda_capability={diag.get('cuda_capability')} "
+        f"cuda={diag.get('cuda_version')}"
+    )
+
+
+def engine_runtime_metadata(diagnostics: dict | None = None) -> dict:
+    """Sidecar fields that pin an .engine to its build-time runtime."""
+    diag = diagnostics if diagnostics is not None else collect_trt_diagnostics()
+    libraries = diag.get("tensorrt_libraries") or []
+    return {
+        "tensorrt_version": diag.get("tensorrt_version"),
+        "tensorrt_fingerprint": tensorrt_fingerprint(diag),
+        "tensorrt_library": libraries[0] if libraries else None,
+        "engine_python": diag.get("python_executable"),
+        "engine_python_prefix": diag.get("python_prefix"),
+    }
+
+
+def engine_metadata_mismatch(
+    path: Path, diagnostics: dict | None = None
+) -> str | None:
+    """Return a reason when engine sidecar metadata doesn't match this runtime."""
+    from iSpy.vision.metadata import read_metadata
+
+    meta = read_metadata(Path(path)) or {}
+    diag = diagnostics if diagnostics is not None else collect_trt_diagnostics()
+    current_version = diag.get("tensorrt_version")
+    current_fingerprint = tensorrt_fingerprint(diag)
+    stored_version = meta.get("tensorrt_version")
+    stored_fingerprint = meta.get("tensorrt_fingerprint")
+    reasons = []
+    if stored_version is not None and str(stored_version) != str(current_version):
+        reasons.append(
+            f"engine was built with TensorRT {stored_version}, "
+            f"current runtime has {current_version}"
+        )
+    if stored_fingerprint is not None and str(stored_fingerprint) != current_fingerprint:
+        reasons.append(
+            f"engine fingerprint {stored_fingerprint} does not match "
+            f"current runtime fingerprint {current_fingerprint}"
+        )
+    return "; ".join(reasons) or None
+
 
 def read_engine_plan(path: Path) -> bytes:
     data = path.read_bytes()
@@ -97,6 +252,20 @@ def bind_tensor_addresses(context, engine, addresses: dict) -> None:
                 f"TensorRT set_tensor_address returned false for {name!r}"
             )
 
+def _buffer_on_device(buffer, cuda_device) -> bool:
+    buffer_device = getattr(buffer, "device", None)
+    if buffer_device is None:
+        # Test doubles / lightweight tensor wrappers may not expose .device.
+        return True
+    if isinstance(buffer_device, int):
+        return buffer_device == getattr(cuda_device, "index", 0)
+    return (
+        getattr(buffer_device, "type", None) == getattr(cuda_device, "type", "cuda")
+        and getattr(buffer_device, "index", None)
+        == getattr(cuda_device, "index", None)
+    )
+
+
 def bind_engine_io(
     engine, context, inputs: dict, buffers: dict, device=0
 ) -> list[str]:
@@ -122,9 +291,11 @@ def bind_engine_io(
 
     cuda_device = torch.device(f"cuda:{device_index}")
     output_names = []
+    tensor_names = []
     with torch.cuda.device(device_index):
         for index in range(engine.num_io_tensors):
             name = engine.get_tensor_name(index)
+            tensor_names.append(name)
             dtype = np.dtype(trt.nptype(engine.get_tensor_dtype(name)))
             if engine.get_tensor_mode(name) == trt.TensorIOMode.INPUT:
                 if name not in inputs:
@@ -134,7 +305,12 @@ def bind_engine_io(
                 array = np.ascontiguousarray(inputs[name], dtype=dtype)
                 torch_dtype = torch.from_numpy(np.empty((), dtype=dtype)).dtype
                 buffer = buffers.get(name)
-                if buffer is None or tuple(buffer.shape) != array.shape:
+                if (
+                    buffer is None
+                    or tuple(buffer.shape) != array.shape
+                    or buffer.dtype != torch_dtype
+                    or not _buffer_on_device(buffer, cuda_device)
+                ):
                     buffer = torch.empty(
                         array.shape, dtype=torch_dtype, device=cuda_device
                     )
@@ -157,7 +333,12 @@ def bind_engine_io(
             dtype = np.dtype(trt.nptype(engine.get_tensor_dtype(name)))
             torch_dtype = torch.from_numpy(np.empty((), dtype=dtype)).dtype
             buffer = buffers.get(name)
-            if buffer is None or tuple(buffer.shape) != shape:
+            if (
+                buffer is None
+                or tuple(buffer.shape) != shape
+                or buffer.dtype != torch_dtype
+                or not _buffer_on_device(buffer, cuda_device)
+            ):
                 buffers[name] = torch.empty(
                     shape, dtype=torch_dtype, device=cuda_device
                 )
@@ -165,7 +346,7 @@ def bind_engine_io(
         bind_tensor_addresses(
             context,
             engine,
-            {name: buffers[name].data_ptr() for name in buffers},
+            {name: buffers[name].data_ptr() for name in tensor_names},
         )
 
     return output_names

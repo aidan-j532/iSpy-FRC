@@ -45,6 +45,20 @@ def main() -> None:
     # lazy import so bad args fail fast
     from iSpy.vision.optimizer import convert_model
 
+    from iSpy.vision.engine_utils import (
+        collect_trt_diagnostics,
+        format_trt_diagnostics,
+    )
+
+    diagnostics = None
+    if args.get("target_format") == "engine":
+        diagnostics = collect_trt_diagnostics()
+        print(
+            f"[TensorRT conversion] {format_trt_diagnostics(diagnostics)}",
+            file=sys.stderr,
+            flush=True,
+        )
+
     result = convert_model(
         args["model_file"],
         args["target_format"],
@@ -54,16 +68,25 @@ def main() -> None:
         dataset_path=args.get("dataset_path"),
     )
 
-    out_path = Path(sys.argv[1] + ".result.json")
-    out_path.write_text(
-        json.dumps(
-            {
-                "result": result,
-                # parent uses this to confirm the converter env ran it
-                "python": sys.executable,
-            }
+    if args.get("target_format") == "engine":
+        # Re-collect after export: this captures the runtime that actually built
+        # and deserialized the engine (and any libraries loaded during export).
+        diagnostics = collect_trt_diagnostics()
+        print(
+            f"[TensorRT conversion result] {format_trt_diagnostics(diagnostics)}",
+            file=sys.stderr,
+            flush=True,
         )
-    )
+
+    out_path = Path(sys.argv[1] + ".result.json")
+    payload = {
+        "result": result,
+        # parent uses this to confirm the converter env ran it
+        "python": sys.executable,
+    }
+    if diagnostics is not None:
+        payload["diagnostics"] = diagnostics
+    out_path.write_text(json.dumps(payload))
 
 
 def run() -> None:
@@ -71,16 +94,36 @@ def run() -> None:
         _ensure_ispy_importable()
         main()
     except Exception as exc:
-        # keep the real traceback for the parent
-        out_path = Path(sys.argv[1] + ".result.json") if len(sys.argv) == 2 else None
         error_payload = {
             "error": str(exc),
             "error_type": type(exc).__name__,
             "traceback": traceback.format_exc(),
         }
-        if out_path is not None:
+        args_path = Path(sys.argv[1]) if len(sys.argv) == 2 else None
+        if args_path is not None:
             try:
-                out_path.write_text(json.dumps(error_payload))
+                args = json.loads(args_path.read_text())
+                if args.get("target_format") == "engine":
+                    from iSpy.vision.engine_utils import (
+                        collect_trt_diagnostics,
+                        format_trt_diagnostics,
+                    )
+
+                    diagnostics = collect_trt_diagnostics()
+                    error_payload["diagnostics"] = diagnostics
+                    print(
+                        f"[TensorRT conversion failure] "
+                        f"{format_trt_diagnostics(diagnostics)}",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+            except Exception:
+                pass
+        if args_path is not None:
+            try:
+                Path(str(args_path) + ".result.json").write_text(
+                    json.dumps(error_payload)
+                )
             except OSError:
                 pass
         print(

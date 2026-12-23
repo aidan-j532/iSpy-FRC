@@ -284,10 +284,17 @@ def run_comparison(
     core_mask: int | None,
     speed_duration: float,
     iou_thresh: float,
+    validation_probe: bool = False,
 ) -> ComparisonResults:
     with _quiet_ispy_logging():
         return _run_comparison_body(
-            base_path, optimized_path, images, core_mask, speed_duration, iou_thresh
+            base_path,
+            optimized_path,
+            images,
+            core_mask,
+            speed_duration,
+            iou_thresh,
+            validation_probe=validation_probe,
         )
 
 
@@ -298,6 +305,7 @@ def _run_comparison_body(
     core_mask: int | None,
     speed_duration: float,
     iou_thresh: float,
+    validation_probe: bool = False,
 ) -> ComparisonResults:
     results = ComparisonResults(base_model=base_path, optimized_model=optimized_path)
 
@@ -323,7 +331,8 @@ def _run_comparison_body(
         )
         with _quiet_native():
             optimized_model = GenericYolo(
-                {"file_path": optimized_path}, core_mask=core_mask
+                {"file_path": optimized_path, "validation_probe": validation_probe},
+                core_mask=core_mask,
             )
         logger.info(
             "Loaded optimized model: %s",
@@ -722,6 +731,7 @@ def compare_models(
     speed_duration: float = 5.0,
     output: str | Path | None = None,
     quiet: bool = False,
+    validation_probe: bool = False,
 ) -> ComparisonResults | None:
     images_dir = Path(images_dir)
     if not images_dir.exists():
@@ -768,6 +778,7 @@ def compare_models(
                 core_mask=core_mask,
                 speed_duration=speed_duration,
                 iou_thresh=iou_thresh,
+                validation_probe=validation_probe,
             )
     except SystemExit as e:
         logger.warning(
@@ -885,6 +896,7 @@ def main():
         core_mask=args.core_mask,
         speed_duration=args.speed_duration,
         iou_thresh=args.iou_thresh,
+        validation_probe=True,
     )
 
     upsert_json_report(results, Path(args.output))

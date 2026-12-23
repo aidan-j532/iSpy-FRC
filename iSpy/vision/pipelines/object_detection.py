@@ -631,6 +631,16 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
         except Exception:
             return None
         if p.exists():
+            if self._target_format_cached() == "engine":
+                from iSpy.vision.optimizer import _engine_usable
+
+                if not _engine_usable(p):
+                    self.logger.warning(
+                        "Ignoring TensorRT engine %s - it is incompatible with "
+                        "this runtime, failed validation, or was not validated.",
+                        p,
+                    )
+                    return None
             return p
         return None
 
@@ -640,16 +650,20 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
         if getattr(self.model, "model_type", "") == "tpu":
             return True
         path = str(getattr(self, "yolo_model_file", "") or "")
-        if not path or self._path_format(path) != self._target_format_cached():
+        target_format = self._target_format_cached()
+        if not path or self._path_format(path) != target_format:
             return False
         expected = self._optimized_artifact_path()
+        if target_format == "engine":
+            # Only an actually loadable, quality-validated engine counts.
+            return expected is not None and self._resolve_model_path(path) == expected
         if expected is not None:
             return self._resolve_model_path(path) == expected
         src = self._source_model_path()
         if src is not None:
             from iSpy.vision.optimizer import _artifact_name
 
-            return Path(path).name == _artifact_name(src, self._target_format_cached())
+            return Path(path).name == _artifact_name(src, target_format)
         return True
 
     def needs_calibration_to_run(self) -> bool:

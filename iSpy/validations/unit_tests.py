@@ -114,7 +114,7 @@ class _FakeEngine:
     def create_execution_context(self):
         shapes = {
             self._input_name: (1, 3, 640, 640),
-            self._output_name: (1, 0, self._feat_w),
+            self._output_name: (1, 0, max(self._feat_w, 6)),
         }
         return _FakeEngineContext(shapes, self._output_name)
 
@@ -515,12 +515,37 @@ class TestCompiledFormatGenericYolo(unittest.TestCase):
             },
         }
 
+    def _write_engine_sidecar(self, eng: str, verdict: str = "READY") -> None:
+        meta = {
+            "task": "detect",
+            "nc": 1,
+            "names": {0: "object"},
+            "input_size": [640, 640],
+            "output_format": "hardware_nms",
+            "output_layout": "anchors_first",
+            "box_format": "xyxy",
+            "score_mode": "objectness",
+            "scores_are_logits": False,
+            "apply_software_nms": False,
+            "nms_iou": 0.45,
+            "quantization": "none",
+            "input_layout": "nchw",
+            "input_dtype": "float32",
+            "input_letterbox": False,
+            "input_pad_value": 114,
+            "input_normalize": True,
+            "input_scale": 255.0,
+            "validation_verdict": verdict,
+        }
+        write_metadata(metadata_path_for(Path(eng)), meta)
+
     def test_engine_constructs_and_predicts_results(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         eng = os.path.join(tmp.name, "model.engine")
         with open(eng, "wb") as f:
             f.write(b"\x00" * 4096)
+        self._write_engine_sidecar(eng)
 
         with patch.object(torch_mod.cuda, "is_available", return_value=True), patch.object(
             torch_mod.cuda, "device_count", return_value=1
@@ -530,6 +555,37 @@ class TestCompiledFormatGenericYolo(unittest.TestCase):
             res = w.predict(make_frame())
         self.assertIsInstance(res, Results)
         self.assertEqual(res.boxes, [])
+
+    def test_engine_without_sidecar_is_rejected(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        eng = os.path.join(tmp.name, "model.engine")
+        with open(eng, "wb") as f:
+            f.write(b"\x00" * 4096)
+
+        with patch.object(torch_mod.cuda, "is_available", return_value=True), patch.object(
+            torch_mod.cuda, "device_count", return_value=1
+        ):
+            with self.assertRaises(ValueError):
+                GenericYolo(self._complete_cfg(eng))
+
+    def test_engine_pending_loads_only_as_validation_probe(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        eng = os.path.join(tmp.name, "model.engine")
+        with open(eng, "wb") as f:
+            f.write(b"\x00" * 4096)
+        self._write_engine_sidecar(eng, verdict="PENDING")
+
+        with patch.object(torch_mod.cuda, "is_available", return_value=True), patch.object(
+            torch_mod.cuda, "device_count", return_value=1
+        ):
+            with self.assertRaises(ValueError):
+                GenericYolo(self._complete_cfg(eng))
+            cfg = self._complete_cfg(eng)
+            cfg["validation_probe"] = True
+            w = GenericYolo(cfg)
+            self.assertEqual(w.model_type, "engine")
 
     def test_engine_requires_tensorrt(self):
         tmp = tempfile.TemporaryDirectory()

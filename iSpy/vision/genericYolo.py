@@ -16,7 +16,14 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from iSpy.vision.engine_utils import execute_engine, read_engine_plan
+from iSpy.vision.engine_utils import (
+    collect_trt_diagnostics,
+    engine_io_names,
+    engine_metadata_mismatch,
+    execute_engine,
+    format_trt_diagnostics,
+    read_engine_plan,
+)
 from iSpy.vision.ModelInspector import fill_missing_config
 
 def torch_load(path, trusted: bool = True):
@@ -559,6 +566,10 @@ class GenericYolo:
     def __init__(self, model_config: dict, core_mask=None, iSpy_config=None):
         self.logger = logging.getLogger(__name__)
         self._iSpy_config = iSpy_config
+        # Validation probes may load an unvalidated (PENDING) engine to
+        # measure it. Runtime selection never sets this: incompatible runtimes,
+        # missing sidecars, and invalid I/O contracts are still rejected.
+        self._validation_probe = bool(model_config.get("validation_probe", False))
         _validate_model_file(model_config.get("file_path", ""))
         model_config = fill_missing_config(model_config)
 
@@ -1054,11 +1065,197 @@ class GenericYolo:
         self._tflite_inp = self.model.get_input_details()[0]
         self._tflite_out = self.model.get_output_details()
 
+    def _hardware_nms_columns(self) -> int:
+        if self.task == "pose":
+            nk = self.output.get("num_keypoints")
+            kd = self.output.get("keypoint_dims")
+            if nk and kd:
+                return 6 + int(nk) * int(kd)
+        return 6
+
+    @staticmethod
+    def _engine_tensor_shape(engine, context, name: str):
+        for obj in (engine, context):
+            getter = getattr(obj, "get_tensor_shape", None)
+            if not callable(getter):
+                continue
+            try:
+                shape = getter(name)
+            except Exception:
+                shape = None
+            if shape is not None:
+                try:
+                    return tuple(int(dim) for dim in shape)
+                except (TypeError, ValueError):
+                    return None
+        return None
+
+    @staticmethod
+    def _engine_tensor_dtype(engine, name: str):
+        getter = getattr(engine, "get_tensor_dtype", None)
+        if not callable(getter):
+            return None
+        try:
+            raw = getter(name)
+        except Exception:
+            return None
+        if raw is None:
+            return None
+        try:
+            import numpy as np
+
+            try:
+                import tensorrt as trt
+
+                converted = trt.nptype(raw)
+                if converted is not None:
+                    return np.dtype(converted)
+            except Exception:
+                pass
+            return np.dtype(raw)
+        except Exception:
+            return None
+
+    def _validate_engine_contract(
+        self, engine, context, model_file: str, diag_text: str
+    ) -> None:
+        """Fail early when the engine's I/O doesn't match the sidecar contract."""
+        import numpy as np
+
+        inp = self.input or {}
+        layout = str(inp.get("layout", "nchw")).lower()
+        dtype_name = str(inp.get("dtype", "float32")).lower()
+        if dtype_name != "float32":
+            raise ValueError(
+                f"TensorRT engine {model_file} metadata declares input dtype "
+                f"{dtype_name!r}, but engine export/inference use the FP32 "
+                "nchw/nhwc metadata contract. The sidecar metadata is stale or "
+                "inconsistent - rebuild the engine. Runtime: " + diag_text
+            )
+        target_w, target_h = int(self.input_size[0]), int(self.input_size[1])
+        for name in self._engine_input_names:
+            dtype = self._engine_tensor_dtype(engine, name)
+            if dtype is not None and dtype != np.dtype(np.float32):
+                raise ValueError(
+                    f"TensorRT engine {model_file} input {name!r} has dtype "
+                    f"{dtype}, expected float32 per the engine metadata "
+                    "contract. Re-export the engine without half/int8 "
+                    f"quantization. Runtime: {diag_text}"
+                )
+            shape = self._engine_tensor_shape(engine, context, name)
+            if shape is None:
+                continue
+            if len(shape) != 4:
+                raise ValueError(
+                    f"TensorRT engine {model_file} input {name!r} has shape "
+                    f"{shape}; expected 4D NCHW/NHWC input. Runtime: {diag_text}"
+                )
+            if shape[0] > 0 and shape[0] != 1:
+                raise ValueError(
+                    f"TensorRT engine {model_file} input {name!r} has batch "
+                    f"{shape[0]} in shape {shape}; expected batch 1. "
+                    f"Runtime: {diag_text}"
+                )
+            if layout == "nhwc":
+                h, w, c = shape[1], shape[2], shape[3]
+            else:
+                c, h, w = shape[1], shape[2], shape[3]
+            if c > 0 and c != 3:
+                raise ValueError(
+                    f"TensorRT engine {model_file} input {name!r} has shape "
+                    f"{shape} for layout={layout}; expected 3 RGB channels. "
+                    f"Runtime: {diag_text}"
+                )
+            if (h > 0 and h != target_h) or (w > 0 and w != target_w):
+                raise ValueError(
+                    f"TensorRT engine {model_file} input {name!r} shape {shape} "
+                    f"(layout={layout}) does not match metadata input_size="
+                    f"[{target_w}, {target_h}]. The engine was likely built "
+                    "for a different input size - rebuild it. "
+                    f"Runtime: {diag_text}"
+                )
+
+        if self.output.get("format") == "hardware_nms":
+            name = self._engine_output_names[0]
+            out_dtype = self._engine_tensor_dtype(engine, name)
+            if out_dtype is not None and not np.issubdtype(
+                out_dtype, np.floating
+            ):
+                raise ValueError(
+                    f"TensorRT engine {model_file} hardware-NMS output "
+                    f"{name!r} has non-floating dtype {out_dtype}. "
+                    f"Runtime: {diag_text}"
+                )
+            shape = self._engine_tensor_shape(engine, context, name)
+            if shape is not None:
+                trimmed = shape
+                while len(trimmed) > 1 and trimmed[0] == 1:
+                    trimmed = trimmed[1:]
+                expected_cols = self._hardware_nms_columns()
+                if len(trimmed) != 2:
+                    raise ValueError(
+                        f"TensorRT engine {model_file} hardware-NMS output "
+                        f"{name!r} has shape {shape}; expected (N, "
+                        f"{expected_cols}) or ({expected_cols}, N) detections. "
+                        f"Runtime: {diag_text}"
+                    )
+                # Ultralytics' NMSModel emits (B, max_det, features), so the
+                # exported TensorRT output has the feature columns last. This
+                # also rejects raw (6, N) YOLO heads for two-class models.
+                if trimmed[-1] != expected_cols:
+                    raise ValueError(
+                        f"TensorRT engine {model_file} hardware-NMS output "
+                        f"{name!r} has shape {shape} with trailing dimension "
+                        f"{trimmed[-1]}, expected {expected_cols} detection "
+                        "columns; it was likely exported without nms=True or "
+                        "with a transposed/raw output. Rebuild the engine with "
+                        f"the current hardware-NMS exporter. Runtime: {diag_text}"
+                    )
+
     def _load_engine(self, model_file: str) -> None:
+        diagnostics = collect_trt_diagnostics(
+            self.device if isinstance(self.device, int) and self.device >= 0 else None
+        )
+        self._engine_diagnostics = diagnostics
+        diag_text = format_trt_diagnostics(diagnostics)
+        self.logger.info("TensorRT runtime for %s: %s", model_file, diag_text)
+
         try:
             import tensorrt as trt
         except ImportError as exc:
             raise ImportError("tensorrt is required for .engine models.") from exc
+
+        mismatch = engine_metadata_mismatch(Path(model_file), diagnostics)
+        if mismatch:
+            raise ValueError(
+                f"TensorRT engine {model_file} is incompatible with the current "
+                f"TensorRT runtime: {mismatch}. Rebuild the .engine on this "
+                f"device with the installed TensorRT; falling back to .pt/ONNX. "
+                f"Runtime: {diag_text}"
+            )
+        try:
+            from iSpy.vision.metadata import read_metadata
+
+            engine_meta = read_metadata(Path(model_file)) or {}
+        except Exception:
+            engine_meta = {}
+        stored_verdict = engine_meta.get("validation_verdict")
+        if stored_verdict not in ("READY", "REVIEW RECOMMENDED") and not getattr(
+            self, "_validation_probe", False
+        ):
+            raise ValueError(
+                f"TensorRT engine {model_file} has not passed quality validation "
+                f"(validation_verdict={stored_verdict!r}); refusing to load it. "
+                "Keep the .pt/ONNX model active and rebuild/re-validate the "
+                f"engine. Runtime: {diag_text}"
+            )
+        if stored_verdict not in ("READY", "REVIEW RECOMMENDED"):
+            self.logger.info(
+                "Validation probe loading %s with validation_verdict=%r "
+                "(runtime compatibility is still enforced)",
+                model_file,
+                stored_verdict,
+            )
 
         try:
             runtime = trt.Runtime(trt.Logger(trt.Logger.WARNING))
@@ -1067,11 +1264,14 @@ class GenericYolo:
             )
             if engine is None:
                 raise ValueError(
-                    f"TensorRT engine deserialization returned None: {model_file}"
+                    "deserialize_cuda_engine returned None - the engine was "
+                    "likely built with a different TensorRT serialization "
+                    "version, library set, or hardware"
                 )
         except Exception as exc:
             raise ValueError(
-                f"Failed to load TensorRT engine: {model_file} ({exc})"
+                f"Failed to load TensorRT engine: {model_file} ({exc}). "
+                f"Runtime: {diag_text}"
             ) from exc
 
         self.model = engine
@@ -1082,11 +1282,35 @@ class GenericYolo:
             )
         self._engine_stream = None
         self._engine_buffers = {}  # name -> torch tensor
-        from iSpy.vision.engine_utils import engine_io_names
-
         self._engine_input_names, self._engine_output_names = engine_io_names(engine)
+        if not self._engine_input_names or not self._engine_output_names:
+            raise ValueError(
+                f"TensorRT engine {model_file} has no usable inputs/outputs "
+                f"(inputs={self._engine_input_names}, "
+                f"outputs={self._engine_output_names}). Runtime: {diag_text}"
+            )
+        self._validate_engine_contract(
+            engine, self._engine_context, model_file, diag_text
+        )
+        bindings: list[str] = []
+        try:
+            for index in range(engine.num_io_tensors):
+                name = engine.get_tensor_name(index)
+                mode = (
+                    "input"
+                    if engine.get_tensor_mode(name) == trt.TensorIOMode.INPUT
+                    else "output"
+                )
+                dtype = engine.get_tensor_dtype(name)
+                shape = tuple(engine.get_tensor_shape(name))
+                bindings.append(f"{name}:{mode}:{dtype}:{shape}")
+        except Exception:
+            pass
         self.logger.info(
-            "Loaded TensorRT engine from %s (device %s)", model_file, self.device
+            "Loaded TensorRT engine from %s (device %s); bindings=%s",
+            model_file,
+            self.device,
+            ", ".join(bindings) or "<unavailable>",
         )
 
     def _load_openvino(self, model_file: str) -> None:
@@ -1262,11 +1486,15 @@ class GenericYolo:
             self._engine_buffers = {}  # name -> torch tensor, reused across calls
 
         inputs = {name: inp for name in self._engine_input_names}
-        output_names = bind_engine_io(
-            engine, context, inputs, self._engine_buffers, device=device_index
-        )
-
         with torch.cuda.device(device_index), torch.cuda.stream(self._engine_stream):
+            # bind_engine_io copies the input tensor on the current CUDA stream;
+            # execute_async_v3 must run on that same stream so it never reads
+            # the input buffer before the copy/upload has completed.
+            output_names = bind_engine_io(
+                engine, context, inputs, self._engine_buffers, device=device_index
+            )
+            if not output_names:
+                raise RuntimeError("TensorRT engine exposed no output tensors")
             execute_bound_async_v3(context, self._engine_stream.cuda_stream)
 
         self._engine_stream.synchronize()
@@ -1754,7 +1982,8 @@ class GenericYolo:
         if self.model_type == "hailo":
             self._output_verified = True
             return tensor
-        if tensor.ndim == 3 and tensor.shape[0] == 1:
+        tensor = np.asarray(tensor)
+        while tensor.ndim > 2 and tensor.shape[0] == 1:
             tensor = tensor[0]
         if not self._output_verified:
             self._verify_output_format(tensor)
@@ -1771,6 +2000,34 @@ class GenericYolo:
         if tensor.ndim != 2:
             raise ValueError(f"Expected 2D output tensor, got shape {tensor.shape}.")
         if self.output["format"] == "hardware_nms":
+            if tensor.size == 0:
+                self._output_verified = True
+                return
+            # TensorRT/OpenVINO/CoreML hardware NMS emits (N, 6) detections
+            # [x1, y1, x2, y2, score, class] (or the transposed (6, N)). Pose
+            # NMS additionally carries keypoint columns after the first 6.
+            # A raw YOLO head output is (4 + nc, N) or (N, 4 + nc), which
+            # would otherwise be parsed as garbage detections.
+            expected_cols = self._hardware_nms_columns()
+            layout = str(self.output.get("layout", "anchors_first")).lower()
+            if layout == "features_first":
+                shape_ok = tensor.shape[0] == expected_cols
+            else:
+                shape_ok = tensor.shape[-1] == expected_cols
+            if not shape_ok:
+                expected_shape = (
+                    f"({expected_cols}, N)"
+                    if layout == "features_first"
+                    else f"(N, {expected_cols})"
+                )
+                raise ValueError(
+                    f"Output tensor shape {tensor.shape} does not match the "
+                    f"hardware-NMS contract {expected_shape} for "
+                    f"output.layout={layout!r} from metadata. "
+                    "The artifact was likely exported without nms=True (raw "
+                    "YOLO output) or has the wrong layout - rebuild/configure "
+                    "it with matching export settings."
+                )
             self._output_verified = True
             return
         feat_w = self._feature_width()
@@ -1849,8 +2106,8 @@ class GenericYolo:
         orig_h, orig_w = orig_shape[:2]
         target_w, target_h = self.input_size
         scale = min(target_w / orig_w, target_h / orig_h)
-        pad_x = (target_w - int(orig_w * scale)) / 2
-        pad_y = (target_h - int(orig_h * scale)) / 2
+        pad_x = (target_w - int(orig_w * scale)) // 2
+        pad_y = (target_h - int(orig_h * scale)) // 2
         scaled = coords.copy().astype(np.float32)
         if not is_kpts:
             scaled[[0, 2]] = np.clip((scaled[[0, 2]] - pad_x) / scale, 0, orig_w)
@@ -2118,27 +2375,50 @@ class GenericYolo:
         )
 
     def _parse_hardware_nms(self, tensor: np.ndarray, orig_shape) -> Results:
-        if tensor.ndim == 2 and tensor.shape[0] == 6 and tensor.shape[1] != 6:
+        tensor = np.asarray(tensor, dtype=np.float32)
+        if tensor.ndim != 2:
+            raise ValueError(
+                f"Expected 2D hardware-NMS output, got shape {tensor.shape}"
+            )
+        expected_cols = self._hardware_nms_columns()
+        if tensor.shape[0] == expected_cols and tensor.shape[1] != expected_cols:
+            # Some exporters emit the transposed (expected_cols, max_det) layout.
             tensor = tensor.T
         if tensor.shape[1] < 6:
             return Results([], orig_shape)
+        if tensor.shape[0] == 0:
+            return Results([], orig_shape)
 
         confs = tensor[:, 4]
-        finite = np.isfinite(tensor[:, :4]).all(axis=1) & np.isfinite(confs)
-        dropped = int((~finite).sum())
+        raw_boxes = tensor[:, :4]
+        finite = np.isfinite(raw_boxes).all(axis=1) & np.isfinite(confs)
+        if tensor.shape[1] > 5:
+            finite &= np.isfinite(tensor[:, 5])
+        geometry_ok = (raw_boxes[:, 2] > raw_boxes[:, 0]) & (
+            raw_boxes[:, 3] > raw_boxes[:, 1]
+        )
+        dropped = int((~(finite & geometry_ok)).sum())
         if dropped:
             self.logger.debug(
-                "Dropped %d/%d hardware-NMS detection(s) with non-finite "
-                "(NaN/Inf) box coordinates or confidence.",
+                "Dropped %d/%d hardware-NMS detection(s) with non-finite or "
+                "degenerate boxes.",
                 dropped,
                 len(tensor),
             )
-        valid = tensor[(confs >= self.min_conf) & finite]
+        valid = tensor[finite & geometry_ok & (confs >= self.min_conf)]
 
         boxes = []
         for det in valid:
             xyxy = self._scale_coords(det[:4], orig_shape, is_kpts=False)
-            cls_id = int(det[5]) if det.shape[0] > 5 else 0
+            cls_id = int(round(float(det[5]))) if det.shape[0] > 5 else 0
+            if self.num_classes > 0:
+                if cls_id < 0 or cls_id >= self.num_classes:
+                    self.logger.debug(
+                        "Hardware-NMS class id %d out of range for num_classes=%d; clamping.",
+                        cls_id,
+                        self.num_classes,
+                    )
+                    cls_id = max(0, min(cls_id, self.num_classes - 1))
             boxes.append(Box(xyxy.tolist(), float(det[4]), cls_id))
         return Results(boxes, orig_shape)
 
