@@ -4,256 +4,2090 @@
   0% {
     transform: translateX(70px) translateY(152px) translate(186px, 104px) scaleY(1) translate(-186px, -104px);
   }
-  64% {
-    animation-timing-function: ease-in-out;
+  60% {
     transform: translateX(70px) translateY(152px) translate(186px, 104px) scaleY(1) translate(-186px, -104px);
   }
-  70.67% {
-    animation-timing-function: ease-in-out;
-    transform: translateX(70px) translateY(152px) translate(186px, 104px) scaleY(0.12) translate(-186px, -104px);
+  66.25% {
+    transform: translateX(70px) translateY(152px) translate(186px, 104px) scaleY(1) translate(-186px, -104px);
   }
-  78% {
+  73.13% {
     transform: translateX(70px) translateY(152px) translate(186px, 104px) scaleY(1) translate(-186px, -104px);
   }
   100% {
     transform: translateX(70px) translateY(152px) translate(186px, 104px) scaleY(1) translate(-186px, -104px);
   }
 }
+@keyframes kf_Upper_eyelid_____blink_opacity_0 {
+  0% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  60.68% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  60.69% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  73.12% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  73.13% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  100% {
+    opacity: 1;
+  }
+}
 #Upper_eyelid_____blink {
   transform-origin: 0 0;
-  animation: kf_Upper_eyelid_____blink_transform_0 3s linear infinite;
+  animation:
+    kf_Upper_eyelid_____blink_transform_0 4.8s linear infinite,
+    kf_Upper_eyelid_____blink_opacity_0 4.8s linear infinite;
 }
 @keyframes kf_Lower_eyelid_____blink_transform_0 {
   0% {
     transform: translateX(70px) translateY(256px) translate(186px, 0px) scaleY(1) translate(-186px, 0px);
   }
-  64% {
-    animation-timing-function: ease-in-out;
+  60% {
     transform: translateX(70px) translateY(256px) translate(186px, 0px) scaleY(1) translate(-186px, 0px);
   }
-  70.67% {
-    animation-timing-function: ease-in-out;
-    transform: translateX(70px) translateY(256px) translate(186px, 0px) scaleY(0.12) translate(-186px, 0px);
+  66.25% {
+    transform: translateX(70px) translateY(256px) translate(186px, 0px) scaleY(1) translate(-186px, 0px);
   }
-  78% {
+  73.13% {
     transform: translateX(70px) translateY(256px) translate(186px, 0px) scaleY(1) translate(-186px, 0px);
   }
   100% {
     transform: translateX(70px) translateY(256px) translate(186px, 0px) scaleY(1) translate(-186px, 0px);
+  }
+}
+@keyframes kf_Lower_eyelid_____blink_opacity_0 {
+  0% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  60.68% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  60.69% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  73.12% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  73.13% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  100% {
+    opacity: 1;
   }
 }
 #Lower_eyelid_____blink {
   transform-origin: 0 0;
-  animation: kf_Lower_eyelid_____blink_transform_0 3s linear infinite;
+  animation:
+    kf_Lower_eyelid_____blink_transform_0 4.8s linear infinite,
+    kf_Lower_eyelid_____blink_opacity_0 4.8s linear infinite;
 }
 @keyframes kf_Orange_pupil_____tracking_and_blinking_transform_0 {
   0% {
+    animation-timing-function: ease-in-out;
     transform: translateX(204px) translateY(204px) translateX(0px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
-  }
-  1.67% {
-    transform: translateX(204px) translateY(204px) translateX(0.183px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
-  }
-  3.33% {
-    transform: translateX(204px) translateY(204px) translateX(0.745px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
-  }
-  5% {
-    transform: translateX(204px) translateY(204px) translateX(1.716px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
-  }
-  6.67% {
-    transform: translateX(204px) translateY(204px) translateX(3.102px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
-  }
-  8.33% {
-    transform: translateX(204px) translateY(204px) translateX(4.88px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
-  }
-  10% {
-    transform: translateX(204px) translateY(204px) translateX(7.025px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
-  }
-  11.67% {
-    transform: translateX(204px) translateY(204px) translateX(9.442px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
-  }
-  13.33% {
-    transform: translateX(204px) translateY(204px) translateX(11.992px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
-  }
-  15% {
-    transform: translateX(204px) translateY(204px) translateX(14.558px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
-  }
-  16.67% {
-    transform: translateX(204px) translateY(204px) translateX(16.975px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
-  }
-  18.33% {
-    transform: translateX(204px) translateY(204px) translateX(19.108px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
-  }
-  20% {
-    transform: translateX(204px) translateY(204px) translateX(20.898px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
-  }
-  21.67% {
-    transform: translateX(204px) translateY(204px) translateX(22.284px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
-  }
-  23.33% {
-    transform: translateX(204px) translateY(204px) translateX(23.25px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
   }
   25% {
-    transform: translateX(204px) translateY(204px) translateX(23.817px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
-  }
-  26.67% {
+    animation-timing-function: ease-in-out;
     transform: translateX(204px) translateY(204px) translateX(24px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
   }
-  28.33% {
-    transform: translateX(204px) translateY(204px) translateX(23.639px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
-  }
-  30% {
-    transform: translateX(204px) translateY(204px) translateX(22.509px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
-  }
-  31.67% {
-    transform: translateX(204px) translateY(204px) translateX(20.566px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
-  }
-  33.33% {
-    transform: translateX(204px) translateY(204px) translateX(17.81px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
-  }
-  35% {
-    transform: translateX(204px) translateY(204px) translateX(14.233px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
-  }
-  36.67% {
-    transform: translateX(204px) translateY(204px) translateX(9.94px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
-  }
-  38.33% {
-    transform: translateX(204px) translateY(204px) translateX(5.133px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
-  }
-  40% {
-    transform: translateX(204px) translateY(204px) translateX(0px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
-  }
-  41.67% {
-    transform: translateX(204px) translateY(204px) translateX(-5.133px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
-  }
-  43.33% {
-    transform: translateX(204px) translateY(204px) translateX(-9.94px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
-  }
-  45% {
-    transform: translateX(204px) translateY(204px) translateX(-14.233px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
-  }
-  46.67% {
-    transform: translateX(204px) translateY(204px) translateX(-17.81px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
-  }
-  48.33% {
-    transform: translateX(204px) translateY(204px) translateX(-20.566px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
-  }
   50% {
-    transform: translateX(204px) translateY(204px) translateX(-22.509px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
-  }
-  51.67% {
-    transform: translateX(204px) translateY(204px) translateX(-23.639px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
-  }
-  53.33% {
+    animation-timing-function: ease-in-out;
     transform: translateX(204px) translateY(204px) translateX(-24px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
   }
-  55% {
-    transform: translateX(204px) translateY(204px) translateX(-23.817px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
-  }
-  56.67% {
-    transform: translateX(204px) translateY(204px) translateX(-23.25px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
-  }
-  58.33% {
-    transform: translateX(204px) translateY(204px) translateX(-22.284px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
-  }
   60% {
-    transform: translateX(204px) translateY(204px) translateX(-20.898px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
+    transform: translateX(204px) translateY(204px) translateX(-14.4px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
   }
-  61.67% {
-    transform: translateX(204px) translateY(204px) translateX(-19.108px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
+  66.25% {
+    transform: translateX(204px) translateY(204px) translateX(-8.4px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
   }
-  63.33% {
-    transform: translateX(204px) translateY(204px) translateX(-16.975px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
-  }
-  64% {
-    transform: translateX(204px) translateY(204px) translateX(-16.032px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
-  }
-  65% {
-    transform: translateX(204px) translateY(204px) translateX(-14.558px) translate(52px, 52px) scaleY(0.96) translate(-52px, -52px);
-  }
-  66.67% {
-    transform: translateX(204px) translateY(204px) translateX(-11.992px) translate(52px, 52px) scaleY(0.708) translate(-52px, -52px);
-  }
-  68.33% {
-    transform: translateX(204px) translateY(204px) translateX(-9.442px) translate(52px, 52px) scaleY(0.346) translate(-52px, -52px);
-  }
-  70% {
-    transform: translateX(204px) translateY(204px) translateX(-7.025px) translate(52px, 52px) scaleY(0.138) translate(-52px, -52px);
-  }
-  70.67% {
-    transform: translateX(204px) translateY(204px) translateX(-6.126px) translate(52px, 52px) scaleY(0.12) translate(-52px, -52px);
-  }
-  71.67% {
-    transform: translateX(204px) translateY(204px) translateX(-4.88px) translate(52px, 52px) scaleY(0.153) translate(-52px, -52px);
-  }
-  73.33% {
-    transform: translateX(204px) translateY(204px) translateX(-3.102px) translate(52px, 52px) scaleY(0.362) translate(-52px, -52px);
+  73.13% {
+    transform: translateX(204px) translateY(204px) translateX(-1.795px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
   }
   75% {
-    transform: translateX(204px) translateY(204px) translateX(-1.716px) translate(52px, 52px) scaleY(0.695) translate(-52px, -52px);
-  }
-  76.67% {
-    transform: translateX(204px) translateY(204px) translateX(-0.745px) translate(52px, 52px) scaleY(0.941) translate(-52px, -52px);
-  }
-  78% {
-    transform: translateX(204px) translateY(204px) translateX(-0.264px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
-  }
-  78.33% {
-    transform: translateX(204px) translateY(204px) translateX(-0.183px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
-  }
-  80% {
-    transform: translateX(204px) translateY(204px) translateX(0px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
-  }
-  81.67% {
-    transform: translateX(204px) translateY(204px) translateX(0px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
-  }
-  83.33% {
-    transform: translateX(204px) translateY(204px) translateX(0px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
-  }
-  85% {
-    transform: translateX(204px) translateY(204px) translateX(0px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
-  }
-  86.67% {
-    transform: translateX(204px) translateY(204px) translateX(0px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
-  }
-  88.33% {
-    transform: translateX(204px) translateY(204px) translateX(0px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
-  }
-  90% {
-    transform: translateX(204px) translateY(204px) translateX(0px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
-  }
-  91.67% {
-    transform: translateX(204px) translateY(204px) translateX(0px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
-  }
-  93.33% {
-    transform: translateX(204px) translateY(204px) translateX(0px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
-  }
-  95% {
-    transform: translateX(204px) translateY(204px) translateX(0px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
-  }
-  96.67% {
-    transform: translateX(204px) translateY(204px) translateX(0px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
-  }
-  98.33% {
     transform: translateX(204px) translateY(204px) translateX(0px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
   }
   100% {
     transform: translateX(204px) translateY(204px) translateX(0px) translate(52px, 52px) scaleY(1) translate(-52px, -52px);
   }
 }
+@keyframes kf_Orange_pupil_____tracking_and_blinking_opacity_0 {
+  0% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  60.68% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  60.69% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  73.12% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  73.13% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  100% {
+    opacity: 1;
+  }
+}
 #Orange_pupil_____tracking_and_blinking {
   transform-origin: 0 0;
-  animation: kf_Orange_pupil_____tracking_and_blinking_transform_0 3s linear infinite;
+  animation:
+    kf_Orange_pupil_____tracking_and_blinking_transform_0 4.8s linear infinite,
+    kf_Orange_pupil_____tracking_and_blinking_opacity_0 4.8s linear infinite;
+}
+@keyframes kf_Lids____4__opacity_0 {
+  0% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  60.68% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  60.69% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  61.03% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  61.04% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  72.26% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  72.27% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  73.12% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  73.13% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+#Lids____4_ {
+  animation: kf_Lids____4__opacity_0 4.8s linear infinite;
+}
+@keyframes kf_Orange_pupil____clipped_transform_0 {
+  0% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(47.667px) translateX(0px);
+  }
+  25% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(47.667px) translateX(24px);
+  }
+  50% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(47.667px) translateX(-24px);
+  }
+  75% {
+    transform: translateX(134px) translateY(47.667px) translateX(0px);
+  }
+  100% {
+    transform: translateX(134px) translateY(47.667px) translateX(0px);
+  }
+}
+#Orange_pupil____clipped {
+  transform-origin: 0 0;
+  animation: kf_Orange_pupil____clipped_transform_0 4.8s linear infinite;
+}
+@keyframes kf_Lids____8__opacity_0 {
+  0% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  61.03% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  61.04% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  61.38% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  61.39% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  71.92% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  71.93% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  72.26% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  72.27% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+#Lids____8_ {
+  animation: kf_Lids____8__opacity_0 4.8s linear infinite;
+}
+@keyframes kf_Orange_pupil____clipped_2_transform_0 {
+  0% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(43.333px) translateX(0px);
+  }
+  25% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(43.333px) translateX(24px);
+  }
+  50% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(43.333px) translateX(-24px);
+  }
+  75% {
+    transform: translateX(134px) translateY(43.333px) translateX(0px);
+  }
+  100% {
+    transform: translateX(134px) translateY(43.333px) translateX(0px);
+  }
+}
+#Orange_pupil____clipped_2 {
+  transform-origin: 0 0;
+  animation: kf_Orange_pupil____clipped_2_transform_0 4.8s linear infinite;
+}
+@keyframes kf_Lids____13__opacity_0 {
+  0% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  61.38% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  61.39% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  61.55% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  61.56% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  71.75% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  71.76% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  71.92% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  71.93% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+#Lids____13_ {
+  animation: kf_Lids____13__opacity_0 4.8s linear infinite;
+}
+@keyframes kf_Orange_pupil____clipped_3_transform_0 {
+  0% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(39px) translateX(0px);
+  }
+  25% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(39px) translateX(24px);
+  }
+  50% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(39px) translateX(-24px);
+  }
+  75% {
+    transform: translateX(134px) translateY(39px) translateX(0px);
+  }
+  100% {
+    transform: translateX(134px) translateY(39px) translateX(0px);
+  }
+}
+#Orange_pupil____clipped_3 {
+  transform-origin: 0 0;
+  animation: kf_Orange_pupil____clipped_3_transform_0 4.8s linear infinite;
+}
+@keyframes kf_Lids____17__opacity_0 {
+  0% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  61.55% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  61.56% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  61.73% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  61.74% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  71.58% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  71.59% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  71.75% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  71.76% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+#Lids____17_ {
+  animation: kf_Lids____17__opacity_0 4.8s linear infinite;
+}
+@keyframes kf_Orange_pupil____clipped_4_transform_0 {
+  0% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(34.667px) translateX(0px);
+  }
+  25% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(34.667px) translateX(24px);
+  }
+  50% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(34.667px) translateX(-24px);
+  }
+  75% {
+    transform: translateX(134px) translateY(34.667px) translateX(0px);
+  }
+  100% {
+    transform: translateX(134px) translateY(34.667px) translateX(0px);
+  }
+}
+#Orange_pupil____clipped_4 {
+  transform-origin: 0 0;
+  animation: kf_Orange_pupil____clipped_4_transform_0 4.8s linear infinite;
+}
+@keyframes kf_Lids____21__opacity_0 {
+  0% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  61.73% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  61.74% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  62.07% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  62.08% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  71.23% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  71.24% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  71.58% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  71.59% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+#Lids____21_ {
+  animation: kf_Lids____21__opacity_0 4.8s linear infinite;
+}
+@keyframes kf_Orange_pupil____clipped_5_transform_0 {
+  0% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(30.333px) translateX(0px);
+  }
+  25% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(30.333px) translateX(24px);
+  }
+  50% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(30.333px) translateX(-24px);
+  }
+  75% {
+    transform: translateX(134px) translateY(30.333px) translateX(0px);
+  }
+  100% {
+    transform: translateX(134px) translateY(30.333px) translateX(0px);
+  }
+}
+#Orange_pupil____clipped_5 {
+  transform-origin: 0 0;
+  animation: kf_Orange_pupil____clipped_5_transform_0 4.8s linear infinite;
+}
+@keyframes kf_Lids____25__opacity_0 {
+  0% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  62.07% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  62.08% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  62.25% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  62.26% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  71.06% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  71.07% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  71.23% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  71.24% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+#Lids____25_ {
+  animation: kf_Lids____25__opacity_0 4.8s linear infinite;
+}
+@keyframes kf_Orange_pupil____clipped_6_transform_0 {
+  0% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(26px) translateX(0px);
+  }
+  25% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(26px) translateX(24px);
+  }
+  50% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(26px) translateX(-24px);
+  }
+  75% {
+    transform: translateX(134px) translateY(26px) translateX(0px);
+  }
+  100% {
+    transform: translateX(134px) translateY(26px) translateX(0px);
+  }
+}
+#Orange_pupil____clipped_6 {
+  transform-origin: 0 0;
+  animation: kf_Orange_pupil____clipped_6_transform_0 4.8s linear infinite;
+}
+@keyframes kf_Lids____29__opacity_0 {
+  0% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  62.25% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  62.26% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  62.42% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  62.43% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  70.89% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  70.9% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  71.06% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  71.07% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+#Lids____29_ {
+  animation: kf_Lids____29__opacity_0 4.8s linear infinite;
+}
+@keyframes kf_Orange_pupil____clipped_7_transform_0 {
+  0% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(21.667px) translateX(0px);
+  }
+  25% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(21.667px) translateX(24px);
+  }
+  50% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(21.667px) translateX(-24px);
+  }
+  75% {
+    transform: translateX(134px) translateY(21.667px) translateX(0px);
+  }
+  100% {
+    transform: translateX(134px) translateY(21.667px) translateX(0px);
+  }
+}
+#Orange_pupil____clipped_7 {
+  transform-origin: 0 0;
+  animation: kf_Orange_pupil____clipped_7_transform_0 4.8s linear infinite;
+}
+@keyframes kf_Lids____33__opacity_0 {
+  0% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  62.42% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  62.43% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  62.59% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  62.6% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  70.72% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  70.73% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  70.89% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  70.9% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+#Lids____33_ {
+  animation: kf_Lids____33__opacity_0 4.8s linear infinite;
+}
+@keyframes kf_Orange_pupil____clipped_8_transform_0 {
+  0% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(17.333px) translateX(0px);
+  }
+  25% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(17.333px) translateX(24px);
+  }
+  50% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(17.333px) translateX(-24px);
+  }
+  75% {
+    transform: translateX(134px) translateY(17.333px) translateX(0px);
+  }
+  100% {
+    transform: translateX(134px) translateY(17.333px) translateX(0px);
+  }
+}
+#Orange_pupil____clipped_8 {
+  transform-origin: 0 0;
+  animation: kf_Orange_pupil____clipped_8_transform_0 4.8s linear infinite;
+}
+@keyframes kf_Lids____38__opacity_0 {
+  0% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  62.59% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  62.6% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  62.77% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  62.78% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  70.55% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  70.56% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  70.72% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  70.73% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+#Lids____38_ {
+  animation: kf_Lids____38__opacity_0 4.8s linear infinite;
+}
+@keyframes kf_Orange_pupil____clipped_9_transform_0 {
+  0% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(13px) translateX(0px);
+  }
+  25% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(13px) translateX(24px);
+  }
+  50% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(13px) translateX(-24px);
+  }
+  75% {
+    transform: translateX(134px) translateY(13px) translateX(0px);
+  }
+  100% {
+    transform: translateX(134px) translateY(13px) translateX(0px);
+  }
+}
+#Orange_pupil____clipped_9 {
+  transform-origin: 0 0;
+  animation: kf_Orange_pupil____clipped_9_transform_0 4.8s linear infinite;
+}
+@keyframes kf_Lids____42__opacity_0 {
+  0% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  62.77% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  62.78% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  62.94% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  62.95% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  70.38% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  70.39% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  70.55% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  70.56% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+#Lids____42_ {
+  animation: kf_Lids____42__opacity_0 4.8s linear infinite;
+}
+@keyframes kf_Orange_pupil____clipped_10_transform_0 {
+  0% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(8.667px) translateX(0px);
+  }
+  25% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(8.667px) translateX(24px);
+  }
+  50% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(8.667px) translateX(-24px);
+  }
+  75% {
+    transform: translateX(134px) translateY(8.667px) translateX(0px);
+  }
+  100% {
+    transform: translateX(134px) translateY(8.667px) translateX(0px);
+  }
+}
+#Orange_pupil____clipped_10 {
+  transform-origin: 0 0;
+  animation: kf_Orange_pupil____clipped_10_transform_0 4.8s linear infinite;
+}
+@keyframes kf_Lids____46__opacity_0 {
+  0% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  62.94% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  62.95% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  63.12% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  63.13% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  70.21% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  70.22% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  70.38% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  70.39% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+#Lids____46_ {
+  animation: kf_Lids____46__opacity_0 4.8s linear infinite;
+}
+@keyframes kf_Orange_pupil____clipped_11_transform_0 {
+  0% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(4.333px) translateX(0px);
+  }
+  25% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(4.333px) translateX(24px);
+  }
+  50% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(4.333px) translateX(-24px);
+  }
+  75% {
+    transform: translateX(134px) translateY(4.333px) translateX(0px);
+  }
+  100% {
+    transform: translateX(134px) translateY(4.333px) translateX(0px);
+  }
+}
+#Orange_pupil____clipped_11 {
+  transform-origin: 0 0;
+  animation: kf_Orange_pupil____clipped_11_transform_0 4.8s linear infinite;
+}
+@keyframes kf_Lids____50__opacity_0 {
+  0% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  63.12% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  63.13% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  63.29% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  63.3% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  70.04% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  70.05% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  70.21% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  70.22% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+#Lids____50_ {
+  animation: kf_Lids____50__opacity_0 4.8s linear infinite;
+}
+@keyframes kf_Orange_pupil____clipped_12_transform_0 {
+  0% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateX(0px);
+  }
+  25% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateX(24px);
+  }
+  50% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateX(-24px);
+  }
+  75% {
+    transform: translateX(134px) translateX(0px);
+  }
+  100% {
+    transform: translateX(134px) translateX(0px);
+  }
+}
+#Orange_pupil____clipped_12 {
+  transform-origin: 0 0;
+  animation: kf_Orange_pupil____clipped_12_transform_0 4.8s linear infinite;
+}
+@keyframes kf_Lids____54__opacity_0 {
+  0% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  63.29% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  63.3% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  63.46% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  63.47% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  69.87% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  69.88% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  70.04% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  70.05% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+#Lids____54_ {
+  animation: kf_Lids____54__opacity_0 4.8s linear infinite;
+}
+@keyframes kf_Orange_pupil____clipped_13_transform_0 {
+  0% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(-4.333px) translateX(0px);
+  }
+  25% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(-4.333px) translateX(24px);
+  }
+  50% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(-4.333px) translateX(-24px);
+  }
+  75% {
+    transform: translateX(134px) translateY(-4.333px) translateX(0px);
+  }
+  100% {
+    transform: translateX(134px) translateY(-4.333px) translateX(0px);
+  }
+}
+#Orange_pupil____clipped_13 {
+  transform-origin: 0 0;
+  animation: kf_Orange_pupil____clipped_13_transform_0 4.8s linear infinite;
+}
+@keyframes kf_Lids____58__opacity_0 {
+  0% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  63.46% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  63.47% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  63.64% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  63.65% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  69.69% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  69.7% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  69.87% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  69.88% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+#Lids____58_ {
+  animation: kf_Lids____58__opacity_0 4.8s linear infinite;
+}
+@keyframes kf_Orange_pupil____clipped_14_transform_0 {
+  0% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(-8.667px) translateX(0px);
+  }
+  25% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(-8.667px) translateX(24px);
+  }
+  50% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(-8.667px) translateX(-24px);
+  }
+  75% {
+    transform: translateX(134px) translateY(-8.667px) translateX(0px);
+  }
+  100% {
+    transform: translateX(134px) translateY(-8.667px) translateX(0px);
+  }
+}
+#Orange_pupil____clipped_14 {
+  transform-origin: 0 0;
+  animation: kf_Orange_pupil____clipped_14_transform_0 4.8s linear infinite;
+}
+@keyframes kf_Lids____63__opacity_0 {
+  0% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  63.64% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  63.65% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  63.81% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  63.82% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  69.52% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  69.53% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  69.69% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  69.7% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+#Lids____63_ {
+  animation: kf_Lids____63__opacity_0 4.8s linear infinite;
+}
+@keyframes kf_Orange_pupil____clipped_15_transform_0 {
+  0% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(-13px) translateX(0px);
+  }
+  25% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(-13px) translateX(24px);
+  }
+  50% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(-13px) translateX(-24px);
+  }
+  75% {
+    transform: translateX(134px) translateY(-13px) translateX(0px);
+  }
+  100% {
+    transform: translateX(134px) translateY(-13px) translateX(0px);
+  }
+}
+#Orange_pupil____clipped_15 {
+  transform-origin: 0 0;
+  animation: kf_Orange_pupil____clipped_15_transform_0 4.8s linear infinite;
+}
+@keyframes kf_Lids____67__opacity_0 {
+  0% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  63.81% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  63.82% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  63.98% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  63.99% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  69.35% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  69.36% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  69.52% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  69.53% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+#Lids____67_ {
+  animation: kf_Lids____67__opacity_0 4.8s linear infinite;
+}
+@keyframes kf_Orange_pupil____clipped_16_transform_0 {
+  0% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(-17.333px) translateX(0px);
+  }
+  25% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(-17.333px) translateX(24px);
+  }
+  50% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(-17.333px) translateX(-24px);
+  }
+  75% {
+    transform: translateX(134px) translateY(-17.333px) translateX(0px);
+  }
+  100% {
+    transform: translateX(134px) translateY(-17.333px) translateX(0px);
+  }
+}
+#Orange_pupil____clipped_16 {
+  transform-origin: 0 0;
+  animation: kf_Orange_pupil____clipped_16_transform_0 4.8s linear infinite;
+}
+@keyframes kf_Lids____71__opacity_0 {
+  0% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  63.98% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  63.99% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  64.16% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  64.17% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  69.18% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  69.19% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  69.35% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  69.36% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+#Lids____71_ {
+  animation: kf_Lids____71__opacity_0 4.8s linear infinite;
+}
+@keyframes kf_Orange_pupil____clipped_17_transform_0 {
+  0% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(-21.667px) translateX(0px);
+  }
+  25% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(-21.667px) translateX(24px);
+  }
+  50% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(-21.667px) translateX(-24px);
+  }
+  75% {
+    transform: translateX(134px) translateY(-21.667px) translateX(0px);
+  }
+  100% {
+    transform: translateX(134px) translateY(-21.667px) translateX(0px);
+  }
+}
+#Orange_pupil____clipped_17 {
+  transform-origin: 0 0;
+  animation: kf_Orange_pupil____clipped_17_transform_0 4.8s linear infinite;
+}
+@keyframes kf_Lids____75__opacity_0 {
+  0% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  64.16% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  64.17% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  64.33% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  64.34% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  69.01% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  69.02% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  69.18% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  69.19% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+#Lids____75_ {
+  animation: kf_Lids____75__opacity_0 4.8s linear infinite;
+}
+@keyframes kf_Orange_pupil____clipped_18_transform_0 {
+  0% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(-26px) translateX(0px);
+  }
+  25% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(-26px) translateX(24px);
+  }
+  50% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(-26px) translateX(-24px);
+  }
+  75% {
+    transform: translateX(134px) translateY(-26px) translateX(0px);
+  }
+  100% {
+    transform: translateX(134px) translateY(-26px) translateX(0px);
+  }
+}
+#Orange_pupil____clipped_18 {
+  transform-origin: 0 0;
+  animation: kf_Orange_pupil____clipped_18_transform_0 4.8s linear infinite;
+}
+@keyframes kf_Lids____79__opacity_0 {
+  0% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  64.33% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  64.34% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  64.68% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  64.69% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  68.67% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  68.68% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  69.01% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  69.02% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+#Lids____79_ {
+  animation: kf_Lids____79__opacity_0 4.8s linear infinite;
+}
+@keyframes kf_Orange_pupil____clipped_19_transform_0 {
+  0% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(-30.333px) translateX(0px);
+  }
+  25% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(-30.333px) translateX(24px);
+  }
+  50% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(-30.333px) translateX(-24px);
+  }
+  75% {
+    transform: translateX(134px) translateY(-30.333px) translateX(0px);
+  }
+  100% {
+    transform: translateX(134px) translateY(-30.333px) translateX(0px);
+  }
+}
+#Orange_pupil____clipped_19 {
+  transform-origin: 0 0;
+  animation: kf_Orange_pupil____clipped_19_transform_0 4.8s linear infinite;
+}
+@keyframes kf_Lids____83__opacity_0 {
+  0% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  64.68% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  64.69% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  64.85% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  64.86% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  68.5% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  68.51% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  68.67% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  68.68% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+#Lids____83_ {
+  animation: kf_Lids____83__opacity_0 4.8s linear infinite;
+}
+@keyframes kf_Orange_pupil____clipped_20_transform_0 {
+  0% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(-34.667px) translateX(0px);
+  }
+  25% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(-34.667px) translateX(24px);
+  }
+  50% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(-34.667px) translateX(-24px);
+  }
+  75% {
+    transform: translateX(134px) translateY(-34.667px) translateX(0px);
+  }
+  100% {
+    transform: translateX(134px) translateY(-34.667px) translateX(0px);
+  }
+}
+#Orange_pupil____clipped_20 {
+  transform-origin: 0 0;
+  animation: kf_Orange_pupil____clipped_20_transform_0 4.8s linear infinite;
+}
+@keyframes kf_Lids____88__opacity_0 {
+  0% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  64.85% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  64.86% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  65.02% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  65.03% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  68.33% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  68.34% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  68.5% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  68.51% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+#Lids____88_ {
+  animation: kf_Lids____88__opacity_0 4.8s linear infinite;
+}
+@keyframes kf_Orange_pupil____clipped_21_transform_0 {
+  0% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(-39px) translateX(0px);
+  }
+  25% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(-39px) translateX(24px);
+  }
+  50% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(-39px) translateX(-24px);
+  }
+  75% {
+    transform: translateX(134px) translateY(-39px) translateX(0px);
+  }
+  100% {
+    transform: translateX(134px) translateY(-39px) translateX(0px);
+  }
+}
+#Orange_pupil____clipped_21 {
+  transform-origin: 0 0;
+  animation: kf_Orange_pupil____clipped_21_transform_0 4.8s linear infinite;
+}
+@keyframes kf_Lids____92__opacity_0 {
+  0% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  65.02% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  65.03% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  65.37% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  65.38% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  67.98% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  67.99% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  68.33% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  68.34% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+#Lids____92_ {
+  animation: kf_Lids____92__opacity_0 4.8s linear infinite;
+}
+@keyframes kf_Orange_pupil____clipped_22_transform_0 {
+  0% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(-43.333px) translateX(0px);
+  }
+  25% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(-43.333px) translateX(24px);
+  }
+  50% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(-43.333px) translateX(-24px);
+  }
+  75% {
+    transform: translateX(134px) translateY(-43.333px) translateX(0px);
+  }
+  100% {
+    transform: translateX(134px) translateY(-43.333px) translateX(0px);
+  }
+}
+#Orange_pupil____clipped_22 {
+  transform-origin: 0 0;
+  animation: kf_Orange_pupil____clipped_22_transform_0 4.8s linear infinite;
+}
+@keyframes kf_Lids____96__opacity_0 {
+  0% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  65.37% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  65.38% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  66.24% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  66.25% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  67.64% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  67.65% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  67.98% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  67.99% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+#Lids____96_ {
+  animation: kf_Lids____96__opacity_0 4.8s linear infinite;
+}
+@keyframes kf_Orange_pupil____clipped_23_transform_0 {
+  0% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(-47.667px) translateX(0px);
+  }
+  25% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(-47.667px) translateX(24px);
+  }
+  50% {
+    animation-timing-function: ease-in-out;
+    transform: translateX(134px) translateY(-47.667px) translateX(-24px);
+  }
+  75% {
+    transform: translateX(134px) translateY(-47.667px) translateX(0px);
+  }
+  100% {
+    transform: translateX(134px) translateY(-47.667px) translateX(0px);
+  }
+}
+#Orange_pupil____clipped_23 {
+  transform-origin: 0 0;
+  animation: kf_Orange_pupil____clipped_23_transform_0 4.8s linear infinite;
+}
+@keyframes kf_Fully_closed_____rounded_straight_line_opacity_0 {
+  0% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  66.24% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  66.25% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  67.64% {
+    animation-timing-function: linear;
+    opacity: 1;
+  }
+  67.65% {
+    animation-timing-function: linear;
+    opacity: 0;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+#Fully_closed_____rounded_straight_line {
+  animation: kf_Fully_closed_____rounded_straight_line_opacity_0 4.8s linear infinite;
 }
 </style>
-<g id="_24_____iSpy___Loading____Searching_eye" clip-path="url(#clip0_2021_958)">
-<rect width="512" height="512" id="_24_____iSpy___Loading____Searching_eye_bg_0" fill="white">
-</rect>
+<g id="_24_____iSpy___Loading____Searching_eye" clip-path="url(#clip0_2083_2)">
+<g id="Group_5">
 <path id="Upper_eyelid_____blink" transform="translate(70 152)" d="M0 104C124 -34.6667 248 -34.6667 372 104" stroke="black" stroke-width="30" stroke-linecap="round"/>
 <path id="Lower_eyelid_____blink" transform="translate(70 256)" d="M0 0C124 138.667 248 138.667 372 0" stroke="black" stroke-width="30" stroke-linecap="round"/>
 <path id="Orange_pupil_____tracking_and_blinking" transform="translate(204 204)" d="M52 104C80.7188 104 104 80.7188 104 52C104 23.2812 80.7188 0 52 0C23.2812 0 0 23.2812 0 52C0 80.7188 23.2812 104 52 104Z" fill="#E35205"/>
+<g id="Blink_____centered_lids">
+<g id="Lids____4_" opacity="0" clip-path="url(#clip1_2083_2)">
+<g id="Pupil_behind_the_lids" transform="translate(70 156.333)">
+<mask id="mask0_2083_2" style="mask-type:alpha" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+<path id="Eye_opening_mask" d="M0 99.6667C124 -33.2222 248 -33.2222 372 99.6667C248 232.556 124 232.556 0 99.6667Z" fill="white"/>
+</mask>
+<g mask="url(#mask0_2083_2)">
+<path id="Orange_pupil____clipped" transform="translate(134 47.6667)" d="M52 104C80.7188 104 104 80.7188 104 52C104 23.2812 80.7188 0 52 0C23.2812 0 0 23.2812 0 52C0 80.7188 23.2812 104 52 104Z" fill="#E35205"/>
+</g>
+</g>
+<path id="Vector" transform="translate(70 156.333)" d="M0 99.6667C124 -33.2222 248 -33.2222 372 99.6667C248 232.556 124 232.556 0 99.6667Z" stroke="black" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<g id="Lids____8_" opacity="0" clip-path="url(#clip2_2083_2)">
+<g id="Pupil_behind_the_lids_2" transform="translate(70 160.667)">
+<mask id="mask1_2083_2" style="mask-type:alpha" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+<path id="Eye_opening_mask_2" d="M0 95.3333C124 -31.7778 248 -31.7778 372 95.3333C248 222.444 124 222.444 0 95.3333Z" fill="white"/>
+</mask>
+<g mask="url(#mask1_2083_2)">
+<path id="Orange_pupil____clipped_2" transform="translate(134 43.3333)" d="M52 104C80.7188 104 104 80.7188 104 52C104 23.2812 80.7188 0 52 0C23.2812 0 0 23.2812 0 52C0 80.7188 23.2812 104 52 104Z" fill="#E35205"/>
+</g>
+</g>
+<path id="Vector_2" transform="translate(70 160.667)" d="M0 95.3333C124 -31.7778 248 -31.7778 372 95.3333C248 222.444 124 222.444 0 95.3333Z" stroke="black" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<g id="Lids____13_" opacity="0" clip-path="url(#clip3_2083_2)">
+<g id="Pupil_behind_the_lids_3" transform="translate(70 165)">
+<mask id="mask2_2083_2" style="mask-type:alpha" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+<path id="Eye_opening_mask_3" d="M0 91C124 -30.3333 248 -30.3333 372 91C248 212.333 124 212.333 0 91Z" fill="white"/>
+</mask>
+<g mask="url(#mask2_2083_2)">
+<path id="Orange_pupil____clipped_3" transform="translate(134 39)" d="M52 104C80.7188 104 104 80.7188 104 52C104 23.2812 80.7188 0 52 0C23.2812 0 0 23.2812 0 52C0 80.7188 23.2812 104 52 104Z" fill="#E35205"/>
+</g>
+</g>
+<path id="Vector_3" transform="translate(70 165)" d="M0 91C124 -30.3333 248 -30.3333 372 91C248 212.333 124 212.333 0 91Z" stroke="black" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<g id="Lids____17_" opacity="0" clip-path="url(#clip4_2083_2)">
+<g id="Pupil_behind_the_lids_4" transform="translate(70 169.333)">
+<mask id="mask3_2083_2" style="mask-type:alpha" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+<path id="Eye_opening_mask_4" d="M0 86.6667C124 -28.8889 248 -28.8889 372 86.6667C248 202.222 124 202.222 0 86.6667Z" fill="white"/>
+</mask>
+<g mask="url(#mask3_2083_2)">
+<path id="Orange_pupil____clipped_4" transform="translate(134 34.6667)" d="M52 104C80.7188 104 104 80.7188 104 52C104 23.2812 80.7188 0 52 0C23.2812 0 0 23.2812 0 52C0 80.7188 23.2812 104 52 104Z" fill="#E35205"/>
+</g>
+</g>
+<path id="Vector_4" transform="translate(70 169.333)" d="M0 86.6667C124 -28.8889 248 -28.8889 372 86.6667C248 202.222 124 202.222 0 86.6667Z" stroke="black" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<g id="Lids____21_" opacity="0" clip-path="url(#clip5_2083_2)">
+<g id="Pupil_behind_the_lids_5" transform="translate(70 173.667)">
+<mask id="mask4_2083_2" style="mask-type:alpha" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+<path id="Eye_opening_mask_5" d="M0 82.3333C124 -27.4444 248 -27.4444 372 82.3333C248 192.111 124 192.111 0 82.3333Z" fill="white"/>
+</mask>
+<g mask="url(#mask4_2083_2)">
+<path id="Orange_pupil____clipped_5" transform="translate(134 30.3333)" d="M52 104C80.7188 104 104 80.7188 104 52C104 23.2812 80.7188 0 52 0C23.2812 0 0 23.2812 0 52C0 80.7188 23.2812 104 52 104Z" fill="#E35205"/>
+</g>
+</g>
+<path id="Vector_5" transform="translate(70 173.667)" d="M0 82.3333C124 -27.4444 248 -27.4444 372 82.3333C248 192.111 124 192.111 0 82.3333Z" stroke="black" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<g id="Lids____25_" opacity="0" clip-path="url(#clip6_2083_2)">
+<g id="Pupil_behind_the_lids_6" transform="translate(70 178)">
+<mask id="mask5_2083_2" style="mask-type:alpha" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+<path id="Eye_opening_mask_6" d="M0 78C124 -26 248 -26 372 78C248 182 124 182 0 78Z" fill="white"/>
+</mask>
+<g mask="url(#mask5_2083_2)">
+<path id="Orange_pupil____clipped_6" transform="translate(134 26)" d="M52 104C80.7188 104 104 80.7188 104 52C104 23.2812 80.7188 0 52 0C23.2812 0 0 23.2812 0 52C0 80.7188 23.2812 104 52 104Z" fill="#E35205"/>
+</g>
+</g>
+<path id="Vector_6" transform="translate(70 178)" d="M0 78C124 -26 248 -26 372 78C248 182 124 182 0 78Z" stroke="black" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<g id="Lids____29_" opacity="0" clip-path="url(#clip7_2083_2)">
+<g id="Pupil_behind_the_lids_7" transform="translate(70 182.333)">
+<mask id="mask6_2083_2" style="mask-type:alpha" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+<path id="Eye_opening_mask_7" d="M0 73.6667C124 -24.5556 248 -24.5556 372 73.6667C248 171.889 124 171.889 0 73.6667Z" fill="white"/>
+</mask>
+<g mask="url(#mask6_2083_2)">
+<path id="Orange_pupil____clipped_7" transform="translate(134 21.6667)" d="M52 104C80.7188 104 104 80.7188 104 52C104 23.2812 80.7188 0 52 0C23.2812 0 0 23.2812 0 52C0 80.7188 23.2812 104 52 104Z" fill="#E35205"/>
+</g>
+</g>
+<path id="Vector_7" transform="translate(70 182.333)" d="M0 73.6667C124 -24.5556 248 -24.5556 372 73.6667C248 171.889 124 171.889 0 73.6667Z" stroke="black" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<g id="Lids____33_" opacity="0" clip-path="url(#clip8_2083_2)">
+<g id="Pupil_behind_the_lids_8" transform="translate(70 186.667)">
+<mask id="mask7_2083_2" style="mask-type:alpha" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+<path id="Eye_opening_mask_8" d="M0 69.3333C124 -23.1111 248 -23.1111 372 69.3333C248 161.778 124 161.778 0 69.3333Z" fill="white"/>
+</mask>
+<g mask="url(#mask7_2083_2)">
+<path id="Orange_pupil____clipped_8" transform="translate(134 17.3333)" d="M52 104C80.7188 104 104 80.7188 104 52C104 23.2812 80.7188 0 52 0C23.2812 0 0 23.2812 0 52C0 80.7188 23.2812 104 52 104Z" fill="#E35205"/>
+</g>
+</g>
+<path id="Vector_8" transform="translate(70 186.667)" d="M0 69.3333C124 -23.1111 248 -23.1111 372 69.3333C248 161.778 124 161.778 0 69.3333Z" stroke="black" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<g id="Lids____38_" opacity="0" clip-path="url(#clip9_2083_2)">
+<g id="Pupil_behind_the_lids_9" transform="translate(70 191)">
+<mask id="mask8_2083_2" style="mask-type:alpha" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+<path id="Eye_opening_mask_9" d="M0 65C124 -21.6667 248 -21.6667 372 65C248 151.667 124 151.667 0 65Z" fill="white"/>
+</mask>
+<g mask="url(#mask8_2083_2)">
+<path id="Orange_pupil____clipped_9" transform="translate(134 13)" d="M52 104C80.7188 104 104 80.7188 104 52C104 23.2812 80.7188 0 52 0C23.2812 0 0 23.2812 0 52C0 80.7188 23.2812 104 52 104Z" fill="#E35205"/>
+</g>
+</g>
+<path id="Vector_9" transform="translate(70 191)" d="M0 65C124 -21.6667 248 -21.6667 372 65C248 151.667 124 151.667 0 65Z" stroke="black" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<g id="Lids____42_" opacity="0" clip-path="url(#clip10_2083_2)">
+<g id="Pupil_behind_the_lids_10" transform="translate(70 195.333)">
+<mask id="mask9_2083_2" style="mask-type:alpha" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+<path id="Eye_opening_mask_10" d="M0 60.6667C124 -20.2222 248 -20.2222 372 60.6667C248 141.556 124 141.556 0 60.6667Z" fill="white"/>
+</mask>
+<g mask="url(#mask9_2083_2)">
+<path id="Orange_pupil____clipped_10" transform="translate(134 8.66675)" d="M52 104C80.7188 104 104 80.7188 104 52C104 23.2812 80.7188 0 52 0C23.2812 0 0 23.2812 0 52C0 80.7188 23.2812 104 52 104Z" fill="#E35205"/>
+</g>
+</g>
+<path id="Vector_10" transform="translate(70 195.333)" d="M0 60.6667C124 -20.2222 248 -20.2222 372 60.6667C248 141.556 124 141.556 0 60.6667Z" stroke="black" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<g id="Lids____46_" opacity="0" clip-path="url(#clip11_2083_2)">
+<g id="Pupil_behind_the_lids_11" transform="translate(70 199.667)">
+<mask id="mask10_2083_2" style="mask-type:alpha" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+<path id="Eye_opening_mask_11" d="M0 56.3333C124 -18.7778 248 -18.7778 372 56.3333C248 131.444 124 131.444 0 56.3333Z" fill="white"/>
+</mask>
+<g mask="url(#mask10_2083_2)">
+<path id="Orange_pupil____clipped_11" transform="translate(134 4.33325)" d="M52 104C80.7188 104 104 80.7188 104 52C104 23.2812 80.7188 0 52 0C23.2812 0 0 23.2812 0 52C0 80.7188 23.2812 104 52 104Z" fill="#E35205"/>
+</g>
+</g>
+<path id="Vector_11" transform="translate(70 199.667)" d="M0 56.3333C124 -18.7778 248 -18.7778 372 56.3333C248 131.444 124 131.444 0 56.3333Z" stroke="black" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<g id="Lids____50_" opacity="0" clip-path="url(#clip12_2083_2)">
+<g id="Pupil_behind_the_lids_12" transform="translate(70 204)">
+<mask id="mask11_2083_2" style="mask-type:alpha" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+<path id="Eye_opening_mask_12" d="M0 52C124 -17.3333 248 -17.3333 372 52C248 121.333 124 121.333 0 52Z" fill="white"/>
+</mask>
+<g mask="url(#mask11_2083_2)">
+<path id="Orange_pupil____clipped_12" transform="translate(134)" d="M52 104C80.7188 104 104 80.7188 104 52C104 23.2812 80.7188 0 52 0C23.2812 0 0 23.2812 0 52C0 80.7188 23.2812 104 52 104Z" fill="#E35205"/>
+</g>
+</g>
+<path id="Vector_12" transform="translate(70 204)" d="M0 52C124 -17.3333 248 -17.3333 372 52C248 121.333 124 121.333 0 52Z" stroke="black" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<g id="Lids____54_" opacity="0" clip-path="url(#clip13_2083_2)">
+<g id="Pupil_behind_the_lids_13" transform="translate(70 208.333)">
+<mask id="mask12_2083_2" style="mask-type:alpha" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+<path id="Eye_opening_mask_13" d="M0 47.6667C124 -15.8889 248 -15.8889 372 47.6667C248 111.222 124 111.222 0 47.6667Z" fill="white"/>
+</mask>
+<g mask="url(#mask12_2083_2)">
+<path id="Orange_pupil____clipped_13" transform="translate(134 -4.33325)" d="M52 104C80.7188 104 104 80.7188 104 52C104 23.2812 80.7188 0 52 0C23.2812 0 0 23.2812 0 52C0 80.7188 23.2812 104 52 104Z" fill="#E35205"/>
+</g>
+</g>
+<path id="Vector_13" transform="translate(70 208.333)" d="M0 47.6667C124 -15.8889 248 -15.8889 372 47.6667C248 111.222 124 111.222 0 47.6667Z" stroke="black" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<g id="Lids____58_" opacity="0" clip-path="url(#clip14_2083_2)">
+<g id="Pupil_behind_the_lids_14" transform="translate(70 212.667)">
+<mask id="mask13_2083_2" style="mask-type:alpha" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+<path id="Eye_opening_mask_14" d="M0 43.3333C124 -14.4444 248 -14.4444 372 43.3333C248 101.111 124 101.111 0 43.3333Z" fill="white"/>
+</mask>
+<g mask="url(#mask13_2083_2)">
+<path id="Orange_pupil____clipped_14" transform="translate(134 -8.66675)" d="M52 104C80.7188 104 104 80.7188 104 52C104 23.2812 80.7188 0 52 0C23.2812 0 0 23.2812 0 52C0 80.7188 23.2812 104 52 104Z" fill="#E35205"/>
+</g>
+</g>
+<path id="Vector_14" transform="translate(70 212.667)" d="M0 43.3333C124 -14.4444 248 -14.4444 372 43.3333C248 101.111 124 101.111 0 43.3333Z" stroke="black" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<g id="Lids____63_" opacity="0" clip-path="url(#clip15_2083_2)">
+<g id="Pupil_behind_the_lids_15" transform="translate(70 217)">
+<mask id="mask14_2083_2" style="mask-type:alpha" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+<path id="Eye_opening_mask_15" d="M0 39C124 -13 248 -13 372 39C248 91 124 91 0 39Z" fill="white"/>
+</mask>
+<g mask="url(#mask14_2083_2)">
+<path id="Orange_pupil____clipped_15" transform="translate(134 -13)" d="M52 104C80.7188 104 104 80.7188 104 52C104 23.2812 80.7188 0 52 0C23.2812 0 0 23.2812 0 52C0 80.7188 23.2812 104 52 104Z" fill="#E35205"/>
+</g>
+</g>
+<path id="Vector_15" transform="translate(70 217)" d="M0 39C124 -13 248 -13 372 39C248 91 124 91 0 39Z" stroke="black" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<g id="Lids____67_" opacity="0" clip-path="url(#clip16_2083_2)">
+<g id="Pupil_behind_the_lids_16" transform="translate(70 221.333)">
+<mask id="mask15_2083_2" style="mask-type:alpha" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+<path id="Eye_opening_mask_16" d="M0 34.6667C124 -11.5556 248 -11.5556 372 34.6667C248 80.8889 124 80.8889 0 34.6667Z" fill="white"/>
+</mask>
+<g mask="url(#mask15_2083_2)">
+<path id="Orange_pupil____clipped_16" transform="translate(134 -17.3333)" d="M52 104C80.7188 104 104 80.7188 104 52C104 23.2812 80.7188 0 52 0C23.2812 0 0 23.2812 0 52C0 80.7188 23.2812 104 52 104Z" fill="#E35205"/>
+</g>
+</g>
+<path id="Vector_16" transform="translate(70 221.333)" d="M0 34.6667C124 -11.5556 248 -11.5556 372 34.6667C248 80.8889 124 80.8889 0 34.6667Z" stroke="black" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<g id="Lids____71_" opacity="0" clip-path="url(#clip17_2083_2)">
+<g id="Pupil_behind_the_lids_17" transform="translate(70 225.667)">
+<mask id="mask16_2083_2" style="mask-type:alpha" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+<path id="Eye_opening_mask_17" d="M0 30.3333C124 -10.1111 248 -10.1111 372 30.3333C248 70.7778 124 70.7778 0 30.3333Z" fill="white"/>
+</mask>
+<g mask="url(#mask16_2083_2)">
+<path id="Orange_pupil____clipped_17" transform="translate(134 -21.6667)" d="M52 104C80.7188 104 104 80.7188 104 52C104 23.2812 80.7188 0 52 0C23.2812 0 0 23.2812 0 52C0 80.7188 23.2812 104 52 104Z" fill="#E35205"/>
+</g>
+</g>
+<path id="Vector_17" transform="translate(70 225.667)" d="M0 30.3333C124 -10.1111 248 -10.1111 372 30.3333C248 70.7778 124 70.7778 0 30.3333Z" stroke="black" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<g id="Lids____75_" opacity="0" clip-path="url(#clip18_2083_2)">
+<g id="Pupil_behind_the_lids_18" transform="translate(70 230)">
+<mask id="mask17_2083_2" style="mask-type:alpha" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+<path id="Eye_opening_mask_18" d="M0 26C124 -8.66667 248 -8.66667 372 26C248 60.6667 124 60.6667 0 26Z" fill="white"/>
+</mask>
+<g mask="url(#mask17_2083_2)">
+<path id="Orange_pupil____clipped_18" transform="translate(134 -26)" d="M52 104C80.7188 104 104 80.7188 104 52C104 23.2812 80.7188 0 52 0C23.2812 0 0 23.2812 0 52C0 80.7188 23.2812 104 52 104Z" fill="#E35205"/>
+</g>
+</g>
+<path id="Vector_18" transform="translate(70 230)" d="M0 26C124 -8.66667 248 -8.66667 372 26C248 60.6667 124 60.6667 0 26Z" stroke="black" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<g id="Lids____79_" opacity="0" clip-path="url(#clip19_2083_2)">
+<g id="Pupil_behind_the_lids_19" transform="translate(70 234.333)">
+<mask id="mask18_2083_2" style="mask-type:alpha" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+<path id="Eye_opening_mask_19" d="M0 21.6667C124 -7.22222 248 -7.22222 372 21.6667C248 50.5556 124 50.5556 0 21.6667Z" fill="white"/>
+</mask>
+<g mask="url(#mask18_2083_2)">
+<path id="Orange_pupil____clipped_19" transform="translate(134 -30.3333)" d="M52 104C80.7188 104 104 80.7188 104 52C104 23.2812 80.7188 0 52 0C23.2812 0 0 23.2812 0 52C0 80.7188 23.2812 104 52 104Z" fill="#E35205"/>
+</g>
+</g>
+<path id="Vector_19" transform="translate(70 234.333)" d="M0 21.6667C124 -7.22222 248 -7.22222 372 21.6667C248 50.5556 124 50.5556 0 21.6667Z" stroke="black" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<g id="Lids____83_" opacity="0" clip-path="url(#clip20_2083_2)">
+<g id="Pupil_behind_the_lids_20" transform="translate(70 238.667)">
+<mask id="mask19_2083_2" style="mask-type:alpha" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+<path id="Eye_opening_mask_20" d="M0 17.3333C124 -5.77778 248 -5.77778 372 17.3333C248 40.4444 124 40.4444 0 17.3333Z" fill="white"/>
+</mask>
+<g mask="url(#mask19_2083_2)">
+<path id="Orange_pupil____clipped_20" transform="translate(134 -34.6667)" d="M52 104C80.7188 104 104 80.7188 104 52C104 23.2812 80.7188 0 52 0C23.2812 0 0 23.2812 0 52C0 80.7188 23.2812 104 52 104Z" fill="#E35205"/>
+</g>
+</g>
+<path id="Vector_20" transform="translate(70 238.667)" d="M0 17.3333C124 -5.77778 248 -5.77778 372 17.3333C248 40.4444 124 40.4444 0 17.3333Z" stroke="black" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<g id="Lids____88_" opacity="0" clip-path="url(#clip21_2083_2)">
+<g id="Pupil_behind_the_lids_21" transform="translate(70 243)">
+<mask id="mask20_2083_2" style="mask-type:alpha" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+<path id="Eye_opening_mask_21" d="M0 13C124 -4.33333 248 -4.33333 372 13C248 30.3333 124 30.3333 0 13Z" fill="white"/>
+</mask>
+<g mask="url(#mask20_2083_2)">
+<path id="Orange_pupil____clipped_21" transform="translate(134 -39)" d="M52 104C80.7188 104 104 80.7188 104 52C104 23.2812 80.7188 0 52 0C23.2812 0 0 23.2812 0 52C0 80.7188 23.2812 104 52 104Z" fill="#E35205"/>
+</g>
+</g>
+<path id="Vector_21" transform="translate(70 243)" d="M0 13C124 -4.33333 248 -4.33333 372 13C248 30.3333 124 30.3333 0 13Z" stroke="black" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<g id="Lids____92_" opacity="0" clip-path="url(#clip22_2083_2)">
+<g id="Pupil_behind_the_lids_22" transform="translate(70 247.333)">
+<mask id="mask21_2083_2" style="mask-type:alpha" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+<path id="Eye_opening_mask_22" d="M0 8.66667C124 -2.88889 248 -2.88889 372 8.66667C248 20.2222 124 20.2222 0 8.66667Z" fill="white"/>
+</mask>
+<g mask="url(#mask21_2083_2)">
+<path id="Orange_pupil____clipped_22" transform="translate(134 -43.3333)" d="M52 104C80.7188 104 104 80.7188 104 52C104 23.2812 80.7188 0 52 0C23.2812 0 0 23.2812 0 52C0 80.7188 23.2812 104 52 104Z" fill="#E35205"/>
+</g>
+</g>
+<path id="Vector_22" transform="translate(70 247.333)" d="M0 8.66667C124 -2.88889 248 -2.88889 372 8.66667C248 20.2222 124 20.2222 0 8.66667Z" stroke="black" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<g id="Lids____96_" opacity="0" clip-path="url(#clip23_2083_2)">
+<g id="Pupil_behind_the_lids_23" transform="translate(70 251.667)">
+<mask id="mask22_2083_2" style="mask-type:alpha" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+<path id="Eye_opening_mask_23" d="M0 4.33333C124 -1.44444 248 -1.44444 372 4.33333C248 10.1111 124 10.1111 0 4.33333Z" fill="white"/>
+</mask>
+<g mask="url(#mask22_2083_2)">
+<path id="Orange_pupil____clipped_23" transform="translate(134 -47.6667)" d="M52 104C80.7188 104 104 80.7188 104 52C104 23.2812 80.7188 0 52 0C23.2812 0 0 23.2812 0 52C0 80.7188 23.2812 104 52 104Z" fill="#E35205"/>
+</g>
+</g>
+<path id="Vector_23" transform="translate(70 251.667)" d="M0 4.33333C124 -1.44444 248 -1.44444 372 4.33333C248 10.1111 124 10.1111 0 4.33333Z" stroke="black" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<g id="Fully_closed_____rounded_straight_line" opacity="0" clip-path="url(#clip24_2083_2)">
+<path id="Vector_24" transform="translate(70 256)" d="M0 0H372" stroke="black" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+</g>
+</g>
 </g>
 <defs>
-<clipPath id="clip0_2021_958">
+<clipPath id="clip0_2083_2">
+<rect width="512" height="512" fill="white"/>
+</clipPath>
+<clipPath id="clip1_2083_2">
+<rect width="512" height="512" fill="white"/>
+</clipPath>
+<clipPath id="clip2_2083_2">
+<rect width="512" height="512" fill="white"/>
+</clipPath>
+<clipPath id="clip3_2083_2">
+<rect width="512" height="512" fill="white"/>
+</clipPath>
+<clipPath id="clip4_2083_2">
+<rect width="512" height="512" fill="white"/>
+</clipPath>
+<clipPath id="clip5_2083_2">
+<rect width="512" height="512" fill="white"/>
+</clipPath>
+<clipPath id="clip6_2083_2">
+<rect width="512" height="512" fill="white"/>
+</clipPath>
+<clipPath id="clip7_2083_2">
+<rect width="512" height="512" fill="white"/>
+</clipPath>
+<clipPath id="clip8_2083_2">
+<rect width="512" height="512" fill="white"/>
+</clipPath>
+<clipPath id="clip9_2083_2">
+<rect width="512" height="512" fill="white"/>
+</clipPath>
+<clipPath id="clip10_2083_2">
+<rect width="512" height="512" fill="white"/>
+</clipPath>
+<clipPath id="clip11_2083_2">
+<rect width="512" height="512" fill="white"/>
+</clipPath>
+<clipPath id="clip12_2083_2">
+<rect width="512" height="512" fill="white"/>
+</clipPath>
+<clipPath id="clip13_2083_2">
+<rect width="512" height="512" fill="white"/>
+</clipPath>
+<clipPath id="clip14_2083_2">
+<rect width="512" height="512" fill="white"/>
+</clipPath>
+<clipPath id="clip15_2083_2">
+<rect width="512" height="512" fill="white"/>
+</clipPath>
+<clipPath id="clip16_2083_2">
+<rect width="512" height="512" fill="white"/>
+</clipPath>
+<clipPath id="clip17_2083_2">
+<rect width="512" height="512" fill="white"/>
+</clipPath>
+<clipPath id="clip18_2083_2">
+<rect width="512" height="512" fill="white"/>
+</clipPath>
+<clipPath id="clip19_2083_2">
+<rect width="512" height="512" fill="white"/>
+</clipPath>
+<clipPath id="clip20_2083_2">
+<rect width="512" height="512" fill="white"/>
+</clipPath>
+<clipPath id="clip21_2083_2">
+<rect width="512" height="512" fill="white"/>
+</clipPath>
+<clipPath id="clip22_2083_2">
+<rect width="512" height="512" fill="white"/>
+</clipPath>
+<clipPath id="clip23_2083_2">
+<rect width="512" height="512" fill="white"/>
+</clipPath>
+<clipPath id="clip24_2083_2">
 <rect width="512" height="512" fill="white"/>
 </clipPath>
 </defs>

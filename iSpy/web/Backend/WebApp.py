@@ -47,13 +47,6 @@ _ALWAYS_UPDATE = {"health", "rollback"}
 
 
 def _loading_icon_src() -> str:
-    """Return the loading eye as an inline data URI instead of a static URL.
-
-    The connection-lost overlay is created at the moment the vision process is
-    unreachable, so a request for /static/loading.svg can fail (the supervisor
-    does not serve static files).  Inlining the bytes keeps the icon available
-    even after the server that produced the page is gone.
-    """
     global _LOADING_ICON_SRC
     if _LOADING_ICON_SRC is None:
         try:
