@@ -42,6 +42,11 @@ def _recommended_format_cached() -> str:
     from iSpy.config.AutoOpt import recommend_format
 
     target = recommend_format(ignore_dependencies=True)
+    # GenericYolo cannot load Core ML .mlpackage artifacts at runtime, even
+    # on Apple Silicon where the exporter is available. Keep pipeline auto-
+    # selection on the supported ONNX runtime instead.
+    if target == "coreml":
+        return "onnx"
     if target == "tflite":
         from iSpy.boot.converter_envs import exporter_supported
 
