@@ -1193,11 +1193,63 @@ class iSpy:
         frame_data["loop_s"] = loop_s
         frame_data["fps"] = round(1.0 / loop_s, 1)
 
+    _LIVE_FPS_WINDOW_S = 1.0
+
+    @staticmethod
+    def _processed_frame_count(cameras) -> int | None:
+        cameras = list(cameras or ())
+        if not cameras:
+            return None
+        total = 0
+        for camera in cameras:
+            count = getattr(camera, "inference_count", None)
+            if isinstance(count, bool) or not isinstance(count, int):
+                return None
+            total += count
+        return total
+
+    def _update_live_fps(
+        self,
+        cameras,
+        state: dict,
+        *,
+        fallback_fps: float,
+        now: float | None = None,
+    ) -> float | None:
+        count = self._processed_frame_count(cameras)
+        if count is None:
+            return fallback_fps
+        now = time.perf_counter() if now is None else now
+        started = state.get("started")
+        if started is None:
+            state["started"] = now
+            state["count"] = count
+            return state.get("fps")
+        elapsed = now - started
+        if elapsed >= self._LIVE_FPS_WINDOW_S:
+            state["fps"] = max(0, count - state["count"]) / elapsed
+            state["started"] = now
+            state["count"] = count
+        return state.get("fps")
+
+    @staticmethod
+    def _format_console_status(
+        live_fps: float | None, loop_fps: float, inf_ms: float
+    ) -> str:
+        live = "--" if live_fps is None else f"{live_fps:.1f}"
+        status = (
+            f"\rLive: {live} FPS | Loop: {loop_fps:.1f} Hz | Inf: {inf_ms:.1f}ms"
+        )
+        if inf_ms > 0:
+            status += f" | Dev cap: ~{1000.0 / inf_ms:.0f} FPS"
+        return status + "   "
+
     def run_solo_mode(self):
         max_fps = self.config.get("max_fps", 0)
         print_fps = performance.get_profile().fps_console_print
         last_frame_data = None
         last_loop_s = 0.0
+        live_fps_state: dict = {}
         try:
             camera = self.cameras[0]
             self.run_solo_vision(camera)
@@ -1206,6 +1258,7 @@ class iSpy:
                 if self._replay_at_end():
                     break
                 if self.pause_event.is_set():
+                    live_fps_state.clear()
                     if last_frame_data is not None:
                         frozen = {**last_frame_data, "fps": 0, "raw_frames": {}}
                         self._update_utilities(frozen)
@@ -1233,8 +1286,14 @@ class iSpy:
 
                 actual_fps = 1.0 / max(time.perf_counter() - t_start, 1e-6)
                 if print_fps:
+                    live_fps = self._update_live_fps(
+                        [camera], live_fps_state, fallback_fps=actual_fps
+                    )
                     inf_ms = frame_data.get("vision_s", 0) * 1000
-                    print(f"\rFPS: {actual_fps:.1f} | Inf: {inf_ms:.1f}ms   ", end="")
+                    print(
+                        self._format_console_status(live_fps, actual_fps, inf_ms),
+                        end="",
+                    )
 
         finally:
             if print_fps:
@@ -1250,8 +1309,10 @@ class iSpy:
         if handler is None:
             self.logger.error("Multi-camera handler not initialized.")
             return
+        cameras = getattr(handler, "cameras", self.cameras)
         max_fps = self.config.get("max_fps", 0)
         print_fps = performance.get_profile().fps_console_print
+        live_fps_state: dict = {}
         try:
             self.logger.info("Multi mode - warming up...")
             self.run_multi_vision(handler)
@@ -1263,6 +1324,7 @@ class iSpy:
                 if self._replay_at_end():
                     break
                 if self.pause_event.is_set():
+                    live_fps_state.clear()
                     if last_frame_data is not None:
                         frozen = {**last_frame_data, "fps": 0, "raw_frames": {}}
                         self._update_utilities(frozen)
@@ -1290,8 +1352,14 @@ class iSpy:
 
                 actual_fps = 1.0 / max(time.perf_counter() - t_start, 1e-6)
                 if print_fps:
+                    live_fps = self._update_live_fps(
+                        cameras, live_fps_state, fallback_fps=actual_fps
+                    )
                     inf_ms = frame_data.get("vision_s", 0) * 1000
-                    print(f"\rFPS: {actual_fps:.1f} | Inf: {inf_ms:.1f}ms   ", end="")
+                    print(
+                        self._format_console_status(live_fps, actual_fps, inf_ms),
+                        end="",
+                    )
 
         finally:
             if print_fps:

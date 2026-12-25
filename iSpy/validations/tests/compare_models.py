@@ -165,15 +165,19 @@ def _load_config_paths(
     return base_path, optimized_path
 
 
-def _find_test_images(
-    images_dir: Path, num_images: int, seed: int | None
-) -> list[Path]:
+def _collect_images(images_dir: Path) -> list[Path]:
     exts = ("*.jpg", "*.jpeg", "*.png", "*.bmp")
     found: set[Path] = set()
     for ext in exts:
         found.update(images_dir.rglob(ext))
         found.update(images_dir.rglob(ext.upper()))
-    found_list = sorted(found)
+    return sorted(found)
+
+
+def _find_test_images(
+    images_dir: Path, num_images: int, seed: int | None
+) -> list[Path]:
+    found_list = _collect_images(images_dir)
 
     if not found_list:
         logger.error("No test images found under %s", images_dir)
@@ -184,6 +188,29 @@ def _find_test_images(
     if len(found_list) <= num_images:
         return found_list
     return random.sample(found_list, num_images)
+
+
+def _fallback_images(images_dir: Path, selected: list[Path]) -> list[Path]:
+    chosen = set(selected)
+    return [p for p in _collect_images(images_dir) if p not in chosen]
+
+
+def _find_base_detection_images(
+    base_model: GenericYolo, candidates: list[Path], max_images: int
+) -> list[tuple[Path, np.ndarray]]:
+    """Scan candidates with the cheap base model and return up to ``max_images``
+    readable frames on which it detects at least one box."""
+    found: list[tuple[Path, np.ndarray]] = []
+    for img_path in candidates:
+        if len(found) >= max_images:
+            break
+        frame = cv2.imread(str(img_path))
+        if frame is None:
+            continue
+        result = base_model.predict(frame, orig_shape=frame.shape)
+        if result.boxes:
+            found.append((img_path, frame))
+    return found
 
 
 def _iou(a, b) -> float:
@@ -285,6 +312,7 @@ def run_comparison(
     speed_duration: float,
     iou_thresh: float,
     validation_probe: bool = False,
+    fallback_images: list[Path] | None = None,
 ) -> ComparisonResults:
     with _quiet_ispy_logging():
         return _run_comparison_body(
@@ -295,6 +323,7 @@ def run_comparison(
             speed_duration,
             iou_thresh,
             validation_probe=validation_probe,
+            fallback_images=fallback_images,
         )
 
 
@@ -306,6 +335,7 @@ def _run_comparison_body(
     speed_duration: float,
     iou_thresh: float,
     validation_probe: bool = False,
+    fallback_images: list[Path] | None = None,
 ) -> ComparisonResults:
     results = ComparisonResults(base_model=base_path, optimized_model=optimized_path)
 
@@ -386,6 +416,37 @@ def _run_comparison_body(
         logger.info("Optimized model warmup complete.")
     except Exception as e:
         logger.warning("Optimized model warmup failed: %s", e)
+
+    # A random sample of mostly-background images can contain zero or only a
+    # handful of base detections, making detection agreement fragile (one
+    # dropped low-confidence box can zero out recall/F1). Treat a sample with
+    # fewer base boxes than images as near-empty and extend it with images on
+    # which the cheap base model actually detects.
+    base_box_count = sum(
+        len(base_model.predict(frame, orig_shape=frame.shape).boxes)
+        for _, frame in loaded
+    )
+    if fallback_images and base_box_count < len(loaded):
+        extra = _find_base_detection_images(base_model, fallback_images, len(loaded))
+        if extra:
+            logger.info(
+                "Only %d base detection(s) across the sampled %d image(s); "
+                "extended the validation scan with %d image(s) where the base "
+                "model detects.",
+                base_box_count,
+                len(loaded),
+                len(extra),
+            )
+            loaded.extend(extra)
+        else:
+            logger.info(
+                "Only %d base detection(s) across the sampled %d image(s) and "
+                "none in %d additional scanned image(s); detection agreement "
+                "cannot be measured reliably.",
+                base_box_count,
+                len(loaded),
+                len(fallback_images),
+            )
 
     section("1. DETECTION AGREEMENT  -  optimized vs base (.pt) ground truth")
 
@@ -604,6 +665,14 @@ def _verdict(results: ComparisonResults) -> None:
             f"Detection quality is borderline (F1={f1:.2f}, overlap={overlap:.1f}%)"
         )
 
+    if agg.get("total_base_boxes", 0) == 0:
+        if verdict == "READY":
+            verdict = "REVIEW RECOMMENDED"
+        reasons.append(
+            "Base model found no detections in the test images - detection "
+            "quality could not be measured"
+        )
+
     if agg.get("total_matched", 0) > 0 and agg.get("mean_iou", 0) < 0.6:
         verdict = "NOT READY"
         reasons.append(
@@ -761,6 +830,7 @@ def compare_models(
             "No test images found under %s - skipping comparison.", images_dir
         )
         return None
+    fallback_images = _fallback_images(images_dir, images)
 
     out_path = (
         Path(output)
@@ -779,6 +849,7 @@ def compare_models(
                 speed_duration=speed_duration,
                 iou_thresh=iou_thresh,
                 validation_probe=validation_probe,
+                fallback_images=fallback_images,
             )
     except SystemExit as e:
         logger.warning(
@@ -879,6 +950,7 @@ def main():
         sys.exit(1)
 
     images = _find_test_images(images_dir, args.num_images, args.seed)
+    fallback_images = _fallback_images(images_dir, images)
 
     print(_c("\n  iSpy Optimized Model Validation", C.BOLD))
     print(_c(f"  {len(images)} random image(s) from {images_dir}\n", C.DIM))
@@ -897,6 +969,7 @@ def main():
         speed_duration=args.speed_duration,
         iou_thresh=args.iou_thresh,
         validation_probe=True,
+        fallback_images=fallback_images,
     )
 
     upsert_json_report(results, Path(args.output))

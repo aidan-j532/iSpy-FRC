@@ -182,6 +182,26 @@ class VisionPipelineSchemaTests(unittest.TestCase):
             np.array_equal(annotated, frame) or annotated.shape == frame.shape
         )
 
+    def test_object_detection_plot_does_not_reannotate_run_frame(self):
+        import numpy as np
+
+        camera = ObjectDetectionPipeline.__new__(ObjectDetectionPipeline)
+        camera._class_names = {0: "Fuel"}
+        camera.label_text_scale = 1.0
+        annotated = np.full((16, 16, 3), 128, dtype=np.uint8)
+        result = mock.Mock()
+        result.plot.return_value = np.full((16, 16, 3), 255, dtype=np.uint8)
+        camera._last_result = result
+        camera._last_frame = annotated
+
+        self.assertIs(camera.plot(annotated), annotated)
+        result.plot.assert_not_called()
+
+        raw = np.zeros((16, 16, 3), dtype=np.uint8)
+        output = camera.plot(raw)
+        result.plot.assert_called_once()
+        self.assertIs(output, result.plot.return_value)
+
     def test_windows_capture_backend_candidates_use_msmf_only(self):
         candidates = Camera._get_capture_backend_candidates("Windows")
         self.assertEqual(candidates, [cv2.CAP_MSMF])

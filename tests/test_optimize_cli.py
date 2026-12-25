@@ -212,6 +212,54 @@ class FreshnessTests(_OptBase):
         self.assertEqual(rc, 0)
 
 
+class EngineFreshnessTests(_OptBase):
+    """Engine artifacts compare the sidecar quantize provenance."""
+
+    def setUp(self):
+        super().setUp()
+        from iSpy.vision.metadata import metadata_path_for
+
+        self.pt = self._write_pt("m.pt")
+        self.art = _opt._artifact_path(self.pt, "engine")
+        self.art.parent.mkdir(parents=True, exist_ok=True)
+        self.art.write_bytes(b"engine")
+        # make the artifact newer than its source
+        mtime = self.pt.stat().st_mtime + 100
+        os.utime(self.art, (mtime, mtime))
+        self.sidecar = metadata_path_for(self.art)
+
+    def _write_sidecar(self, payload: dict):
+        from iSpy.vision.metadata import write_metadata
+
+        write_metadata(self.sidecar, payload)
+
+    def test_legacy_fp32_engine_is_fresh_for_default_request(self):
+        self._write_sidecar({"quantization": "none"})
+        self.assertEqual(
+            _opt._freshness(self.pt, "engine", False, self.art),
+            (True, "up to date"),
+        )
+
+    def test_int8_engine_is_stale_for_fp32_request(self):
+        self._write_sidecar({"quantize": True, "quantization": "none"})
+        fresh, detail = _opt._freshness(self.pt, "engine", False, self.art)
+        self.assertFalse(fresh)
+        self.assertIn("quantize=True", detail)
+
+    def test_int8_engine_is_fresh_for_int8_request(self):
+        self._write_sidecar({"quantize": True, "quantization": "none"})
+        self.assertTrue(_opt._freshness(self.pt, "engine", True, self.art)[0])
+
+    def test_fp32_engine_is_stale_for_int8_request(self):
+        self._write_sidecar({"quantize": False, "quantization": "none"})
+        self.assertFalse(_opt._freshness(self.pt, "engine", True, self.art)[0])
+
+    def test_engine_without_sidecar_is_stale(self):
+        fresh, detail = _opt._freshness(self.pt, "engine", False, self.art)
+        self.assertFalse(fresh)
+        self.assertIn("metadata sidecar missing", detail)
+
+
 # ---------------------------------------------------------------------------
 # Formats
 # ---------------------------------------------------------------------------

@@ -247,6 +247,465 @@ class RecommendedBackendLabelTests(unittest.TestCase):
         self.assertEqual(dev, 0)
         self.assertEqual(masks[0][1], "Auto/ONNX-CUDA")
 
+class _FakeExportModel:
+    """YOLO-wrapper stand-in for export-kwarg tests (no real ultralytics)."""
+
+    def __init__(self, task="detect", one2one=False):
+        head = types.SimpleNamespace(
+            one2one_cv2=None, one2one_cv3=None, end2end=False
+        )
+        if one2one:
+            head.one2one_cv2 = object()
+            head.one2one_cv3 = object()
+        self.model = types.SimpleNamespace(model=[head], end2end=False)
+        self.task = task
+        self.export_calls = []
+
+    def export(self, **kwargs):
+        from pathlib import Path
+
+        self.export_calls.append(kwargs)
+        if kwargs.get("format") == "onnx":
+            target = Path(self.model.pt_path).with_suffix(".onnx")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(b"fp32-onnx")
+            return str(target)
+        return "exported-output"
+
+
+class EngineQuantizeExportTests(unittest.TestCase):
+    """Engine export kwargs stay FP32 by default; INT8 only when asked.
+
+    The quantize=True path uses explicit QDQ -> TRT (FP32 ONNX export,
+    onnxruntime quantize_static, then onnx2engine) instead of the broken
+    implicit-calibration engine export, so model.export() is not called
+    with those kwargs directly.
+    """
+
+    def _export(self, model, *, quantize=False, data_yaml=None):
+        fake = types.ModuleType("ultralytics")
+        fake.YOLO = mock.Mock(return_value=model)
+        with mock.patch.dict(sys.modules, {"ultralytics": fake}):
+            from iSpy.vision import optimizer as opt
+
+            return opt._export_ultralytics(
+                "m.pt", "engine", [640, 640], data_yaml=data_yaml, quantize=quantize
+            )
+
+    def test_default_engine_export_kwargs_unchanged(self):
+        model = _FakeExportModel()
+        out = self._export(model, quantize=False, data_yaml="/d/data.yaml")
+        self.assertEqual(out, "exported-output")
+        # data_yaml is deliberately ignored on the default path: the FP32
+        # hardware-NMS contract must not change.
+        self.assertEqual(
+            model.export_calls,
+            [{"format": "engine", "imgsz": [640, 640], "device": 0, "nms": True}],
+        )
+
+    def test_quantized_engine_without_dataset_raises(self):
+        model = _FakeExportModel(one2one=True)
+        with self.assertRaises(RuntimeError) as ctx:
+            self._export(model, quantize=True, data_yaml=None)
+        self.assertIn("calibration dataset", str(ctx.exception))
+        self.assertEqual(model.export_calls, [])
+
+    def test_quantized_engine_rejects_head_without_one_to_one(self):
+        model = _FakeExportModel(one2one=False)
+        with self.assertRaises(RuntimeError) as ctx:
+            self._export(model, quantize=True, data_yaml="/d/data.yaml")
+        self.assertIn("one-to-one", str(ctx.exception))
+        self.assertEqual(model.export_calls, [])
+
+    def test_quantized_engine_rejects_pose_task(self):
+        model = _FakeExportModel(task="pose", one2one=True)
+        with self.assertRaises(RuntimeError) as ctx:
+            self._export(model, quantize=True, data_yaml="/d/data.yaml")
+        self.assertIn("detect models only", str(ctx.exception))
+        self.assertEqual(model.export_calls, [])
+
+    def test_quantized_engine_fresh_onnx_nms_false_and_leaves_sibling(self):
+        import tempfile
+        from pathlib import Path
+
+        from iSpy.vision import optimizer as opt
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            pt = root / "m.pt"
+            pt.write_bytes(b"pt")
+            sibling = root / "m.onnx"
+            sibling.write_bytes(b"onnx")
+            engine_out = root / "engine" / "m.engine"
+            engine_out.parent.mkdir()
+
+            model = _FakeExportModel(one2one=True)
+            seen = {}
+
+            def fake_qdq(onnx_fp32, data_yaml, input_size=None):
+                fp32 = Path(onnx_fp32)
+                self.assertNotEqual(fp32, sibling)
+                self.assertNotEqual(fp32.parent, root)
+                self.assertTrue(fp32.is_file())
+                seen["fp32"] = fp32
+                qdq = fp32.with_name(f"{fp32.stem}_qdq.onnx")
+                qdq.write_bytes(b"qdq")
+                seen["qdq"] = qdq
+                return str(qdq)
+
+            fake = types.ModuleType("ultralytics")
+            fake.YOLO = mock.Mock(return_value=model)
+            utils = types.ModuleType("ultralytics.utils")
+            export = types.ModuleType("ultralytics.utils.export")
+            engine_mod = types.ModuleType("ultralytics.utils.export.engine")
+            engine_mod.onnx2engine = mock.Mock()
+            utils.export = export
+            export.engine = engine_mod
+            mods = {
+                "ultralytics": fake,
+                "ultralytics.utils": utils,
+                "ultralytics.utils.export": export,
+                "ultralytics.utils.export.engine": engine_mod,
+            }
+            with (
+                mock.patch.dict(sys.modules, mods),
+                mock.patch.object(opt, "_qdq_quantize_onnx", side_effect=fake_qdq),
+                mock.patch.object(
+                    opt, "_desired_output_path", return_value=engine_out
+                ),
+            ):
+                result = opt._export_ultralytics(
+                    str(pt),
+                    "engine",
+                    [640, 640],
+                    data_yaml="/d/data.yaml",
+                    quantize=True,
+                )
+
+            self.assertEqual(result, str(engine_out))
+            engine_mod.onnx2engine.assert_called_once_with(
+                str(seen["qdq"]),
+                str(engine_out),
+                workspace=None,
+                quantize=8,
+                dynamic=False,
+                shape=(1, 3, 640, 640),
+                dataset=None,
+                metadata=None,
+                verbose=False,
+            )
+            # The fresh FP32 export must be NMS-free raw one-to-one graph,
+            # written to a temp dir, not a reused sibling.
+            self.assertEqual(
+                model.export_calls,
+                [
+                    {
+                        "format": "onnx",
+                        "imgsz": [640, 640],
+                        "simplify": True,
+                        "opset": 17,
+                        "dynamic": False,
+                        "nms": False,
+                    }
+                ],
+            )
+            self.assertEqual(model.model.__dict__.get("pt_path"), None)
+            # Existing sibling survives untouched; temp files are cleaned up.
+            self.assertEqual(sibling.read_bytes(), b"onnx")
+            self.assertFalse(seen["fp32"].exists())
+            self.assertFalse(seen["qdq"].exists())
+
+
+class Int8CalibrationTests(unittest.TestCase):
+    def test_qdq_excludes_non_compute_and_whole_detect_head(self):
+        from iSpy.vision import optimizer as opt
+
+        def node(name, op_type):
+            return types.SimpleNamespace(name=name, op_type=op_type)
+
+        graph = types.SimpleNamespace(
+            node=[
+                node("/model.0/conv/Conv", "Conv"),
+                node("/model.22/m.0/MatMul", "MatMul"),
+                node("/model.23/cv2.0/Conv", "Conv"),
+                node("/model.23/dfl/Conv", "Conv"),
+                node("/model.10/Add", "Add"),
+                node("/model.23/Concat", "Concat"),
+            ]
+        )
+
+        self.assertEqual(
+            opt._qdq_exclude_node_names(graph),
+            [
+                "/model.23/cv2.0/Conv",
+                "/model.23/dfl/Conv",
+                "/model.10/Add",
+                "/model.23/Concat",
+            ],
+        )
+
+    def test_int8_calib_files_finds_nested_user_images(self):
+        import tempfile
+        from pathlib import Path
+
+        from iSpy.vision import optimizer as opt
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            nested = root / "images" / "train"
+            nested.mkdir(parents=True)
+            (nested / "b.jpg").write_bytes(b"jpg")
+            (nested / "a.png").write_bytes(b"png")
+            (root / "ignore.txt").write_text("not an image")
+            data_yaml = root / "data.yaml"
+            data_yaml.write_text(
+                f"train: {root / 'images'}\nval: {root / 'missing'}\n"
+            )
+
+            files = opt._int8_calib_files(str(data_yaml))
+
+            self.assertEqual(
+                [Path(f).name for f in files], ["a.png", "b.jpg"]
+            )
+
+
+class EngineQuantizeConvertTests(unittest.TestCase):
+    def _setup(self, root):
+        from pathlib import Path
+
+        pt = root / "m.pt"
+        pt.write_bytes(b"pt")
+        images = root / "images"
+        images.mkdir()
+        (images / "img.jpg").write_bytes(b"jpg")
+        data_yaml = root / "data.yaml"
+        data_yaml.write_text(f"train: {images}\nval: {images}\nnc: 1\nnames: [x]\n")
+        engine = root / "engine" / "m.engine"
+        engine.parent.mkdir()
+        return pt, root, engine
+
+    def _patched_metadata(self):
+        pt_meta = {
+            "task": "detect",
+            "nc": 1,
+            "names": {0: "x"},
+            "input_size": [640, 640],
+            "nms_iou": 0.45,
+            "quantization": "none",
+            "quant_scale": 255.0,
+            "output_format": "hardware_nms",
+            "output_layout": "anchors_first",
+            "box_format": "xyxy",
+            "score_mode": "objectness",
+            "apply_software_nms": False,
+            "input_layout": "nchw",
+            "input_dtype": "float32",
+            "input_letterbox": True,
+            "input_pad_value": 114,
+            "input_normalize": True,
+            "input_scale": 255.0,
+        }
+        return pt_meta
+
+    def test_convert_model_passes_quantize_and_records_sidecar(self):
+        import tempfile
+        from pathlib import Path
+
+        from iSpy.vision import optimizer as opt
+        from iSpy.vision import metadata as md
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            pt, root, engine = self._setup(root)
+            pt_meta = self._patched_metadata()
+
+            def fake_export(*args, **kwargs):
+                engine.write_bytes(b"engine")
+                return str(engine)
+
+            real_read = md.read_metadata
+
+            def read_meta(path):
+                return pt_meta if Path(path) == pt else real_read(path)
+
+            with (
+                mock.patch.object(opt, "_desired_output_path", return_value=engine),
+                mock.patch.object(opt, "_ensure_export_deps", return_value=True),
+                mock.patch.object(
+                    opt, "_ensure_engine_quantize_supported"
+                ) as preflight,
+                mock.patch.object(
+                    opt, "_resolve_calibration_dataset", return_value=(root, False)
+                ),
+                mock.patch.object(
+                    opt,
+                    "_export_ultralytics",
+                    side_effect=fake_export,
+                ) as export,
+                mock.patch.object(md, "read_metadata", side_effect=read_meta),
+                mock.patch.object(md, "metadata_from_pt", return_value=pt_meta),
+                mock.patch.object(opt, "_engine_loads", return_value=True),
+                mock.patch.object(opt, "_engine_usable", return_value=True),
+                mock.patch.object(
+                    opt, "_run_optimized_model_comparison", return_value="READY"
+                ),
+                mock.patch(
+                    "iSpy.vision.engine_utils.collect_trt_diagnostics",
+                    return_value={},
+                ),
+                mock.patch(
+                    "iSpy.vision.engine_utils.format_trt_diagnostics",
+                    return_value="",
+                ),
+                mock.patch(
+                    "iSpy.vision.engine_utils.engine_runtime_metadata",
+                    return_value={},
+                ),
+            ):
+                result = opt.convert_model(
+                    str(pt), "engine", [640, 640], quantize=True, force=True
+                )
+
+            self.assertEqual(result, str(engine))
+            preflight.assert_called_once_with(str(pt))
+            self.assertTrue(export.call_args.kwargs["quantize"])
+            sidecar = md.read_metadata(engine)
+            self.assertTrue(sidecar["quantize"])
+            self.assertEqual(sidecar["validation_verdict"], "READY")
+
+    def test_convert_model_rebuilds_when_engine_quantize_mismatches(self):
+        import tempfile
+        from pathlib import Path
+
+        from iSpy.vision import optimizer as opt
+        from iSpy.vision import metadata as md
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            pt, root, engine = self._setup(root)
+            engine.write_bytes(b"old-int8-engine")
+            md.write_metadata(
+                md.metadata_path_for(engine),
+                {"quantize": True, "quantization": "none", "validation_verdict": "READY"},
+            )
+            pt_meta = self._patched_metadata()
+            calls = []
+
+            def fake_export(*args, **kwargs):
+                calls.append(kwargs.get("quantize"))
+                engine.write_bytes(b"new-fp32-engine")
+                return str(engine)
+
+            real_read = md.read_metadata
+
+            def read_meta(path):
+                return pt_meta if Path(path) == pt else real_read(path)
+
+            with (
+                mock.patch.object(opt, "_desired_output_path", return_value=engine),
+                mock.patch.object(opt, "_ensure_export_deps", return_value=True),
+                mock.patch.object(
+                    opt, "_resolve_calibration_dataset", return_value=(root, False)
+                ),
+                mock.patch.object(
+                    opt, "_export_ultralytics", side_effect=fake_export
+                ),
+                mock.patch.object(md, "read_metadata", side_effect=read_meta),
+                mock.patch.object(md, "metadata_from_pt", return_value=pt_meta),
+                mock.patch.object(opt, "_engine_loads", return_value=True),
+                mock.patch.object(opt, "_engine_usable", return_value=True),
+                mock.patch.object(
+                    opt, "_run_optimized_model_comparison", return_value="READY"
+                ),
+                mock.patch(
+                    "iSpy.vision.engine_utils.collect_trt_diagnostics",
+                    return_value={},
+                ),
+                mock.patch(
+                    "iSpy.vision.engine_utils.format_trt_diagnostics",
+                    return_value="",
+                ),
+                mock.patch(
+                    "iSpy.vision.engine_utils.engine_runtime_metadata",
+                    return_value={},
+                ),
+            ):
+                result = opt.convert_model(
+                    str(pt), "engine", [640, 640], quantize=False, force=False
+                )
+
+            self.assertEqual(result, str(engine))
+            self.assertEqual(calls, [False])
+            sidecar = md.read_metadata(engine)
+            self.assertIs(sidecar["quantize"], False)
+
+    def test_convert_model_preflight_failure_keeps_existing_engine(self):
+        import tempfile
+        from pathlib import Path
+
+        from iSpy.vision import optimizer as opt
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            pt, root, engine = self._setup(root)
+            engine.write_bytes(b"working-fp32-engine")
+            with (
+                mock.patch.object(opt, "_desired_output_path", return_value=engine),
+                mock.patch.object(opt, "_ensure_export_deps", return_value=True),
+                mock.patch.object(
+                    opt,
+                    "_ensure_engine_quantize_supported",
+                    side_effect=RuntimeError("no one-to-one head"),
+                ),
+                mock.patch.object(
+                    opt, "_resolve_calibration_dataset", return_value=(root, False)
+                ),
+                mock.patch.object(opt, "_export_ultralytics") as export,
+                mock.patch(
+                    "iSpy.vision.engine_utils.collect_trt_diagnostics",
+                    return_value={},
+                ),
+                mock.patch(
+                    "iSpy.vision.engine_utils.format_trt_diagnostics",
+                    return_value="",
+                ),
+            ):
+                result = opt.convert_model(
+                    str(pt), "engine", [640, 640], quantize=True, force=True
+                )
+
+            self.assertEqual(result, str(pt))
+            self.assertEqual(engine.read_bytes(), b"working-fp32-engine")
+            export.assert_not_called()
+
+
+    def test_cached_converter_artifact_checks_engine_quantize(self):
+        import tempfile
+        from pathlib import Path
+
+        from iSpy.vision import optimizer as opt
+        from iSpy.vision import metadata as md
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            pt, root, engine = self._setup(root)
+            engine.write_bytes(b"engine")
+            md.write_metadata(
+                md.metadata_path_for(engine),
+                {"quantize": True, "quantization": "none", "validation_verdict": "READY"},
+            )
+            with (
+                mock.patch.object(opt, "_desired_output_path", return_value=engine),
+                mock.patch.object(opt, "_engine_usable", return_value=True),
+            ):
+                self.assertIsNone(
+                    opt._cached_converter_artifact(pt, "engine", quantize=False)
+                )
+                self.assertEqual(
+                    opt._cached_converter_artifact(pt, "engine", quantize=True),
+                    engine,
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

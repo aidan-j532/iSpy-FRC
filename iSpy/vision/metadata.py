@@ -16,6 +16,9 @@ METADATA_SCHEMA = {
     "nms_iou": float,
     "quantization": str,
     "quant_scale": float,
+    # Internal build-precision provenance (engine/rknn sidecars); NOT the
+    # runtime I/O dtype - 'quantization' above stays the I/O contract.
+    "quantize": bool,
     "box_coord_scale": float,
     "kpt_coord_scale": float,
     "input_layout": str,

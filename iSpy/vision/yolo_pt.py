@@ -206,11 +206,8 @@ class SPPF(nn.Module):
     def forward(self, x):
         y = [self.cv1(x)]
         y.extend(self.m(y[-1]) for _ in range(getattr(self, "n", 3)))
-        return (
-            self.cv2(torch.cat(y, 1))
-            if getattr(self, "add", False)
-            else self.cv2(torch.cat(y, 1))
-        )
+        y = self.cv2(torch.cat(y, 1))
+        return y + x if getattr(self, "add", False) else y
 
 
 class Concat(nn.Module):

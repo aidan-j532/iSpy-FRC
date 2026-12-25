@@ -1451,7 +1451,7 @@ class GenericYolo:
             out["score_mode"],
         )
 
-    def _run_engine(self, frame: np.ndarray, orig_shape) -> Results:
+    def _infer_engine(self, preprocessed: np.ndarray, orig_shape) -> Results:
         import torch
 
         from iSpy.vision.engine_utils import (
@@ -1459,7 +1459,7 @@ class GenericYolo:
             execute_bound_async_v3,
         )
 
-        inp = self._preprocess_frame(frame)
+        inp = preprocessed
         engine = self.model
         context = self._engine_context
         if context is None:
@@ -1501,6 +1501,9 @@ class GenericYolo:
 
         outputs = [self._engine_buffers[name].cpu().numpy() for name in output_names]
         return self.postprocess(outputs, orig_shape)
+
+    def _run_engine(self, frame: np.ndarray, orig_shape) -> Results:
+        return self._infer_engine(self._preprocess_frame(frame), orig_shape)
 
     def _run_openvino(self, frame: np.ndarray, orig_shape) -> Results:
         inp = self._preprocess_frame(frame)
@@ -1909,10 +1912,12 @@ class GenericYolo:
             return self._infer_onnx(preprocessed, orig_shape)
         if self.model_type == "tflite":
             return self._infer_tflite(preprocessed, orig_shape)
+        if self.model_type == "engine":
+            return self._infer_engine(preprocessed, orig_shape)
         raise RuntimeError(
             f"predict_preprocessed is not supported for model_type={self.model_type!r} "
-            "- engine/openvino/coreml/.pt models run through Ultralytics' own "
-            "internal preprocessing and can't accept an externally preprocessed tensor."
+            "- openvino/coreml/.pt models run through their own internal "
+            "preprocessing and can't accept an externally preprocessed tensor."
         )
 
     def postprocess(self, raw_outputs, orig_shape) -> Results:

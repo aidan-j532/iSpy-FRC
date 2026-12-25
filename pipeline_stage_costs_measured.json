@@ -1,0 +1,81 @@
+{
+  "1_frame_decode_jpeg": {
+    "avg_ms": 2.455,
+    "median_ms": 2.401,
+    "p95_ms": 3.798,
+    "min_ms": 1.621,
+    "max_ms": 4.03,
+    "runs": 200
+  },
+  "2_preprocess_letterbox": {
+    "avg_ms": 4.065,
+    "median_ms": 3.828,
+    "p95_ms": 5.772,
+    "min_ms": 2.724,
+    "max_ms": 9.757,
+    "runs": 200
+  },
+  "3a_h2d_copy_pageable": {
+    "avg_ms": 0.635,
+    "median_ms": 0.625,
+    "p95_ms": 0.704,
+    "min_ms": 0.58,
+    "max_ms": 0.778,
+    "runs": 200
+  },
+  "3b_h2d_copy_pinned": {
+    "avg_ms": 0.243,
+    "median_ms": 0.237,
+    "p95_ms": 0.258,
+    "min_ms": 0.227,
+    "max_ms": 0.947,
+    "runs": 200
+  },
+  "4_trt_int8_inference": {
+    "avg_ms": 4.893,
+    "median_ms": 4.457,
+    "p95_ms": 8.032,
+    "min_ms": 4.36,
+    "max_ms": 8.179,
+    "runs": 200
+  },
+  "5_d2h_copy_output": {
+    "avg_ms": 0.061,
+    "median_ms": 0.047,
+    "p95_ms": 0.081,
+    "min_ms": 0.043,
+    "max_ms": 1.333,
+    "runs": 200
+  },
+  "6_nms_parse": {
+    "avg_ms": 0.02,
+    "median_ms": 0.02,
+    "p95_ms": 0.022,
+    "min_ms": 0.019,
+    "max_ms": 0.05,
+    "runs": 200
+  },
+  "7_mjpeg_encode_q60": {
+    "avg_ms": 2.55,
+    "median_ms": 2.564,
+    "p95_ms": 3.485,
+    "min_ms": 1.66,
+    "max_ms": 4.638,
+    "runs": 200
+  },
+  "8_end_to_end_chain": {
+    "avg_ms": 16.345,
+    "median_ms": 15.972,
+    "p95_ms": 19.784,
+    "min_ms": 13.631,
+    "max_ms": 22.538,
+    "runs": 200
+  },
+  "derived": {
+    "stage_sum_ms": 14.679,
+    "stage_sum_fps": 68.1,
+    "inference_share_of_e2e_pct": 29.9,
+    "gpu_compute_ceiling_fps": 204.4,
+    "non_inference_overhead_ms": 11.452
+  }
+}

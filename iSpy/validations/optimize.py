@@ -719,7 +719,10 @@ def _freshness(source: Path, fmt: str, quantize: bool, artifact: Path) -> tuple[
     artifact_mtime = _newest_mtime(artifact)
     if artifact_mtime < source_mtime:
         return False, "artifact older than its source .pt"
-    if fmt in ("rknn", "onnx"):
+    if fmt in ("rknn", "onnx", "engine"):
+        # Engine sidecars record the INT8 build precision in 'quantize' while
+        # 'quantization' stays 'none' (float32 I/O contract), so legacy FP32
+        # engines read as quantize=False via the fallback in _stored_quantize.
         stored = _stored_quantize(artifact)
         if stored is None:
             return False, "metadata sidecar missing or has no quantize flag"

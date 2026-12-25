@@ -236,8 +236,9 @@ class DashboardModule(WebModule):
     def _get_system_metrics(self) -> dict:
         cache_s = performance.get_profile().system_metrics_cache_s
         now = time.monotonic()
-        if cache_s > 0 and self._system_cache is not None:
-            cached_at, cached = self._system_cache
+        cached_entry = getattr(self, "_system_cache", None)
+        if cache_s > 0 and cached_entry is not None:
+            cached_at, cached = cached_entry
             if now - cached_at < cache_s:
                 return cached
         data = self._collect_system_metrics()

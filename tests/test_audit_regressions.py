@@ -203,6 +203,179 @@ class LoopTimingRegressions(unittest.TestCase):
         self.assertGreaterEqual(result["loop_s"], 0.045)
 
 
+class ConsoleFpsTests(unittest.TestCase):
+    def test_live_fps_tracks_processed_frames_over_rolling_window(self):
+        from iSpy.iSpy import iSpy
+
+        vision = iSpy.__new__(iSpy)
+        cameras = [
+            SimpleNamespace(inference_count=20),
+            SimpleNamespace(inference_count=100),
+        ]
+        state = {}
+
+        self.assertIsNone(
+            vision._update_live_fps(
+                cameras, state, fallback_fps=99.0, now=10.0
+            )
+        )
+        cameras[0].inference_count = 25
+        cameras[1].inference_count = 125
+        self.assertIsNone(
+            vision._update_live_fps(
+                cameras, state, fallback_fps=99.0, now=10.5
+            )
+        )
+        self.assertAlmostEqual(
+            vision._update_live_fps(
+                cameras, state, fallback_fps=99.0, now=11.0
+            ),
+            30.0,
+        )
+
+        cameras[0].inference_count = 30
+        cameras[1].inference_count = 130
+        self.assertAlmostEqual(
+            vision._update_live_fps(
+                cameras, state, fallback_fps=99.0, now=11.5
+            ),
+            30.0,
+        )
+        cameras[0].inference_count = 40
+        cameras[1].inference_count = 150
+        self.assertAlmostEqual(
+            vision._update_live_fps(
+                cameras, state, fallback_fps=99.0, now=12.0
+            ),
+            40.0,
+        )
+
+    def test_live_fps_falls_back_without_processed_frame_counter(self):
+        from iSpy.iSpy import iSpy
+
+        vision = iSpy.__new__(iSpy)
+        state = {}
+        fps = vision._update_live_fps(
+            [SimpleNamespace()], state, fallback_fps=42.5, now=1.0
+        )
+        self.assertEqual(fps, 42.5)
+
+    def test_console_status_shows_live_loop_inference_and_device_cap(self):
+        from iSpy.iSpy import iSpy
+
+        line = iSpy._format_console_status(30.0, 30.2, 15.8)
+        self.assertIn("Live: 30.0 FPS", line)
+        self.assertIn("Loop: 30.2 Hz", line)
+        self.assertIn("Inf: 15.8ms", line)
+        self.assertIn("Dev cap: ~63 FPS", line)
+
+        waiting = iSpy._format_console_status(None, 12.0, 0.0)
+        self.assertIn("Live: -- FPS", waiting)
+        self.assertNotIn("Dev cap:", waiting)
+
+    def test_solo_mode_prints_live_processed_fps_status(self):
+        import iSpy.iSpy as ispy_mod
+
+        camera = SimpleNamespace(inference_count=0, destroy=mock.Mock())
+        vision = ispy_mod.iSpy.__new__(ispy_mod.iSpy)
+        vision.logger = mock.Mock()
+        vision.config = mock.Mock()
+        vision.config.get.return_value = 0
+        vision.shutdown_event = mock.Mock()
+        vision.shutdown_event.is_set.side_effect = [False, True]
+        vision.pause_event = mock.Mock()
+        vision.pause_event.is_set.return_value = False
+        vision.cameras = [camera]
+        vision.web_app = None
+        vision.run_solo_vision = mock.Mock(
+            return_value=([], np.zeros((4, 4, 3), dtype=np.uint8))
+        )
+        vision._run_loop_body_solo = mock.Mock(
+            return_value={
+                "raw_frames": {},
+                "fps": 30.0,
+                "vision_s": 0.0158,
+                "code_times": {},
+            }
+        )
+        vision._update_utilities = mock.Mock()
+        vision._update_web = mock.Mock()
+        vision._stop_all_plugins = mock.Mock()
+
+        with mock.patch.object(
+            ispy_mod.performance,
+            "get_profile",
+            return_value=SimpleNamespace(fps_console_print=True),
+        ), mock.patch.object(
+            ispy_mod.iSpy, "_update_live_fps", return_value=30.0
+        ), mock.patch("builtins.print") as printed:
+            vision.run_solo_mode()
+
+        lines = [call.args[0] for call in printed.call_args_list if call.args]
+        self.assertTrue(
+            any(
+                "Live: 30.0 FPS" in line and "Inf: 15.8ms" in line
+                for line in lines
+            ),
+            lines,
+        )
+
+    def test_multi_mode_prints_live_processed_fps_status(self):
+        import iSpy.iSpy as ispy_mod
+
+        cameras = [
+            SimpleNamespace(inference_count=0),
+            SimpleNamespace(inference_count=0),
+        ]
+        handler = SimpleNamespace(
+            cameras=cameras,
+            destroy=mock.Mock(),
+        )
+        vision = ispy_mod.iSpy.__new__(ispy_mod.iSpy)
+        vision.logger = mock.Mock()
+        vision.config = mock.Mock()
+        vision.config.get.return_value = 0
+        vision.shutdown_event = mock.Mock()
+        vision.shutdown_event.is_set.side_effect = [False, True]
+        vision.pause_event = mock.Mock()
+        vision.pause_event.is_set.return_value = False
+        vision.cameras = cameras
+        vision.camera_handler = handler
+        vision.web_app = None
+        vision.run_multi_vision = mock.Mock(
+            return_value=([], np.zeros((4, 4, 3), dtype=np.uint8))
+        )
+        vision._run_loop_body_multi = mock.Mock(
+            return_value={
+                "raw_frames": {},
+                "fps": 60.0,
+                "vision_s": 0.0200,
+                "code_times": {},
+            }
+        )
+        vision._update_utilities = mock.Mock()
+        vision._update_web = mock.Mock()
+        vision._stop_all_plugins = mock.Mock()
+
+        with mock.patch.object(
+            ispy_mod.performance,
+            "get_profile",
+            return_value=SimpleNamespace(fps_console_print=True),
+        ), mock.patch.object(
+            ispy_mod.iSpy, "_update_live_fps", return_value=60.0
+        ), mock.patch("builtins.print") as printed:
+            vision.run_multi_mode()
+
+        lines = [call.args[0] for call in printed.call_args_list if call.args]
+        self.assertTrue(
+            any(
+                "Live: 60.0 FPS" in line and "Dev cap: ~50 FPS" in line
+                for line in lines
+            ),
+            lines,
+        )
+
+
 class OpenVinoOutputAlignmentTests(unittest.TestCase):
     def test_pose_output_keeps_objectness_for_single_class(self):
         model = GenericYolo.__new__(GenericYolo)

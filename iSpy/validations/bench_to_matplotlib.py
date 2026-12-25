@@ -1004,9 +1004,12 @@ def render_report(
 
         matplotlib.use("Agg")  # headless boards and Colab have no display
         import matplotlib.pyplot as plt
-    except ImportError:
+    except ImportError as exc:
+        reason = str(exc).strip().splitlines()
         logger.warning(
-            "matplotlib not installed - skipping chart (pip install matplotlib)"
+            "matplotlib unavailable or incompatible - skipping chart (%s). "
+            "Install a matplotlib compatible with this NumPy to enable charts.",
+            reason[0] if reason else type(exc).__name__,
         )
         return None
 

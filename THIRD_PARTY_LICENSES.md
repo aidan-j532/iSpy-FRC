@@ -39,7 +39,6 @@ Contributions from independent developers remain subject to the permissions gran
 
 The Project Maintainer cannot grant rights in third-party material or contributor-owned material beyond the permissions actually obtained.
 
-Change this sentence: Ultralytics weights and the optional [optimizer] build-time dependency are the only AGPL-touching pieces. To: 
 Ultralytics-related components are optional and are not intended to
 be part of the ordinary runtime inference installation.
 
@@ -79,6 +78,22 @@ TensorFlow and its transitive dependencies may carry their own notices; review
 the installed distributions' license files before redistributing the
 environment or building a product image around it.
 
+## TensorRT (NVIDIA, optional download)
+The TensorRT pip wheels used to build and run `.engine` artifacts (FP32 or
+INT8) on NVIDIA hardware - the `tensorrt` package plus the
+`tensorrt-cuXX` / `tensorrt-cuXX-bindings` / `tensorrt-cuXX-libs` wheels -
+are proprietary NVIDIA software ("Proprietary" on PyPI). They are governed
+by the LICENSE AGREEMENT FOR NVIDIA SOFTWARE DEVELOPMENT KITS with its
+TensorRT supplement
+(https://docs.nvidia.com/deeplearning/tensorrt/latest/reference/sla.html),
+which licenses the SDK for developing applications only for use in systems
+with NVIDIA GPUs and permits redistribution of only the runtime .so/.dll
+files under its distribution requirements. The wheels are installed on
+demand into the Python environment (see the `[dev]` extra's
+`tensorrt>=10.0.0` entry) and are never bundled with, or redistributed by,
+iSpy. Review NVIDIA's terms before redistributing an environment that
+contains them, or a product image built around them.
+
 ## Ultralytics YOLO pretrained weights (optional download)
 _default_detect.pt and _default_pose.pt, when downloaded, are stock
 Ultralytics pretrained checkpoints obtained from
@@ -87,11 +102,12 @@ this repository and are licensed separately under AGPL-3.0 by Ultralytics,
 independent of iSpy's own PolyForm Noncommercial license. See
 https://github.com/ultralytics/ultralytics/blob/main/LICENSE.
 iSpy never imports Ultralytics code at runtime (see the subprocess
-isolation architecture in iSpy/boot/_convert_worker.py); Ultralytics
-weights and the optional `[optimizer]` build-time dependency are the only
-AGPL-touching pieces, and neither ships inside the PolyForm-licensed
-codebase. When the weights are downloaded on demand, a THIRD_PARTY_NOTICE.txt
-is written next to them in YoloModels/pytorch/.
+isolation architecture in iSpy/boot/_convert_worker.py);
+Ultralytics-related components are optional and are not intended to be
+part of the ordinary runtime inference installation, and neither the
+weights nor the optional `[optimizer]` build-time dependency ships inside
+the PolyForm-licensed codebase. At boot, a per-model license notice is
+written to YoloModels/LICENSE.txt (see iSpy/boot/default_models.py).
 
 ## iSpy fuel-detect default model (optional download)
 _default_v26_detect_for_fuel.pt is a checkpoint trained by the iSpy project

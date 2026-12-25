@@ -632,13 +632,30 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
             return None
         if p.exists():
             if self._target_format_cached() == "engine":
-                from iSpy.vision.optimizer import _engine_usable
+                from iSpy.vision.optimizer import (
+                    _engine_usable,
+                    _stored_engine_quantize,
+                )
 
                 if not _engine_usable(p):
                     self.logger.warning(
                         "Ignoring TensorRT engine %s - it is incompatible with "
                         "this runtime, failed validation, or was not validated.",
                         p,
+                    )
+                    return None
+                stored_quantize = _stored_engine_quantize(p)
+                if stored_quantize is None:
+                    # Legacy engines have no quantize flag; they predate the
+                    # INT8 path, so they are FP32.
+                    stored_quantize = False
+                if stored_quantize != bool(getattr(self, "quantize", False)):
+                    self.logger.info(
+                        "TensorRT engine %s was built with quantize=%s but "
+                        "quantize=%s is configured - rebuilding it.",
+                        p,
+                        stored_quantize,
+                        bool(getattr(self, "quantize", False)),
                     )
                     return None
             return p
@@ -1539,6 +1556,10 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
     def plot(self, frame):
         if frame is None:
             return None
+        if frame is getattr(self, "_last_frame", None):
+            # get_yolo_data() already annotated this exact frame; replotting
+            # would double-draw boxes/labels in the solo loop.
+            return frame
         result = getattr(self, "_last_result", None)
         if result is None:
             return frame

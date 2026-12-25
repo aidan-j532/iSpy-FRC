@@ -16,6 +16,25 @@ from iSpy.validations.bench_to_matplotlib import (
 )
 
 
+def _matplotlib_usable() -> bool:
+    # A package can exist yet fail to import (e.g. system matplotlib built
+    # against NumPy 1.x while this interpreter runs NumPy 2.x).
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):
+            import matplotlib
+
+            matplotlib.use("Agg")
+            import matplotlib.pyplot  # noqa: F401
+            from matplotlib.patches import Rectangle  # noqa: F401
+            from matplotlib.ticker import NullFormatter, ScalarFormatter  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+MATPLOTLIB_USABLE = _matplotlib_usable()
+
+
 def _row(**overrides):
     row = {
         "model": "yolov8n",
@@ -184,6 +203,9 @@ class RenderReportTests(unittest.TestCase):
         self.assertIn("platform", info)
         self.assertIn("python", info)
 
+    @unittest.skipUnless(
+        MATPLOTLIB_USABLE, "matplotlib is unavailable or incompatible with NumPy"
+    )
     def test_render_report_writes_png_with_all_sections(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "report.png"
@@ -195,6 +217,9 @@ class RenderReportTests(unittest.TestCase):
                 self.assertGreater(image.width, 1000)
                 self.assertGreater(image.height, 800)
 
+    @unittest.skipUnless(
+        MATPLOTLIB_USABLE, "matplotlib is unavailable or incompatible with NumPy"
+    )
     def test_render_report_supports_theme_sections_and_sort(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "dark.png"
@@ -213,6 +238,9 @@ class RenderReportTests(unittest.TestCase):
             with Image.open(path) as image:
                 self.assertEqual(image.format, "PNG")
 
+    @unittest.skipUnless(
+        MATPLOTLIB_USABLE, "matplotlib is unavailable or incompatible with NumPy"
+    )
     def test_render_report_handles_header_only_sections(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "header.png"
@@ -221,6 +249,9 @@ class RenderReportTests(unittest.TestCase):
             )
             self.assertTrue(path.exists())
 
+    @unittest.skipUnless(
+        MATPLOTLIB_USABLE, "matplotlib is unavailable or incompatible with NumPy"
+    )
     def test_render_report_handles_all_failed_runs(self):
         payload = _payload()
         payload["all"] = [
@@ -250,6 +281,9 @@ class RenderReportTests(unittest.TestCase):
 
 
 class BenchMainIntegrationTests(unittest.TestCase):
+    @unittest.skipUnless(
+        MATPLOTLIB_USABLE, "matplotlib is unavailable or incompatible with NumPy"
+    )
     def test_main_writes_json_and_png_with_plot_flags(self):
         result = _row()
         result.update(

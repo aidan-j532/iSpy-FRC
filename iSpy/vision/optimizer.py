@@ -125,6 +125,108 @@ def _model_supports_end2end(model: object) -> bool:
     model_impl = getattr(model, "model", None)
     return bool(getattr(model_impl, "end2end", False))
 
+
+def _one_to_one_capable(model: object) -> bool:
+    """True when the detect head has a native one-to-one (NMS-free) branch.
+
+    INT8 TensorRT export has to drop hardware NMS (nms=False) because
+    TensorRT 10.16 fails INT8 calibration when the NMS plugin is in the
+    graph - and only a one-to-one head produces a valid (N, 6) detection
+    output that way. Accepts a YOLO wrapper, a DetectionModel, or the head
+    module itself; all reach the head via ``.model`` / ``[-1]``.
+    """
+    candidates = [model]
+    impl = getattr(model, "model", None)
+    if impl is not None:
+        candidates.append(impl)
+        try:
+            candidates.append(impl[-1])
+        except Exception:
+            pass
+        seq = getattr(impl, "model", None)
+        if seq is not None:
+            candidates.append(seq)
+            try:
+                candidates.append(seq[-1])
+            except Exception:
+                pass
+    for cand in candidates:
+        if any(
+            getattr(cand, attr, None) is not None
+            for attr in ("one2one_cv2", "one2one_cv3")
+        ):
+            return True
+    for cand in candidates:
+        if bool(getattr(cand, "end2end", False)):
+            return True
+    return False
+
+
+def _check_engine_quantize_support(model: object, model_file) -> None:
+    """Raise when the model cannot be exported as an INT8 TensorRT engine."""
+    task = str(getattr(model, "task", None) or "detect").lower()
+    if task != "detect":
+        raise RuntimeError(
+            f"INT8 TensorRT engine export supports detect models only - "
+            f"{Path(model_file).name} is task {task!r}. Quantized engine "
+            "export for pose/segmentation is not validated; disable "
+            "quantize for this model."
+        )
+    if not _one_to_one_capable(model):
+        raise RuntimeError(
+            f"{Path(model_file).name} has no NMS-free one-to-one head, which "
+            "INT8 TensorRT export requires: TensorRT 10.16 fails INT8 "
+            "calibration when the NMS plugin is in the graph, so the "
+            "quantized export must drop NMS (nms=False), and only a "
+            "one-to-one head produces a valid (N, 6) output that way. "
+            "Disable quantize or use a dual-head (end2end-capable) model."
+        )
+
+
+_SHIM_MODULE_NAMES = (
+    "ultralytics",
+    "ultralytics.nn",
+    "ultralytics.nn.modules",
+    "ultralytics.nn.modules.conv",
+    "ultralytics.nn.modules.block",
+    "ultralytics.nn.modules.head",
+    "ultralytics.nn.tasks",
+)
+
+
+def _ensure_engine_quantize_supported(pt_file: str) -> None:
+    """Preflight INT8 engine support before any existing artifact is removed.
+
+    convert_model deletes the stale engine before rebuilding it; this check
+    runs first so a clear configuration error (e.g. quantize=true on a model
+    without a one-to-one head) never destroys a working FP32 engine.
+    """
+    from iSpy.vision.genericYolo import torch_load
+
+    try:
+        # Loading the .pt registers the dependency-free runtime shim in
+        # sys.modules, which would shadow the real Ultralytics package that
+        # _export_ultralytics imports later in this process. Save/restore the
+        # module table so preflight has no side effect on the export path.
+        saved_modules = {
+            name: sys.modules.get(name) for name in _SHIM_MODULE_NAMES
+        }
+        try:
+            ckpt = torch_load(Path(pt_file))
+        finally:
+            for name, module in saved_modules.items():
+                if module is None:
+                    sys.modules.pop(name, None)
+                else:
+                    sys.modules[name] = module
+    except Exception as exc:
+        raise RuntimeError(
+            f"Could not load {Path(pt_file).name} to check INT8 TensorRT "
+            f"export support: {exc}"
+        ) from exc
+    model = ckpt["model"] if isinstance(ckpt, dict) and "model" in ckpt else ckpt
+    _check_engine_quantize_support(model, pt_file)
+
 def _find_lite_wheel_dir() -> Path:
     pkg_dir = _PACKAGE_ROOT.parent / "rknn_wheels"
     if pkg_dir.exists():
@@ -586,8 +688,219 @@ def _ensure_export_deps() -> bool:
             return False
     return True
 
+
+def _qdq_exclude_node_names(graph) -> list:
+    """Node names to exclude from QDQ quantization.
+
+    Quantizes only Conv/Gemm/MatMul nodes outside the detect head module so
+    backbone/neck layers run in INT8 while the decode, TopK, and confidence
+    head stay float32. Keeping the whole head float32 preserves the
+    one-to-one (N, 6) output contract and avoids the confidence/recall drop
+    seen when head output layers were quantized.
+    """
+    keep_types = {"Conv", "Gemm", "MatMul"}
+    head_indices = [
+        int(match.group(1))
+        for node in graph.node
+        if (match := re.search(r"/model\.(\d+)/", node.name))
+    ]
+    head_prefix = f"/model.{max(head_indices)}/" if head_indices else None
+    exclude = []
+    for node in graph.node:
+        if node.op_type not in keep_types:
+            exclude.append(node.name)
+        elif head_prefix and head_prefix in node.name:
+            exclude.append(node.name)
+    return exclude
+
+
+def _int8_calib_files(data_yaml: str) -> list:
+    """Collect calibration image paths from a data.yaml's train/val dirs."""
+    import yaml
+
+    from iSpy.dataset.dataset import _find_images
+
+    base = Path(data_yaml).parent
+    with open(data_yaml) as fh:
+        cfg = yaml.safe_load(fh) or {}
+    seen: set[str] = set()
+    files: list[str] = []
+    for key in ("train", "val"):
+        d = cfg.get(key)
+        if not d:
+            continue
+        p = Path(d)
+        if not p.is_absolute():
+            p = base / p
+        if not p.is_dir():
+            continue
+        for f in _find_images(p):
+            s = str(f)
+            if s not in seen:
+                seen.add(s)
+                files.append(s)
+    return files
+
+
+def _int8_calib_image(path: str, size=640, pad_value=114) -> "np.ndarray":
+    """Load one calibration image as an RGB letterboxed NCHW float32 /255."""
+    import cv2
+    import numpy as np
+
+    img = cv2.imread(path)
+    if img is None:
+        raise RuntimeError(f"unreadable calibration image: {path}")
+    rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+    h, w = rgb.shape[:2]
+    scale = min(size / h, size / w)
+    nw, nh = int(w * scale), int(h * scale)
+    canvas = np.full((size, size, 3), pad_value, dtype=np.uint8)
+    top, left = (size - nh) // 2, (size - nw) // 2
+    canvas[top:top + nh, left:left + nw] = cv2.resize(
+        rgb, (nw, nh), interpolation=cv2.INTER_LINEAR
+    )
+    arr = np.transpose(canvas, (2, 0, 1))[None].astype(np.float32) / 255.0
+    return arr
+
+
+def _int8_cal_reader(
+    files: list, size: int = 640, pad_value: int = 114, input_name: str = "images"
+):
+    """Build an onnxruntime CalibrationDataReader over dataset image paths."""
+    from onnxruntime.quantization import CalibrationDataReader
+
+    class _Reader(CalibrationDataReader):
+        def __init__(self):
+            self.idx = 0
+
+        def get_next(self):
+            if self.idx >= len(files):
+                return None
+            arr = _int8_calib_image(files[self.idx], size, pad_value)
+            self.idx += 1
+            return {input_name: arr}
+
+        def rewind(self):
+            self.idx = 0
+
+    return _Reader()
+
+
+def _qdq_quantize_onnx(onnx_fp32: str, data_yaml: str, input_size=None) -> str:
+    """Quantize an FP32 ONNX to symmetric QDQ INT8.
+
+    Uses per-channel symmetric weights, per-tensor symmetric activations,
+    and real calibration images from data.yaml. Non-quantizable op types and
+    the detect head are excluded so the decode/output contract stays
+    float32. Returns the path to the QDQ ONNX file.
+    """
+    import onnx
+    from onnxruntime.quantization import (
+        quantize_static,
+        QuantFormat,
+        QuantType,
+    )
+
+    model = onnx.load(onnx_fp32)
+    graph = model.graph
+    exclude = _qdq_exclude_node_names(graph)
+    src = Path(onnx_fp32)
+    out_path = str(src.with_name(f"{src.stem}_qdq.onnx"))
+    files = _int8_calib_files(data_yaml)
+    if not files:
+        raise RuntimeError(f"No calibration images found for data.yaml {data_yaml}")
+    if isinstance(input_size, int):
+        calib_size = int(input_size)
+    elif input_size:
+        calib_size = int(input_size[0])
+    else:
+        calib_size = 640
+    input_name = graph.input[0].name if graph.input else "images"
+    try:
+        quantize_static(
+            onnx_fp32,
+            out_path,
+            _int8_cal_reader(files, calib_size, input_name=input_name),
+            quant_format=QuantFormat.QDQ,
+            activation_type=QuantType.QInt8,
+            weight_type=QuantType.QInt8,
+            per_channel=True,
+            nodes_to_exclude=exclude,
+            extra_options={
+                "ActivationSymmetric": True,
+                "WeightSymmetric": True,
+                "QuantizeBias": False,
+            },
+        )
+    except Exception:
+        if Path(out_path).exists():
+            _remove_path_for_cleanup(out_path)
+        raise
+    return out_path
+
+
+def _export_ultralytics_fp32_onnx(
+    model, model_file, input_size, output_dir
+) -> str:
+    """Export a fresh NMS-free FP32 ONNX into ``output_dir``.
+
+    The source .pt may have a stale sibling .onnx (for example an older
+    nms=True export with an embedded NonMaxSuppression plugin). Always
+    export into a temporary directory with ``nms=False`` so INT8 runs use
+    the NMS-free one-to-one output contract without touching the sibling.
+    """
+    out_dir = Path(output_dir).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    temp_pt = str(out_dir / Path(model_file).name)
+    impl = getattr(model, "model", None)
+    if impl is None:
+        raise RuntimeError(
+            "Cannot redirect FP32 ONNX export to a temporary directory: "
+            "model has no inner module carrying pt_path."
+        )
+    had_pt_path = hasattr(impl, "pt_path")
+    previous_pt_path = getattr(impl, "pt_path", None)
+    try:
+        impl.pt_path = temp_pt
+    except Exception as exc:
+        raise RuntimeError(
+            "Cannot redirect FP32 ONNX export to a temporary directory: "
+            f"{exc}"
+        ) from exc
+    try:
+        with _silence_third_party():
+            exported = model.export(
+                format="onnx",
+                imgsz=input_size,
+                simplify=True,
+                opset=17,
+                dynamic=False,
+                nms=False,
+            )
+    finally:
+        if had_pt_path:
+            impl.pt_path = previous_pt_path
+        else:
+            try:
+                del impl.pt_path
+            except Exception:
+                pass
+    if exported is None:
+        raise RuntimeError("FP32 ONNX export produced no output path")
+    exported_path = Path(exported).resolve()
+    if exported_path.parent != out_dir:
+        raise RuntimeError(
+            f"FP32 ONNX export escaped temporary directory: {exported_path}"
+        )
+    if not exported_path.is_file():
+        raise RuntimeError(
+            f"FP32 ONNX export did not produce {exported_path.name}"
+        )
+    return str(exported_path)
+
+
 def _export_ultralytics(
-    model_file, target_format, input_size, data_yaml=None, device=0
+    model_file, target_format, input_size, data_yaml=None, device=0, quantize=False
 ):
     try:
         import ultralytics  # optional dev-only dependency (AGPL) - build-time only
@@ -643,15 +956,76 @@ def _export_ultralytics(
         )
 
     if target_format == "engine":
-        # Hard-wired to the FP32 hardware-NMS contract: dataset-aware int8 /
-        # ModelOpt export drops nms=True (raw output) while the sidecar/runtime
-        # expect (N, 6) hardware-NMS detections.
-        if data_yaml:
-            logger.warning(
-                "TensorRT engine export uses FP32 hardware-NMS (nms=True) and "
-                "ignores int8/calibration dataset settings (%s).",
-                data_yaml,
-            )
+        if quantize:
+            # INT8 TensorRT export using explicit QDQ quantization.
+            # The implicit-calibration path (model.export with quantize=8, data=yaml)
+            # is broken on this model/TRT (see _convert_engine_int8); instead:
+            #   1. Export a fresh NMS-free FP32 ONNX (nms=False contract:
+            #      one-to-one TopK decode output, (1, N, 6)).
+            #   2. Quantize to symmetric QDQ INT8 with per-channel weights
+            #      and the detect head excluded (head/decode stay float32).
+            #   3. Build the TRT engine from the QDQ ONNX (onnx2engine skips
+            #      calibration when QDQ ranges are baked in).
+            #   4. Return the engine path; convert_model writes the sidecar
+            #      and runs the quality validation gate.
+            _check_engine_quantize_support(model, model_file)
+            if not data_yaml:
+                raise RuntimeError(
+                    "INT8 TensorRT export needs a calibration dataset, but "
+                    "none was resolved. Add real images to "
+                    "QuantizeDataset/default/valid, set "
+                    "vision_model.quantization_dataset, or disable quantize."
+                )
+
+            with tempfile.TemporaryDirectory(prefix="ispy_int8_") as tmp_dir:
+                onnx_fp32 = _export_ultralytics_fp32_onnx(
+                    model, model_file, input_size, tmp_dir
+                )
+                onnx_qdq = None
+                try:
+                    onnx_qdq = _qdq_quantize_onnx(onnx_fp32, data_yaml, input_size)
+                    engine_out = _desired_output_path(Path(model_file), "engine")
+                    # Resolve the static input shape (batch, channel, h, w).
+                    if isinstance(input_size, int):
+                        in_h = in_w = int(input_size)
+                    else:
+                        in_h = int(input_size[0]) if len(input_size) > 0 else 640
+                        in_w = int(input_size[1]) if len(input_size) > 1 else 640
+                    from ultralytics.utils.export.engine import onnx2engine
+
+                    onnx2engine(
+                        str(onnx_qdq),
+                        str(engine_out),
+                        workspace=None,
+                        quantize=8,
+                        dynamic=False,
+                        shape=(1, 3, in_h, in_w),
+                        dataset=None,
+                        metadata=None,
+                        verbose=False,
+                    )
+                except Exception:
+                    if onnx_qdq:
+                        _remove_path_for_cleanup(onnx_qdq)
+                    raise
+
+                # TemporaryDirectory cleans up the fresh FP32 ONNX and QDQ
+                # files when the block exits; a repo sibling ONNX is untouched.
+                _remove_path_for_cleanup(onnx_qdq)
+
+            logger.info("INT8 TensorRT engine with QDQ quantization built: %s", engine_out)
+            return str(engine_out)
+
+        else:
+            # Hard-wired to the FP32 hardware-NMS contract (default path):
+            # dataset-aware int8 / ModelOpt export drops nms=True (raw output)
+            # while the sidecar/runtime expect (N, 6) hardware-NMS detections.
+            if data_yaml:
+                logger.warning(
+                    "TensorRT engine export uses FP32 hardware-NMS (nms=True) "
+                    "and ignores int8/calibration dataset settings (%s).",
+                    data_yaml,
+                )
         logger.info("Exporting %s -> engine with kwargs: %s", model_file, kwargs)
         with _silence_third_party():
             return model.export(**kwargs)
@@ -924,6 +1298,25 @@ def _engine_usable(path: Path) -> bool:
     return True
 
 
+def _stored_engine_quantize(path: Path) -> bool | None:
+    """Read the quantize provenance from an engine sidecar.
+
+    Returns True/False when recorded; None when the sidecar has no flag
+    (legacy FP32 engines predate the INT8 path).
+    """
+    from iSpy.vision.metadata import read_metadata
+
+    try:
+        meta = read_metadata(path) or {}
+    except Exception:
+        return None
+    stored = meta.get("quantize")
+    if stored is None:
+        quantization = meta.get("quantization")
+        stored = (quantization != "none") if quantization is not None else None
+    return bool(stored) if stored is not None else None
+
+
 def _remove_engine_artifact(path: Path) -> None:
     """Remove an engine and its sidecar metadata so it can't be reused."""
     try:
@@ -982,7 +1375,10 @@ def existing_artifact_for(
 
 from pathlib import Path
 
-def _remove_path_for_cleanup(path: Path) -> None:
+def _remove_path_for_cleanup(path) -> None:
+    from pathlib import Path as _P
+
+    path = _P(path)
     if not path.exists():
         return
     if path.is_dir():
@@ -1831,8 +2227,19 @@ def convert_model(
                 return str(desired)
         elif target_format == "engine":
             if desired.exists() and _engine_usable(desired):
-                logger.info("Cached engine model found: %s", desired)
-                return str(desired)
+                stored_quantize = _stored_engine_quantize(desired)
+                if stored_quantize is None:
+                    stored_quantize = False
+                if stored_quantize == bool(quantize):
+                    logger.info("Cached engine model found: %s", desired)
+                    return str(desired)
+                logger.info(
+                    "Cached TensorRT engine %s has quantize=%s but %s was "
+                    "requested - rebuilding it.",
+                    desired,
+                    stored_quantize,
+                    bool(quantize),
+                )
             elif desired.exists():
                 logger.warning(
                     "Cached TensorRT engine %s is incompatible, unvalidated, or "
@@ -1896,6 +2303,17 @@ def convert_model(
                 target_format,
             )
             return model_file
+        if target_format == "engine" and quantize:
+            # Preflight before removing a stale engine so a configuration
+            # error never destroys a working FP32 artifact.
+            _ensure_engine_quantize_supported(model_file)
+            if not data_yaml or not _int8_calib_files(data_yaml):
+                raise RuntimeError(
+                    "INT8 TensorRT export needs a calibration dataset with "
+                    "real images, but none was found. Add images to "
+                    "QuantizeDataset/default/valid, set "
+                    "vision_model.quantization_dataset, or disable quantize."
+                )
         if target_format == "engine":
             stale_engine = _desired_output_path(pt_path, "engine")
             if stale_engine.exists():
@@ -1905,7 +2323,9 @@ def convert_model(
                     stale_engine,
                 )
                 _remove_engine_artifact(stale_engine)
-        result = _export_ultralytics(model_file, target_format, input_size, data_yaml)
+        result = _export_ultralytics(
+            model_file, target_format, input_size, data_yaml, quantize=quantize
+        )
     except AttributeError as e:
         if "EXPLICIT_BATCH" in str(e):
             logger.error(
@@ -1990,6 +2410,7 @@ def convert_model(
                     )
 
                     format_meta.update(engine_runtime_metadata(engine_diagnostics))
+                    format_meta["quantize"] = bool(quantize)
                     format_meta["validation_verdict"] = "PENDING"
                 write_metadata(meta_path, format_meta)
                 metadata_written = True
@@ -2180,13 +2601,26 @@ def _cached_converter_artifact(
     if target_format == "engine":
         # Verify cached engines against this runtime and recorded quality
         # validation before treating them as up to date.
-        if desired.exists() and not _engine_usable(desired):
-            logger.warning(
-                "Ignoring cached TensorRT engine %s - it is incompatible with "
-                "this runtime, failed validation, or was never validated.",
-                desired,
-            )
-            return None
+        if desired.exists():
+            if not _engine_usable(desired):
+                logger.warning(
+                    "Ignoring cached TensorRT engine %s - it is incompatible with "
+                    "this runtime, failed validation, or was never validated.",
+                    desired,
+                )
+                return None
+            stored_quantize = _stored_engine_quantize(desired)
+            if stored_quantize is None:
+                stored_quantize = False
+            if stored_quantize != bool(quantize):
+                logger.info(
+                    "Cached TensorRT engine %s has quantize=%s but %s was "
+                    "requested - rebuilding it.",
+                    desired,
+                    stored_quantize,
+                    bool(quantize),
+                )
+                return None
     if target_format == "tflite":
         artifact = _find_tflite_artifact(desired)
     else:

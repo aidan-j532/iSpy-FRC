@@ -227,7 +227,9 @@ class OptimizableModelPipeline:
                 "quantization": True,
                 "gated_by": "quantize",
                 "help": "Optional folder of uploaded calibration images used "
-                "for quantization. Leave empty to generate synthetic ones.",
+                "for quantization. Leave empty to use the built-in default "
+                "dataset (real uploaded images when available, synthetic "
+                "otherwise).",
             },
         }
         if input_size_default is not None:

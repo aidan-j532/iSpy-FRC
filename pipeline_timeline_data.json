@@ -1,0 +1,224 @@
+{
+  "measured_stages": {
+    "jpeg_decode": {
+      "avg": 2.455,
+      "median": 2.401,
+      "p95": 3.798,
+      "min": 1.621,
+      "max": 4.03
+    },
+    "preprocess_letterbox": {
+      "avg": 4.065,
+      "median": 3.828,
+      "p95": 5.772,
+      "min": 2.724,
+      "max": 9.757
+    },
+    "h2d_copy_pageable": {
+      "avg": 0.635,
+      "median": 0.625,
+      "p95": 0.704,
+      "min": 0.58,
+      "max": 0.778
+    },
+    "h2d_copy_pinned": {
+      "avg": 0.243,
+      "median": 0.237,
+      "p95": 0.258,
+      "min": 0.227,
+      "max": 0.947
+    },
+    "trt_int8_inference": {
+      "avg": 4.893,
+      "median": 4.457,
+      "p95": 8.032,
+      "min": 4.36,
+      "max": 8.179
+    },
+    "d2h_copy_output": {
+      "avg": 0.061,
+      "median": 0.047,
+      "p95": 0.081,
+      "min": 0.043,
+      "max": 1.333
+    },
+    "nms_parse": {
+      "avg": 0.02,
+      "median": 0.02,
+      "p95": 0.022,
+      "min": 0.019,
+      "max": 0.05
+    },
+    "mjpeg_encode_q60": {
+      "avg": 2.55,
+      "median": 2.564,
+      "p95": 3.485,
+      "min": 1.66,
+      "max": 4.638
+    },
+    "end_to_end_chain": {
+      "avg": 16.345,
+      "median": 15.972,
+      "p95": 19.784,
+      "min": 13.631,
+      "max": 22.538
+    },
+    "loop_overhead": {
+      "avg_ms": 1.666,
+      "note": "derived: e2e 16.345 - stage sum 14.679"
+    }
+  },
+  "totals": {
+    "gpu_ceiling_fps": 204.4,
+    "e2e_chain_ms": 16.345,
+    "e2e_chain_fps": 61.2,
+    "ispy_predict_ms": 13.3,
+    "ispy_predict_fps": 75.1,
+    "live_fps": 7.7,
+    "live_ms": 129.9,
+    "live_overhead_ms": 113.525,
+    "live_overhead_pct_of_live_loop": 87.4,
+    "inference_share_of_e2e_pct": 29.9
+  },
+  "stage_share_of_e2e": [
+    {
+      "stage": "inference",
+      "ms": 4.893,
+      "pct": 29.9
+    },
+    {
+      "stage": "preprocess",
+      "ms": 4.065,
+      "pct": 24.9
+    },
+    {
+      "stage": "mjpeg",
+      "ms": 2.55,
+      "pct": 15.6
+    },
+    {
+      "stage": "decode",
+      "ms": 2.455,
+      "pct": 15.0
+    },
+    {
+      "stage": "loop",
+      "ms": 1.666,
+      "pct": 10.2
+    },
+    {
+      "stage": "h2d",
+      "ms": 0.635,
+      "pct": 3.9
+    },
+    {
+      "stage": "d2h",
+      "ms": 0.061,
+      "pct": 0.4
+    },
+    {
+      "stage": "nms_parse",
+      "ms": 0.02,
+      "pct": 0.1
+    }
+  ],
+  "fps_staircase": [
+    {
+      "label": "Raw TRT INT8 only",
+      "adds_ms": 4.893,
+      "cum_ms": 4.893,
+      "fps": 204.4
+    },
+    {
+      "label": "+ JPEG decode",
+      "adds_ms": 2.455,
+      "cum_ms": 7.348,
+      "fps": 136.1
+    },
+    {
+      "label": "+ preprocessing",
+      "adds_ms": 4.065,
+      "cum_ms": 11.413,
+      "fps": 87.6
+    },
+    {
+      "label": "+ H2D copy",
+      "adds_ms": 0.635,
+      "cum_ms": 12.048,
+      "fps": 83.0
+    },
+    {
+      "label": "+ D2H copy",
+      "adds_ms": 0.061,
+      "cum_ms": 12.109,
+      "fps": 82.6
+    },
+    {
+      "label": "+ NMS parse",
+      "adds_ms": 0.02,
+      "cum_ms": 12.129,
+      "fps": 82.4
+    },
+    {
+      "label": "+ MJPEG preview",
+      "adds_ms": 2.55,
+      "cum_ms": 14.679,
+      "fps": 68.1
+    },
+    {
+      "label": "+ loop overhead",
+      "adds_ms": 1.666,
+      "cum_ms": 16.345,
+      "fps": 61.2
+    },
+    {
+      "label": "+ LIVE overhead (unmeasured)",
+      "adds_ms": 113.525,
+      "cum_ms": 129.87,
+      "fps": 7.7
+    }
+  ],
+  "timeline_sim": {
+    "frames": 200,
+    "raw_avg_ms": 4.88,
+    "raw_median_ms": 4.59,
+    "raw_p95_ms": 7.52,
+    "e2e_avg_ms": 16.46,
+    "e2e_p95_ms": 19.46
+  },
+  "key_findings": [
+    "GPU ceiling: 204.4 FPS (4.89 ms) \u2014 the 200 FPS target is already met by raw inference.",
+    "Full measured chain: 16.34 ms \u2192 61.2 FPS; inference is only 30% of it.",
+    "NMS parse is 0.02 ms \u2014 the old 1.5 ms estimate was 75x too high; parsing is NOT a bottleneck.",
+    "Biggest CPU stages: preprocess 4.07 ms (25%), MJPEG encode 2.55 ms (16%), JPEG decode 2.46 ms (15%).",
+    "Live loop: 7.7 FPS = 129.9 ms/frame; 113.6 ms (87.4%) is overhead OUTSIDE this measured chain (camera acquisition, threading, web/UI) \u2014 that is the real profiling target.",
+    "Pinned-memory H2D (0.243 ms vs 0.635 ms pageable) saves 0.39 ms/frame (~2.4% of e2e).",
+    "The 'FP32 engine' is a mislabeled Ultralytics .pt file \u2014 no FP32 TensorRT engine exists; the 58.6 FPS baseline was the PyTorch path."
+  ],
+  "ranked_optimizations": [
+    {
+      "action": "Instrument the live loop (113.6 ms/frame, 87% of live time)",
+      "expected_gain": "up to +35 FPS if overhead halves",
+      "how": "time camera read, thread handoffs, web/SSE, and rendering separately; check cap.get(cv2.CAP_PROP_FPS) \u2014 a ~8 FPS camera source alone explains 7.7 FPS",
+      "risk": "profiling only, no behavior change"
+    },
+    {
+      "action": "Disable MJPEG preview (mjpeg_fps: 0) when not watching",
+      "expected_gain": "-2.55 ms/frame \u2192 e2e 61.2 \u2192 71.9 FPS measured",
+      "how": "config change",
+      "risk": "none"
+    },
+    {
+      "action": "Pinned host memory for the input buffer",
+      "expected_gain": "-0.39 ms/frame",
+      "how": "small code change in engine input binding",
+      "risk": "low"
+    },
+    {
+      "action": "GPU-side preprocessing (CUDA resize/normalize)",
+      "expected_gain": "up to -4 ms/frame if the 4.07 ms CPU preprocess moves to idle GPU time",
+      "how": "code change; needs accuracy verification",
+      "risk": "medium"
+    }
+  ]
+}

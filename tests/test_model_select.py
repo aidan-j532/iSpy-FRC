@@ -312,6 +312,86 @@ class OptimizedActiveTests(unittest.TestCase):
         self.assertFalse(cam.quantize)
 
 
+class EngineQuantizeActiveTests(unittest.TestCase):
+    """Engine activation respects the sidecar quantize provenance."""
+
+    _PT = "YoloModels/pytorch/_boot_test_engine.pt"
+    _ENGINE = "YoloModels/engine/_boot_test_engine.engine"
+    _SIDECAR = "YoloModels/engine/_boot_test_engine_metadata.yaml"
+
+    def setUp(self):
+        (_REPO / "YoloModels" / "pytorch").mkdir(parents=True, exist_ok=True)
+        (_REPO / "YoloModels" / "engine").mkdir(parents=True, exist_ok=True)
+        (_REPO / self._PT).write_bytes(b"fake pt")
+        (_REPO / self._ENGINE).write_bytes(b"fake engine")
+
+    def tearDown(self):
+        for rel in (self._PT, self._ENGINE, self._SIDECAR):
+            f = _REPO / rel
+            if f.exists():
+                f.unlink()
+        for d in ("engine", "pytorch"):
+            dd = _REPO / "YoloModels" / d
+            if dd.exists() and not any(dd.iterdir()):
+                dd.rmdir()
+
+    def _cam(self, quantize):
+        cam_cfg = iSpyCameraConfig(
+            {
+                "name": "cam",
+                "source": 0,
+                "pipeline": {
+                    "name": "object_detection",
+                    "settings": {
+                        "vision_model": {
+                            "file_path": str(_REPO / self._ENGINE),
+                            "source_pt": str(_REPO / self._PT),
+                        }
+                    },
+                },
+                "calibration": {
+                    "distance": 1.0,
+                    "game_piece_size": 1.0,
+                    "size": 100,
+                    "fov": 90,
+                },
+            }
+        )
+        cam = ObjectDetectionPipeline.__new__(ObjectDetectionPipeline)
+        cam.config = cam_cfg
+        cam.model = SimpleNamespace(model_type="engine")
+        cam.yolo_model_file = str(_REPO / self._ENGINE)
+        cam._requested_format = "engine"
+        cam._target_format = "engine"
+        cam.quantize = quantize
+        cam.logger = logging.getLogger("test")
+        return cam
+
+    def _write_engine_sidecar(self, meta):
+        from iSpy.vision.metadata import write_metadata
+
+        write_metadata(_REPO / self._SIDECAR, meta)
+
+    def test_quantize_mismatch_disables_active_engine(self):
+        self._write_engine_sidecar({"quantize": True, "quantization": "none"})
+        cam = self._cam(quantize=False)
+        with mock.patch("iSpy.vision.optimizer._engine_usable", return_value=True):
+            self.assertFalse(cam._optimized_active())
+            self.assertIsNone(cam._optimized_artifact_path())
+
+    def test_matching_quantize_keeps_engine_active(self):
+        self._write_engine_sidecar({"quantize": True, "quantization": "none"})
+        cam = self._cam(quantize=True)
+        with mock.patch("iSpy.vision.optimizer._engine_usable", return_value=True):
+            self.assertTrue(cam._optimized_active())
+
+    def test_legacy_fp32_engine_stays_active_without_quantize(self):
+        self._write_engine_sidecar({"quantization": "none"})
+        cam = self._cam(quantize=False)
+        with mock.patch("iSpy.vision.optimizer._engine_usable", return_value=True):
+            self.assertTrue(cam._optimized_active())
+
+
 @unittest.skipUnless(_HAS_TORCH, "torch is not installed")
 class BootLoadTests(unittest.TestCase):
     _PT = "YoloModels/pytorch/_boot_test_pose.pt"

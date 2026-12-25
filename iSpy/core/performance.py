@@ -45,7 +45,7 @@ class Profile:
     rollback_recorder: bool
     # minimum rollback frame stride (1 = keep the configured stride)
     rollback_downsample_min: int
-    # print the live "FPS:" line on the console
+    # print the live console FPS/status line
     fps_console_print: bool
     # only build the 3D viewer's per-tick object snapshot while its page polls
     viewer3d_open_only: bool
@@ -67,7 +67,7 @@ PROFILES: dict[int, Profile] = {
         mjpeg_fps=20,
         mjpeg_quality=70,
         mjpeg_max_width=None,
-        system_metrics_cache_s=0,
+        system_metrics_cache_s=1,
         annotate_only_when_watched=False,
         rollback_recorder=True,
         rollback_downsample_min=1,
@@ -151,7 +151,7 @@ PROFILES: dict[int, Profile] = {
         annotate_only_when_watched=True,
         rollback_recorder=False,
         rollback_downsample_min=4,
-        fps_console_print=False,
+        fps_console_print=True,
         viewer3d_open_only=True,
     ),
 }

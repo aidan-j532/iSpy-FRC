@@ -1783,6 +1783,31 @@ class DashboardModuleTests(unittest.TestCase):
         with mock.patch("shutil.which", return_value=None):
             self.assertIsNone(mod._read_hardware_load("gpu"))
 
+    def test_full_features_system_metrics_are_cached_with_bounded_staleness(self):
+        from iSpy.core import performance
+
+        mod = self._make()
+        calls = []
+
+        def fake_collect():
+            calls.append(1)
+            return {"cpu_percent": len(calls)}
+
+        mod._collect_system_metrics = fake_collect
+        previous_level = performance.get_level()
+        try:
+            performance.set_level_for_run(4)
+            self.assertEqual(mod._get_system_metrics()["cpu_percent"], 1)
+            self.assertEqual(mod._get_system_metrics()["cpu_percent"], 1)
+            self.assertEqual(len(calls), 1)
+
+            cached_at, cached = mod._system_cache
+            mod._system_cache = (cached_at - 2.0, cached)
+            self.assertEqual(mod._get_system_metrics()["cpu_percent"], 2)
+            self.assertEqual(len(calls), 2)
+        finally:
+            performance.set_level_for_run(previous_level)
+
 
 class ExampleAddonTests(unittest.TestCase):
     def test_example_tracker_counts_updates(self):

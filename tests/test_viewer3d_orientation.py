@@ -18,6 +18,7 @@ solution there - that ambiguity is inherent to monocular PnP, not the viewer.
 
 import json
 import math
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -152,6 +153,8 @@ class Viewer3dOrientationTests(unittest.TestCase):
     def setUp(self):
         if not ROBOTPOSE.exists():
             self.skipTest("robotpose.js missing")
+        if shutil.which("node") is None:
+            self.skipTest("Node.js is not installed")
         global R_TILT
         # kept tilted enough for a monocular square to observe (no pure normal spin)
         R_TILT = rot_x(0.24) @ rot_z(0.9) @ R_FRONT
