@@ -627,6 +627,18 @@ def _apply_metadata_to_config(sidecar: dict, model_config: dict) -> dict:
         "input.normalize",
         "input.letterbox",
     ]
+    # Pose keypoint shape is model-determined: the sidecar's kpt_shape must
+    # override an incorrect user config (e.g. user says 5 keypoints but the
+    # model has 17). Only present in from_sidecar when task == "pose", so
+    # this is safe for non-pose models.
+    if sidecar.get("task") == "pose" and "kpt_shape" in sidecar:
+        AUTHORITATIVE.extend(
+            [
+                "output.num_keypoints",
+                "output.keypoint_dims",
+                "output.keypoint_scores_are_logits",
+            ]
+        )
     for field_path in AUTHORITATIVE:
         val = _get_dotpath(from_sidecar, field_path)
         if val is not None:

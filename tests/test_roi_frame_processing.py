@@ -198,6 +198,57 @@ class MetadataInputSizeTests(unittest.TestCase):
             self.assertEqual(filled["input_size"], [416, 416])
 
 
+class MetadataAuthorityTests(unittest.TestCase):
+    """Phase 1: model sidecar task/kpt_shape are authoritative over user config."""
+
+    def _write_pose_model_with_sidecar(self, tmp, task, kpt_shape=None):
+        model_path = Path(tmp) / "fake_pose_model.engine"
+        model_path.write_bytes(b"\x00" * 4096)
+        lines = [f"task: {task}", "nc: 1", "input_size: [640, 640]"]
+        if kpt_shape is not None:
+            lines.append(f"kpt_shape: [{kpt_shape[0]}, {kpt_shape[1]}]")
+        sidecar = Path(tmp) / "fake_pose_model_metadata.yaml"
+        sidecar.write_text("\n".join(lines))
+        return model_path
+
+    def test_sidecar_task_overrides_config(self):
+        with TemporaryDirectory() as tmp:
+            model_path = self._write_pose_model_with_sidecar(tmp, "pose")
+            filled = fill_missing_config(
+                {
+                    "file_path": str(model_path),
+                    "task": "detect",  # wrong value in user config
+                }
+            )
+            self.assertEqual(filled["task"], "pose")
+
+    def test_sidecar_kpt_shape_overrides_config(self):
+        with TemporaryDirectory() as tmp:
+            model_path = self._write_pose_model_with_sidecar(tmp, "pose", (17, 3))
+            filled = fill_missing_config(
+                {
+                    "file_path": str(model_path),
+                    "task": "pose",
+                    "output": {
+                        "num_keypoints": 5,  # wrong user value
+                        "keypoint_dims": 2,  # wrong user value
+                    },
+                }
+            )
+            self.assertEqual(filled["output"]["num_keypoints"], 17)
+            self.assertEqual(filled["output"]["keypoint_dims"], 3)
+
+    def test_detect_model_does_not_get_kpt_fields_forced(self):
+        with TemporaryDirectory() as tmp:
+            model_path = self._write_pose_model_with_sidecar(tmp, "detect")
+            filled = fill_missing_config(
+                {"file_path": str(model_path), "task": "detect"}
+            )
+            out = filled.get("output", {})
+            self.assertNotIn("num_keypoints", out)
+            self.assertNotIn("keypoint_dims", out)
+
+
 class _FakeProfileEngine:
     """Minimal TensorRT engine double for dynamic-profile resolution."""
 
