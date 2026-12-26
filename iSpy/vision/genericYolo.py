@@ -635,6 +635,11 @@ class GenericYolo:
         self.input = cfg.get("input")
         self._preprocess_bufs: list[np.ndarray | None] = [None, None]
         self._preprocess_buf_idx = 0
+        # Pinned (page-locked) CPU buffers for engine model input. Preprocess
+        # writes directly into these so host-to-device copies can use non-blocking
+        # transfers without a CPU staging memcpy (see engine_utils.bind_engine_io).
+        self._engine_pinned_bufs: list[torch.Tensor | None] = [None, None]
+        self._engine_pinned_idx = 0
 
         # TensorRT async inference bookkeeping (engine models only).
         # _engine_stage_async launches H2D + kernel on the engine stream without
@@ -1599,6 +1604,10 @@ class GenericYolo:
         return np.empty(shape, dtype=buf_dtype)
 
     def _preprocess_frame(self, frame: np.ndarray) -> np.ndarray:
+        # Engine models write directly into pinned CPU memory so host-to-device
+        # transfers can use non-blocking copies without a staging memcpy.
+        if self.model_type == "engine":
+            return self._preprocess_frame_engine(frame)
         inp = self.input
         target_w, target_h = self.input_size
         img_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
@@ -1630,6 +1639,51 @@ class GenericYolo:
         if tensor.dtype != np.uint8:
             return np.clip(tensor, 0, 255).astype(np.uint8)
         return tensor
+
+    def _next_engine_pinned_buffer(self):  # -> torch.Tensor
+        """Return a pinned (page-locked) CPU tensor for engine input.
+
+        Alternates between two buffers so preprocess of frame N+1 can write
+        while the GPU is still consuming frame N.
+        """
+        import torch
+
+        idx = self._engine_pinned_idx
+        self._engine_pinned_idx = 1 - idx
+        if self._engine_pinned_bufs[idx] is None:
+            shape = (1, 3, self.input_size[1], self.input_size[0])
+            self._engine_pinned_bufs[idx] = torch.empty(
+                shape, dtype=torch.float32, pin_memory=True
+            )
+        return self._engine_pinned_bufs[idx]
+
+    def _preprocess_frame_engine(self, frame: np.ndarray) -> np.ndarray:
+        """Preprocess directly into pinned CPU memory for TensorRT engine input.
+
+        Writes the letterboxed/normalized float32 NCHW tensor into a pinned
+        buffer so ``bind_engine_io`` can issue a non-blocking host-to-device
+        copy without a CPU staging memcpy.
+        """
+        inp = self.input
+        target_w, target_h = self.input_size
+        img_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+
+        buf = self._next_engine_pinned_buffer()
+        np_buf = buf.numpy()  # (1, 3, H, W) float32, backed by pinned memory
+        pad_value = int(inp["pad_value"])
+
+        if inp["letterbox"]:
+            nhwc = np.empty((target_h, target_w, 3), dtype=np.uint8)
+            self._letterbox_into(img_rgb, nhwc, self.input_size, pad_value)
+            np_buf[0] = np.transpose(nhwc, (2, 0, 1)).astype(np.float32)
+        else:
+            resized = cv2.resize(img_rgb, (target_w, target_h))
+            np_buf[0] = np.transpose(resized, (2, 0, 1)).astype(np.float32)
+
+        if inp["normalize"]:
+            np_buf[0] /= float(inp["scale"])
+
+        return np_buf  # numpy view of pinned memory; torch.from_numpy().is_pinned()
 
     def predict(self, frame_or_frames, orig_shape=None) -> "Results | list[Results]":
         is_list = isinstance(frame_or_frames, list)

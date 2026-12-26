@@ -315,7 +315,16 @@ def bind_engine_io(
                         array.shape, dtype=torch_dtype, device=cuda_device
                     )
                     buffers[name] = buffer
-                buffer.copy_(torch.from_numpy(array).to(device=cuda_device))
+                # Pinned (page-locked) CPU memory enables faster, non-blocking
+                # host-to-device transfers. Detect pinned sources via
+                # torch.from_numpy(...).is_pinned() and use non_blocking copies
+                # so the GPU can overlap the H2D with other stream work.
+                torch_cpu = torch.from_numpy(array)
+                use_non_blocking = torch_cpu.is_pinned()
+                torch_cuda = torch_cpu.to(
+                    device=cuda_device, non_blocking=use_non_blocking
+                )
+                buffer.copy_(torch_cuda, non_blocking=use_non_blocking)
                 if not context.set_input_shape(name, array.shape):
                     raise RuntimeError(
                         f"TensorRT rejected input shape {array.shape} for "
