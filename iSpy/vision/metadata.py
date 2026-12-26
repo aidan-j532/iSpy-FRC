@@ -6,6 +6,10 @@ METADATA_SCHEMA = {
     "nc": int,
     "names": dict,
     "input_size": list,
+    # Compiled artifact batch capacity (engine sidecars). Omitted on .pt
+    # source sidecars because PyTorch/TPU support dynamic runtime batching and
+    # checkpoint train_args["batch"] is the training batch size, not inference.
+    "batch_size": int,
     "kpt_shape": list,
     "output_format": str,
     "output_layout": str,

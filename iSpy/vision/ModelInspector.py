@@ -600,6 +600,16 @@ def _apply_metadata_to_config(sidecar: dict, model_config: dict) -> dict:
         from_sidecar["output"]["num_keypoints"] = ks[0]
         from_sidecar["output"]["keypoint_dims"] = ks[1]
         from_sidecar["output"]["keypoint_scores_are_logits"] = False
+    if sidecar.get("batch_size") is not None:
+        try:
+            sidecar_batch = int(sidecar["batch_size"])
+        except (TypeError, ValueError):
+            sidecar_batch = 0
+        if sidecar_batch >= 1:
+            # Deliberately NOT in AUTHORITATIVE: fills batch_size when the
+            # user omitted it, while keeping an explicit higher request intact
+            # so pipeline startup can warn and fall back to serial inference.
+            from_sidecar["batch_size"] = sidecar_batch
 
     result = _deep_merge_missing(from_sidecar, model_config)
 
@@ -631,6 +641,13 @@ def _flatten_config_to_metadata(cfg: dict) -> dict:
         meta["nc"] = int(cfg.get("num_classes"))
     if cfg.get("input_size"):
         meta["input_size"] = list(cfg.get("input_size"))
+    if cfg.get("batch_size") is not None:
+        try:
+            batch_size = int(cfg.get("batch_size"))
+        except (TypeError, ValueError):
+            batch_size = 0
+        if batch_size >= 1:
+            meta["batch_size"] = batch_size
 
     out = cfg.get("output", {})
     if out:

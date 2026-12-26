@@ -123,6 +123,26 @@ class ConfigValidationTests(SettingsApiTestCase):
                     )
                     self.assertEqual(self.config.config, before)
                     self.assertEqual(self.path.read_bytes(), on_disk)
+        # batch_size shares one field path for two invalid values; check both
+        # values produce a "must be at least 1" problem on that path.
+        for bad_batch in (0, -1):
+            data = self.edited(*self.CAM, "pipeline", "settings", "batch_size", bad_batch)
+            for url, body in (
+                ("/api/settings", {"config": data}),
+                ("/api/settings/import", data),
+            ):
+                with self.subTest(batch_size=bad_batch, url=url):
+                    response = self.client.post(url, json=body)
+                    self.assertEqual(response.status_code, 400)
+                    self.assertTrue(
+                        any(
+                            "batch_size" in p and "must be at least 1" in p
+                            for p in response.json["problems"]
+                        ),
+                        response.json,
+                    )
+                    self.assertEqual(self.config.config, before)
+                    self.assertEqual(self.path.read_bytes(), on_disk)
 
     def test_recording_switch_keeps_other_rollback_settings(self):
         expected = {**self.config.config["rollback"], "enabled": False}

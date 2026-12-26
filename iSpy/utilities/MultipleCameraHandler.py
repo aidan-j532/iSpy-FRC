@@ -1,5 +1,6 @@
 import time
 import math
+from pathlib import Path
 
 from iSpy.vision.pipelines.base import VisionPipeline
 from iSpy.vision.Object import Object
@@ -9,6 +10,125 @@ import numpy as np
 import logging
 import threading
 from iSpy.units import inches_to_output
+
+
+class _BatchItem:
+    __slots__ = ("preprocessed", "orig_shape", "event", "result", "error")
+
+    def __init__(self, preprocessed: np.ndarray, orig_shape):
+        self.preprocessed = preprocessed
+        self.orig_shape = orig_shape
+        self.event = threading.Event()
+        self.result = None
+        self.error: BaseException | None = None
+
+
+class SharedEngineBatcher:
+    """Coalesce preprocessed frames from multiple cameras into one TRT launch.
+
+    Activated only when two or more cameras share the exact same TensorRT
+    engine file with ``max_batch_size > 1`` and ``requested_batch_size > 1``.
+    Each camera still preprocesses, annotates, and maps ROI offsets on its own
+    thread, so ``frame_offset`` and ``full_shape`` stay isolated per camera.
+    """
+
+    def __init__(
+        self,
+        model,
+        max_batch_size: int,
+        wait_s: float = 0.005,
+    ):
+        self.model = model
+        self.max_batch_size = max(1, int(max_batch_size))
+        self.wait_s = max(0.0, float(wait_s))
+        self._cond = threading.Condition()
+        self._pending: list[_BatchItem] = []
+        self._stopped = False
+        self._thread = threading.Thread(
+            target=self._run,
+            daemon=True,
+            name="SharedEngineBatcher",
+        )
+        self._thread.start()
+
+    def infer(self, preprocessed: np.ndarray, orig_shape):
+        item = _BatchItem(preprocessed, orig_shape)
+        with self._cond:
+            if self._stopped:
+                raise RuntimeError("SharedEngineBatcher is stopped")
+            self._pending.append(item)
+            if len(self._pending) >= self.max_batch_size:
+                self._cond.notify()
+            elif len(self._pending) == 1:
+                self._cond.notify()
+        item.event.wait()
+        if item.error is not None:
+            raise item.error
+        return item.result
+
+    def stop(self) -> None:
+        with self._cond:
+            self._stopped = True
+            pending = self._pending
+            self._pending = []
+            self._cond.notify_all()
+        for item in pending:
+            item.error = RuntimeError("SharedEngineBatcher stopped")
+            item.event.set()
+        if self._thread.is_alive():
+            self._thread.join(timeout=5.0)
+
+    def _run(self) -> None:
+        while True:
+            with self._cond:
+                while not self._pending and not self._stopped:
+                    self._cond.wait(timeout=0.05)
+                if not self._pending and self._stopped:
+                    return
+                if len(self._pending) < self.max_batch_size and self.wait_s > 0:
+                    deadline = time.perf_counter() + self.wait_s
+                    while (
+                        len(self._pending) < self.max_batch_size
+                        and not self._stopped
+                    ):
+                        remaining = deadline - time.perf_counter()
+                        if remaining <= 0:
+                            break
+                        self._cond.wait(timeout=remaining)
+                batch = self._pending[: self.max_batch_size]
+                del self._pending[: len(batch)]
+            self._flush(batch)
+
+    def _flush(self, batch: list[_BatchItem]) -> None:
+        if not batch:
+            return
+        actual_n = len(batch)
+        tensors = [item.preprocessed for item in batch]
+        shapes = [item.orig_shape for item in batch]
+        engine_max = max(1, int(getattr(self.model, "max_batch_size", 1) or 1))
+        is_dynamic = bool(getattr(self.model, "is_dynamic_batch", False))
+        # Fixed-batch engines reject partial batches at set_input_shape(), so
+        # pad a timed-out flush by repeating the last frame and drop the extras.
+        if not is_dynamic and actual_n < engine_max:
+            pad_count = engine_max - actual_n
+            tensors = tensors + [tensors[-1]] * pad_count
+            shapes = shapes + [shapes[-1]] * pad_count
+        try:
+            results = self.model._infer_engine_batch(tensors, shapes)
+            if len(results) < actual_n:
+                raise RuntimeError(
+                    f"Shared engine batch returned {len(results)} result(s) "
+                    f"for {actual_n} frame(s)"
+                )
+        except BaseException as exc:
+            for item in batch:
+                item.error = exc
+                item.event.set()
+            return
+        for item, result in zip(batch, results[:actual_n]):
+            item.result = result
+            item.event.set()
+
 
 class MultipleCameraHandler:
     def __init__(self, cameras: list[VisionPipeline], config=None):
@@ -29,13 +149,60 @@ class MultipleCameraHandler:
         self._locks = [threading.Lock() for _ in cameras]
         self._fresh = [threading.Event() for _ in cameras]
         self._stop_events = [threading.Event() for _ in cameras]
+        self._shared_batchers: list[SharedEngineBatcher] = []
         self._threads = []
+
+        self._attach_shared_engine_batchers()
 
         for i, cam in enumerate(cameras):
             self._threads.append(
                 threading.Thread(target=self._camera_loop, args=(i, cam), daemon=True)
             )
             self._threads[-1].start()
+
+    def _attach_shared_engine_batchers(self) -> None:
+        groups: dict[str, list[VisionPipeline]] = {}
+        for cam in self.cameras:
+            model = getattr(cam, "model", None)
+            if model is None or getattr(model, "model_type", None) != "engine":
+                continue
+            engine_max = max(1, int(getattr(model, "max_batch_size", 1) or 1))
+            requested = max(1, int(getattr(cam, "requested_batch_size", 1) or 1))
+            model_file = getattr(cam, "yolo_model_file", None) or ""
+            if engine_max <= 1 or requested <= 1 or not model_file:
+                continue
+            key = str(Path(model_file).resolve())
+            groups.setdefault(key, []).append(cam)
+
+        for key, group in groups.items():
+            if len(group) < 2:
+                continue
+            leader_model = group[0].model
+            engine_max = max(1, int(getattr(leader_model, "max_batch_size", 1) or 1))
+            is_dynamic = bool(getattr(leader_model, "is_dynamic_batch", False))
+            max_requested = max(
+                1, max(int(getattr(c, "requested_batch_size", 1) or 1) for c in group)
+            )
+            target_batch = (
+                min(engine_max, max_requested, len(group))
+                if is_dynamic
+                else engine_max
+            )
+            if target_batch <= 1:
+                continue
+            batcher = SharedEngineBatcher(leader_model, max_batch_size=target_batch)
+            self._shared_batchers.append(batcher)
+            for cam in group:
+                cam._shared_batcher = batcher
+            self.logger.info(
+                "Cross-camera TensorRT batcher active for %d cameras on %s "
+                "(target_batch=%d, engine_max=%d, dynamic=%s)",
+                len(group),
+                Path(key).name,
+                target_batch,
+                engine_max,
+                is_dynamic,
+            )
 
     @staticmethod
     def _camera_name(camera, index: int) -> str:
@@ -216,5 +383,7 @@ class MultipleCameraHandler:
 
     def destroy(self):
         self._stopped = True
+        for batcher in getattr(self, "_shared_batchers", ()):
+            batcher.stop()
         for cam in self.cameras:
             cam.destroy()

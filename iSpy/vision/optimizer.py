@@ -840,7 +840,7 @@ def _qdq_quantize_onnx(onnx_fp32: str, data_yaml: str, input_size=None) -> str:
 
 
 def _export_ultralytics_fp32_onnx(
-    model, model_file, input_size, output_dir
+    model, model_file, input_size, output_dir, dynamic: bool = False
 ) -> str:
     """Export a fresh NMS-free FP32 ONNX into ``output_dir``.
 
@@ -874,7 +874,7 @@ def _export_ultralytics_fp32_onnx(
                 imgsz=input_size,
                 simplify=True,
                 opset=17,
-                dynamic=False,
+                dynamic=bool(dynamic),
                 nms=False,
             )
     finally:
@@ -900,8 +900,15 @@ def _export_ultralytics_fp32_onnx(
 
 
 def _export_ultralytics(
-    model_file, target_format, input_size, data_yaml=None, device=0, quantize=False
+    model_file,
+    target_format,
+    input_size,
+    data_yaml=None,
+    device=0,
+    quantize=False,
+    batch_size: int = 1,
 ):
+    batch = max(1, int(batch_size or 1))
     try:
         import ultralytics  # optional dev-only dependency (AGPL) - build-time only
     except ImportError:
@@ -930,7 +937,13 @@ def _export_ultralytics(
         "tflite": dict(format="tflite", imgsz=input_size, int8=True),
         "openvino": dict(format="openvino", imgsz=input_size, half=True),
         "coreml": dict(format="coreml", imgsz=input_size, nms=True),
-        "engine": dict(format="engine", imgsz=input_size, device=device, nms=True),
+        "engine": dict(
+            format="engine",
+            imgsz=input_size,
+            device=device,
+            nms=True,
+            **({"batch": batch} if batch > 1 else {}),
+        ),
     }
 
     kwargs = native_kwargs.get(target_format)
@@ -979,7 +992,7 @@ def _export_ultralytics(
 
             with tempfile.TemporaryDirectory(prefix="ispy_int8_") as tmp_dir:
                 onnx_fp32 = _export_ultralytics_fp32_onnx(
-                    model, model_file, input_size, tmp_dir
+                    model, model_file, input_size, tmp_dir, dynamic=(batch > 1)
                 )
                 onnx_qdq = None
                 try:
@@ -999,7 +1012,7 @@ def _export_ultralytics(
                         workspace=None,
                         quantize=8,
                         dynamic=False,
-                        shape=(1, 3, in_h, in_w),
+                        shape=(batch, 3, in_h, in_w),
                         dataset=None,
                         metadata=None,
                         verbose=False,
@@ -1315,6 +1328,24 @@ def _stored_engine_quantize(path: Path) -> bool | None:
         quantization = meta.get("quantization")
         stored = (quantization != "none") if quantization is not None else None
     return bool(stored) if stored is not None else None
+
+
+def _stored_engine_batch_size(path: Path) -> int | None:
+    """Read the built batch size from an engine sidecar, if recorded."""
+    from iSpy.vision.metadata import read_metadata
+
+    try:
+        meta = read_metadata(path) or {}
+    except Exception:
+        return None
+    raw = meta.get("batch_size")
+    if raw is None:
+        return None
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return None
+    return value if value >= 1 else None
 
 
 def _remove_engine_artifact(path: Path) -> None:
@@ -2103,7 +2134,9 @@ def convert_model(
     quantize=None,
     force=False,
     dataset_path=None,
+    batch_size=None,
 ):
+    effective_batch = max(1, int(batch_size or 1))
     from iSpy.dataset.dataset import calib_count_for_format
     from iSpy.vision.metadata import (
         derive_format_metadata,
@@ -2230,16 +2263,27 @@ def convert_model(
                 stored_quantize = _stored_engine_quantize(desired)
                 if stored_quantize is None:
                     stored_quantize = False
-                if stored_quantize == bool(quantize):
+                stored_batch = _stored_engine_batch_size(desired) or 1
+                batch_ok = batch_size is None or stored_batch == effective_batch
+                if stored_quantize == bool(quantize) and batch_ok:
                     logger.info("Cached engine model found: %s", desired)
                     return str(desired)
-                logger.info(
-                    "Cached TensorRT engine %s has quantize=%s but %s was "
-                    "requested - rebuilding it.",
-                    desired,
-                    stored_quantize,
-                    bool(quantize),
-                )
+                if stored_quantize != bool(quantize):
+                    logger.info(
+                        "Cached TensorRT engine %s has quantize=%s but %s was "
+                        "requested - rebuilding it.",
+                        desired,
+                        stored_quantize,
+                        bool(quantize),
+                    )
+                else:
+                    logger.info(
+                        "Cached TensorRT engine %s has batch_size=%d but %d "
+                        "was requested - rebuilding it.",
+                        desired,
+                        stored_batch,
+                        effective_batch,
+                    )
             elif desired.exists():
                 logger.warning(
                     "Cached TensorRT engine %s is incompatible, unvalidated, or "
@@ -2324,7 +2368,12 @@ def convert_model(
                 )
                 _remove_engine_artifact(stale_engine)
         result = _export_ultralytics(
-            model_file, target_format, input_size, data_yaml, quantize=quantize
+            model_file,
+            target_format,
+            input_size,
+            data_yaml,
+            quantize=quantize,
+            batch_size=effective_batch,
         )
     except AttributeError as e:
         if "EXPLICIT_BATCH" in str(e):
@@ -2411,6 +2460,7 @@ def convert_model(
 
                     format_meta.update(engine_runtime_metadata(engine_diagnostics))
                     format_meta["quantize"] = bool(quantize)
+                    format_meta["batch_size"] = effective_batch
                     format_meta["validation_verdict"] = "PENDING"
                 write_metadata(meta_path, format_meta)
                 metadata_written = True
@@ -2637,6 +2687,7 @@ def _convert_model_subprocess_report(
     quantize=None,
     force=False,
     dataset_path=None,
+    batch_size=None,
 ) -> tuple[Path, dict | None]:
     outputs_dir = _PROJECT_ROOT / "Outputs"
     outputs_dir.mkdir(parents=True, exist_ok=True)
@@ -2652,6 +2703,8 @@ def _convert_model_subprocess_report(
     }
     if dataset_path:
         args["dataset_path"] = str(dataset_path)
+    if batch_size is not None:
+        args["batch_size"] = max(1, int(batch_size))
 
     uses_converter_env = needs_env(target_format)
 
@@ -2942,6 +2995,7 @@ def _convert_model_subprocess(
     quantize=None,
     force=False,
     dataset_path=None,
+    batch_size=None,
 ) -> Path:
     result, _ = _convert_model_subprocess_report(
         model_file,
@@ -2950,5 +3004,6 @@ def _convert_model_subprocess(
         quantize=quantize,
         force=force,
         dataset_path=dataset_path,
+        batch_size=batch_size,
     )
     return result

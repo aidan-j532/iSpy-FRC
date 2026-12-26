@@ -66,6 +66,7 @@ def main() -> None:
         quantize=args.get("quantize"),
         force=args.get("force", False),
         dataset_path=args.get("dataset_path"),
+        batch_size=args.get("batch_size"),
     )
 
     if args.get("target_format") == "engine":

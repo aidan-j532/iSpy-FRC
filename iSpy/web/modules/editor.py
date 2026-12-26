@@ -1655,6 +1655,36 @@ def _normalize_graph(payload: dict, config) -> tuple[dict, list[dict], list[dict
                 }
             )
 
+    camera_count = len(camera_entries)
+    for lane, name, _raw in camera_entries:
+        pipeline = pipeline_nodes.get(name)
+        if pipeline is None:
+            continue
+        settings = pipeline.get("settings") or {}
+        batch_size = settings.get("batch_size")
+        if batch_size is None:
+            vm = settings.get("vision_model")
+            batch_size = vm.get("batch_size") if isinstance(vm, dict) else None
+        try:
+            batch_size = int(batch_size or 1)
+        except (TypeError, ValueError):
+            batch_size = 1
+        if batch_size > 1 and batch_size > camera_count:
+            warnings.append(
+                {
+                    "code": "pipeline_batch_size_exceeds_cameras",
+                    "message": (
+                        f"Pipeline '{pipeline.get('plugin')}' on lane '{name}' "
+                        f"requests batch_size={batch_size} but only "
+                        f"{camera_count} camera(s) are connected. Batched "
+                        f"inference needs at least {batch_size} cameras (or a "
+                        f"dynamic-batch engine); falling back to one frame "
+                        f"per launch at runtime."
+                    ),
+                    "node": pipeline["id"],
+                }
+            )
+
     if supplied_edges:
         supplied_keys = {
             (str(edge.get("from")), str(edge.get("to")))

@@ -813,17 +813,41 @@ class CameraBase:
             return self.frame.copy() if self.frame is not None else None
 
     def get_frame(self) -> np.ndarray | None:
+        frame, _ts, _offset, _full_shape = self.get_processed_frame()
+        return frame
+
+    def get_processed_frame(self):
+        """Newest frame with frame processors applied, plus mapping metadata.
+
+        Returns ``(frame, timestamp, offset, full_shape)``:
+
+        - ``frame``: the processed frame (a private copy callers may mutate),
+          or ``None`` when no frame exists yet.
+        - ``timestamp``: the capture time of the raw frame (``None`` for image
+          sources or the placeholder).
+        - ``offset``: accumulated ``(dx, dy)`` pixel translation reported by
+          processors via ``get_frame_offset()``.
+        - ``full_shape``: the raw frame's shape before any processor ran.
+
+        Vision pipelines add ``offset`` back onto detection coordinates so
+        world-space math stays correct when a processor crops the frame.
+        """
         if not self.is_image and not self._connected:
-            return self._placeholder_frame.copy()
+            placeholder = self._placeholder_frame.copy()
+            return placeholder, None, (0, 0), placeholder.shape
         if self.is_image:
             frame = self.image.copy() if self.image is not None else None
+            timestamp = None
         else:
             with self.frame_lock:
                 frame = self.frame.copy() if self.frame is not None else None
+                timestamp = self.frame_timestamp
 
         if frame is None:
-            return None
+            return None, timestamp, (0, 0), None
 
+        full_shape = frame.shape
+        offset_x = offset_y = 0
         for processor in self._frame_processors:
             try:
                 get_parts = getattr(processor, "get_breakdown_parts", None)
@@ -837,11 +861,18 @@ class CameraBase:
                     )
                 else:
                     frame = processor.process(frame)
+                get_offset = getattr(processor, "get_frame_offset", None)
+                if callable(get_offset):
+                    dx, dy = get_offset()
+                    offset_x += int(dx or 0)
+                    offset_y += int(dy or 0)
             except Exception as exc:
                 self.logger.warning(f"Frame processor error: {exc}")
                 break
+            if frame is None:
+                break
 
-        return frame
+        return frame, timestamp, (offset_x, offset_y), full_shape
 
     def get_frame_age(self) -> float:
         if self.is_image:

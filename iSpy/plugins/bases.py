@@ -181,6 +181,17 @@ class FrameProcessorBase(AddonBase):
     def process(self, frame):
         return frame
 
+    def get_frame_offset(self) -> tuple[int, int]:
+        """Pixel translation (dx, dy) this processor applied to the frame.
+
+        Processors that move the frame origin (e.g. a crop) report the shift
+        here so vision pipelines can map detections from the processed frame
+        back onto the full camera frame - keeping world-coordinate math,
+        calibration and full-frame overlays correct. Offsets from chained
+        processors accumulate. Return (0, 0) when the origin did not move.
+        """
+        return (0, 0)
+
     def stop(self):
         pass
 

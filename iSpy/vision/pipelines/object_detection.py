@@ -408,6 +408,38 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
             and self.model.model_type in ("rknn", "onnx", "tflite", "engine")
         ) or self._tpu_pipeline
 
+        # Batching contract: the model config's batch_size is the request; the
+        # engine's bindings are the capability. Warn (and keep running one
+        # frame per launch) when the engine can't honor the requested batch.
+        try:
+            requested_batch = max(
+                1,
+                int(
+                    vm_filled.get("batch_size")
+                    or vm_cfg.get("batch_size")
+                    or 1
+                ),
+            )
+        except (TypeError, ValueError):
+            requested_batch = 1
+        self.requested_batch_size = requested_batch
+        self._shared_batcher = None
+        if requested_batch > 1 and self.model is not None:
+            if getattr(self.model, "model_type", None) == "engine":
+                engine_max = max(
+                    1, int(getattr(self.model, "max_batch_size", 1) or 1)
+                )
+                if engine_max < requested_batch:
+                    message = (
+                        f"Batching requested (batch_size={requested_batch}) but "
+                        f"this TensorRT engine supports batch={engine_max}. "
+                        f"Rebuild the engine with batch={requested_batch} to "
+                        "enable batched inference; running one frame per "
+                        "launch meanwhile."
+                    )
+                    self.logger.warning("Camera '%s': %s", self._cam_name, message)
+                    self._set_status(message)
+
         self._last_inference_ms: float | None = None
         self._last_result: Results | None = None
         self._last_frame: np.ndarray | None = None
@@ -522,6 +554,18 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
                 "label": "Min confidence",
                 "default": 0.5,
                 "step": 0.05,
+            },
+            "batch_size": {
+                "type": "number",
+                "label": "Batch size",
+                "default": 1,
+                "min": 1,
+                "step": 1,
+                "help": "Target inference batch size for batch-capable models "
+                "(such as TensorRT engines built with batch > 1 or TPU). "
+                "When connected cameras are fewer than batch_size or the "
+                "engine cannot run that batch, inference falls back to one "
+                "frame per launch with a warning.",
             },
             "z_mode": {
                 "type": "select",
@@ -761,13 +805,18 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
 
             from iSpy.vision.optimizer import _convert_model_subprocess
 
+            convert_kwargs = {
+                "quantize": bool(self.quantize),
+                "force": True,
+                "dataset_path": self.quantization_dataset,
+            }
+            if target == "engine" and getattr(self, "requested_batch_size", 1) > 1:
+                convert_kwargs["batch_size"] = int(self.requested_batch_size)
             converted = _convert_model_subprocess(
                 str(source_pt),
                 target,
                 list(self.input_size),
-                quantize=bool(self.quantize),
-                force=True,
-                dataset_path=self.quantization_dataset,
+                **convert_kwargs,
             )
             converted_path = self._resolve_model_path(str(converted or ""))
             if (
@@ -949,12 +998,25 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
             if self.is_image:
                 frame = self._next_input_frame()
                 ts = 0
+                frame_offset = (0, 0)
+                full_shape = frame.shape if frame is not None else None
 
                 time.sleep(1 / 100)  # Simulate a 100 fps camera
             else:
-                with self.frame_lock:
-                    frame = self.frame
-                    ts = self.frame_timestamp
+                if self._frame_processors:
+                    # Frame processors (e.g. ROI crop) transform the frame
+                    # before inference; get_processed_frame() also reports the
+                    # accumulated pixel offset so detections can be mapped
+                    # back onto the full camera frame.
+                    frame, ts, frame_offset, full_shape = self.get_processed_frame()
+                    if ts is None:
+                        ts = last_ts  # placeholder/image frame - treat as stale
+                else:
+                    with self.frame_lock:
+                        frame = self.frame
+                        ts = self.frame_timestamp
+                    frame_offset = (0, 0)
+                    full_shape = frame.shape if frame is not None else None
                 if frame is None or ts == last_ts:
                     self._frame_event.wait(timeout=0.05)
                     self._frame_event.clear()
@@ -973,6 +1035,8 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
                 "preprocessed": preprocessed,
                 "frame": frame.copy(),
                 "orig_shape": orig_shape,
+                "frame_offset": frame_offset,
+                "full_shape": full_shape,
                 "queued_at": frame_started,
                 "preprocess_ms": (time.perf_counter() - start) * 1000,
             }
@@ -984,7 +1048,9 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
                 # -> device (GPU, async) -> drain (sync+D2H+postprocess, drain thread).
                 _put_latest(self._engine_device_q, item)
             else:
-                self._preproc_q.put((preprocessed, frame, orig_shape))
+                self._preproc_q.put(
+                    (preprocessed, frame, orig_shape, frame_offset, full_shape)
+                )
 
     def _start_tpu_workers(self) -> None:
         if self._tpu_device_thread and self._tpu_device_thread.is_alive():
@@ -1084,6 +1150,8 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
                         result,
                         item["frame"],
                         item["orig_shape"],
+                        item.get("frame_offset", (0, 0)),
+                        item.get("full_shape"),
                     ),
                 )
 
@@ -1113,6 +1181,45 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
         self._engine_device_thread = None
         self._engine_gpu_thread = None
 
+    def _publish_engine_result(
+        self, item: dict, results: Results | None, gpu_ms: float
+    ) -> None:
+        frame = item.get("frame")
+        ts = item.get("ts", item.get("queued_at", time.perf_counter()))
+        annotated_frame = frame.copy() if frame is not None else None
+        if annotated_frame is not None and results is not None:
+            try:
+                annotated_frame = results.plot(
+                    annotated_frame.copy(),
+                    class_names=self._class_names,
+                    text_scale=getattr(self, "label_text_scale", 1.0),
+                )
+            except Exception:
+                self.logger.exception(
+                    "Camera '%s': engine result plotting failed",
+                    self._cam_name,
+                )
+
+        stage_ms = {
+            "preprocess": item.get("preprocess_ms", 0.0),
+            "device": gpu_ms,
+            "postprocess": 0.0,
+        }
+        self._record_inference(results, ts, stage_ms, count_inference=True)
+        # Plotting above ran in processed-frame coordinates on the
+        # processed frame. Map detection coordinates back onto the
+        # full camera frame so world-space math stays correct when a
+        # frame processor (e.g. ROI crop) moved the frame origin.
+        if item.get("frame_offset", (0, 0)) != (0, 0):
+            self._map_results_to_full_frame(
+                results,
+                item["frame_offset"],
+                item.get("full_shape"),
+            )
+        with self._metrics_lock:
+            self._last_result = results
+            self._last_frame = annotated_frame
+
     def _engine_device_worker(self) -> None:
         """Launch GPU inference for preprocessed frames (async, no sync).
 
@@ -1120,6 +1227,9 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
         immediately. Before launching the next frame's kernel we wait for the
         previous frame's outputs to be drained (_engine_drain_done), so the
         shared output buffers are never overwritten before being read back.
+        When a cross-camera ``SharedEngineBatcher`` is attached, frames are
+        submitted to the shared batcher instead and published directly while
+        preserving each camera's ``frame_offset`` and ``full_shape``.
         """
         launched_first = False
         while not self.stopped and not self._engine_stop.is_set():
@@ -1129,6 +1239,19 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
                 continue
             preprocessed = item["preprocessed"]
             orig_shape = item["orig_shape"]
+            batcher = getattr(self, "_shared_batcher", None)
+            if batcher is not None:
+                try:
+                    inference_start = time.perf_counter()
+                    results = batcher.infer(preprocessed, orig_shape)
+                    gpu_ms = (time.perf_counter() - inference_start) * 1000
+                    self._publish_engine_result(item, results, gpu_ms)
+                except Exception:
+                    self.logger.exception(
+                        "Camera '%s': shared engine batch inference failed",
+                        self._cam_name,
+                    )
+                continue
             try:
                 if not launched_first:
                     launched_first = True
@@ -1142,6 +1265,8 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
                         "seq": seq,
                         "orig_shape": orig_shape,
                         "frame": item.get("frame"),
+                        "frame_offset": item.get("frame_offset", (0, 0)),
+                        "full_shape": item.get("full_shape"),
                         "ts": item.get("queued_at", time.perf_counter()),
                         "preprocess_ms": item.get("preprocess_ms", 0.0),
                     },
@@ -1168,8 +1293,6 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
             model = self.model
             seq = item["seq"]
             orig_shape = item["orig_shape"]
-            frame = item.get("frame")
-            ts = item.get("ts", time.perf_counter())
             try:
                 inference_start = time.perf_counter()
                 outputs = model._engine_fetch(seq)
@@ -1179,31 +1302,7 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
                 gpu_ms = (time.perf_counter() - inference_start) * 1000
 
                 results = model.postprocess(outputs, orig_shape)
-                annotated_frame = frame.copy() if frame is not None else None
-                if annotated_frame is not None and results is not None:
-                    try:
-                        annotated_frame = results.plot(
-                            annotated_frame.copy(),
-                            class_names=self._class_names,
-                            text_scale=getattr(self, "label_text_scale", 1.0),
-                        )
-                    except Exception:
-                        self.logger.exception(
-                            "Camera '%s': engine result plotting failed",
-                            self._cam_name,
-                        )
-
-                stage_ms = {
-                    "preprocess": item.get("preprocess_ms", 0.0),
-                    "device": gpu_ms,
-                    "postprocess": 0.0,
-                }
-                self._record_inference(
-                    results, ts, stage_ms, count_inference=True
-                )
-                with self._metrics_lock:
-                    self._last_result = results
-                    self._last_frame = annotated_frame
+                self._publish_engine_result(item, results, gpu_ms)
             except Exception:
                 self.logger.exception(
                     "Camera '%s': engine GPU stage failed", self._cam_name
@@ -1415,34 +1514,85 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
             dtype=np.float32,
         )
 
+    def _map_results_to_full_frame(
+        self, results: Results, offset, full_shape
+    ) -> None:
+        """Shift detection coordinates from a processed frame onto the full frame.
+
+        Frame processors may crop/translate the frame before inference (see
+        ``FrameProcessorBase.get_frame_offset``). Plotting already ran on the
+        processed frame with processed coordinates; this runs afterwards so
+        published results, world-coordinate math, calibration and full-frame
+        overlays all use full-frame pixel coordinates.
+        """
+        if results is None:
+            return
+        try:
+            dx, dy = int(offset[0]), int(offset[1])
+        except (TypeError, ValueError, IndexError):
+            return
+        if not dx and not dy:
+            return
+        for box in results.boxes:
+            x1, y1, x2, y2 = (float(v) for v in box.xyxy[:4])
+            box.xyxy = [x1 + dx, y1 + dy, x2 + dx, y2 + dy]
+        for kpt in results.keypoints or []:
+            if isinstance(kpt, np.ndarray) and kpt.ndim >= 2 and kpt.shape[-1] >= 2:
+                kpt[..., 0] = kpt[..., 0] + dx
+                kpt[..., 1] = kpt[..., 1] + dy
+        if full_shape is not None:
+            results.orig_shape = full_shape
+
     def get_yolo_data(self) -> tuple[Results | None, np.ndarray | None]:
         if self.model is None:
             frame = self.get_frame()
             return None, frame
 
+        frame_offset = (0, 0)
+        frame_full_shape = None
+
         if self._tpu_pipeline:
             try:
-                _sequence, results, annotated_frame, _orig_shape = (
-                    self._tpu_result_q.get(
-                        timeout=None if self.frame_sync else self._pipeline_timeout
-                    )
+                (
+                    _sequence,
+                    results,
+                    annotated_frame,
+                    _orig_shape,
+                    frame_offset,
+                    frame_full_shape,
+                ) = self._tpu_result_q.get(
+                    timeout=None if self.frame_sync else self._pipeline_timeout
                 )
             except queue.Empty:
                 return self._last_result, self._last_frame
             self._last_result = results
             self._last_frame = annotated_frame
+            # Map detection coordinates back onto the full camera frame so
+            # world-space math stays correct when a frame processor (e.g. ROI
+            # crop) moved the frame origin.
+            if frame_offset != (0, 0):
+                self._map_results_to_full_frame(
+                    results, frame_offset, frame_full_shape
+                )
         elif self._use_pipeline:
             if getattr(self.model, "model_type", None) == "engine":
                 # Engine models run the 3-stage pipeline on background threads
                 # (preprocess -> GPU -> drain+annotate). get_yolo_data() simply
-                # reads the latest already-annotated result, so the main loop is
+                # reads the latest already-annotated result (already mapped to
+                # the full frame by the drain worker), so the main loop is
                 # never blocked on a GPU sync.
                 with self._metrics_lock:
                     results = self._last_result
                     annotated_frame = self._last_frame
                 return results, annotated_frame
             try:
-                preprocessed, orig_frame, orig_shape = self._preproc_q.get(
+                (
+                    preprocessed,
+                    orig_frame,
+                    orig_shape,
+                    frame_offset,
+                    frame_full_shape,
+                ) = self._preproc_q.get(
                     timeout=None if self.frame_sync else self._pipeline_timeout
                 )
             except queue.Empty:
@@ -1464,7 +1614,7 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
                 stage_ms,
             )
         else:
-            frame = self.get_frame()
+            frame, _ts, frame_offset, frame_full_shape = self.get_processed_frame()
             if frame is None:
                 self.logger.warning("No frame available.")
                 return None, None
@@ -1504,6 +1654,10 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
                     cv2.imshow("YOLO Detections", annotated_frame)
                     cv2.waitKey(1)
             self._last_frame = annotated_frame
+
+        # The shared plot above ran in processed-frame coordinates; map the
+        # published results back onto the full camera frame for world math.
+        self._map_results_to_full_frame(results, frame_offset, frame_full_shape)
 
         return results, annotated_frame
 

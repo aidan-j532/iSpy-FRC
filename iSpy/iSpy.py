@@ -68,6 +68,7 @@ class iSpy:
         elif cameras is None:
             cameras = self._build_cameras_from_config(config)
         self.cameras = cameras
+        self._warn_batch_size_mismatch()
 
         self.shutdown_event = threading.Event()
         self.restart_requested = False
@@ -276,6 +277,51 @@ class iSpy:
 
             for processor in processors:
                 camera.add_frame_processor(processor)
+
+    def _warn_batch_size_mismatch(self):
+        """Warn when a model's batch size exceeds the configured camera count.
+
+        The model config (or artifact sidecar when unset) is the batching
+        contract: a fixed ``batch_size=N`` model needs at least N cameras
+        feeding frames to keep a cross-camera batch full. Fewer cameras means
+        batched launches would wait for frames that never arrive, so inference
+        falls back to one frame per launch (or pads partial flushes).
+        Dynamic-batch engines tolerate any camera count up to their maximum.
+        """
+        camera_count = len(self.cameras or [])
+        if camera_count < 1:
+            return
+        for camera in self.cameras:
+            model = getattr(camera, "model", None)
+            if getattr(model, "is_dynamic_batch", False):
+                continue
+            raw_batch = getattr(camera, "requested_batch_size", None)
+            if raw_batch is None:
+                camera_config = getattr(camera, "config", None)
+                if camera_config is None:
+                    continue
+                try:
+                    raw_batch = camera_config.get_pipeline_setting("batch_size")
+                    if raw_batch is None:
+                        vm = camera_config.get_pipeline_setting("vision_model") or {}
+                        raw_batch = vm.get("batch_size")
+                except Exception:
+                    continue
+            try:
+                batch = max(1, int(raw_batch or 1))
+            except (TypeError, ValueError):
+                continue
+            if batch > 1 and batch > camera_count:
+                self.logger.warning(
+                    "Camera '%s': model batch_size=%d but only %d camera(s) "
+                    "are configured. Batched inference needs at least %d "
+                    "cameras (or a dynamic-batch engine); continuing one "
+                    "frame per launch.",
+                    getattr(camera, "_cam_name", getattr(camera, "source", "?")),
+                    batch,
+                    camera_count,
+                    batch,
+                )
 
     @staticmethod
     def _build_cameras_from_config(config: iSpyConfig) -> list[VisionPipeline]:

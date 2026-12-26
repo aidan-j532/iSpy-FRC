@@ -648,6 +648,11 @@ class GenericYolo:
         self._engine_async_lock = threading.Lock()
         self._engine_async_seq = 0
         self._engine_async_pending: dict[int, list[str]] = {}
+        # Largest batch this engine can run in one launch (capability read
+        # from the engine bindings at load time). 1 for fixed-batch engines.
+        self.max_batch_size = 1
+        self.is_dynamic_batch = False
+        self._engine_input_shape: tuple | None = None
 
         self.has_hardware_nms = self.output["format"] == "hardware_nms"
         self.model_type = None
@@ -1146,6 +1151,7 @@ class GenericYolo:
                 "inconsistent - rebuild the engine. Runtime: " + diag_text
             )
         target_w, target_h = int(self.input_size[0]), int(self.input_size[1])
+        input_batch = None
         for name in self._engine_input_names:
             dtype = self._engine_tensor_dtype(engine, name)
             if dtype is not None and dtype != np.dtype(np.float32):
@@ -1163,12 +1169,14 @@ class GenericYolo:
                     f"TensorRT engine {model_file} input {name!r} has shape "
                     f"{shape}; expected 4D NCHW/NHWC input. Runtime: {diag_text}"
                 )
-            if shape[0] > 0 and shape[0] != 1:
+            if shape[0] == 0 or shape[0] < -1:
                 raise ValueError(
-                    f"TensorRT engine {model_file} input {name!r} has batch "
-                    f"{shape[0]} in shape {shape}; expected batch 1. "
+                    f"TensorRT engine {model_file} input {name!r} has invalid "
+                    f"batch dimension {shape[0]} in shape {shape}. "
                     f"Runtime: {diag_text}"
                 )
+            if input_batch is None:
+                input_batch = shape[0]
             if layout == "nhwc":
                 h, w, c = shape[1], shape[2], shape[3]
             else:
@@ -1205,11 +1213,22 @@ class GenericYolo:
                 while len(trimmed) > 1 and trimmed[0] == 1:
                     trimmed = trimmed[1:]
                 expected_cols = self._hardware_nms_columns()
-                if len(trimmed) != 2:
+                is_batched_nms = (
+                    len(trimmed) == 3
+                    and (trimmed[0] == -1 or trimmed[0] > 1)
+                    and (
+                        input_batch is None
+                        or input_batch <= 0
+                        or trimmed[0] <= 0
+                        or trimmed[0] == input_batch
+                    )
+                )
+                if len(trimmed) != 2 and not is_batched_nms:
                     raise ValueError(
                         f"TensorRT engine {model_file} hardware-NMS output "
                         f"{name!r} has shape {shape}; expected (N, "
-                        f"{expected_cols}) or ({expected_cols}, N) detections. "
+                        f"{expected_cols}), ({expected_cols}, N), or "
+                        f"(B, N, {expected_cols}) detections. "
                         f"Runtime: {diag_text}"
                     )
                 # Ultralytics' NMSModel emits (B, max_det, features), so the
@@ -1316,9 +1335,12 @@ class GenericYolo:
                 )
                 dtype = engine.get_tensor_dtype(name)
                 shape = tuple(engine.get_tensor_shape(name))
+                if mode == "input" and self._engine_input_shape is None:
+                    self._engine_input_shape = shape
                 bindings.append(f"{name}:{mode}:{dtype}:{shape}")
         except Exception:
             pass
+        self.max_batch_size = self._resolve_engine_max_batch(engine)
         self.logger.info(
             "Loaded TensorRT engine from %s (device %s); bindings=%s",
             model_file,
@@ -1463,6 +1485,78 @@ class GenericYolo:
             tuple(ov_out_shape),
             out["score_mode"],
         )
+
+    def _resolve_engine_max_batch(self, engine) -> int:
+        """Largest batch this TensorRT engine can run in a single launch.
+
+        Reads the input binding's batch dimension: a fixed positive dimension
+        caps the batch at that value, while a dynamic dimension (-1) falls back
+        to the optimization profile's declared maximum. Returns 1 when neither
+        is available (the safe default - one frame per launch).
+        """
+        self.is_dynamic_batch = False
+        shape = getattr(self, "_engine_input_shape", None)
+        if shape and len(shape) >= 1:
+            dim = shape[0]
+            if isinstance(dim, int) and dim > 0:
+                return dim
+        # Dynamic batch dimension: consult the optimization profiles.
+        try:
+            for profile in range(getattr(engine, "num_optimization_profiles", 0) or 0):
+                for name in getattr(self, "_engine_input_names", None) or []:
+                    try:
+                        _mn, _opt, mx = engine.get_tensor_profile_shape(name, profile)
+                    except AttributeError:
+                        _mn, _opt, mx = engine.get_profile_shape(profile, name)
+                    if len(mx) >= 1 and isinstance(mx[0], int) and mx[0] > 0:
+                        self.is_dynamic_batch = True
+                        return int(mx[0])
+        except Exception:
+            pass
+        return 1
+
+    def _infer_engine_batch(
+        self, preprocessed_list: list[np.ndarray], orig_shapes
+    ) -> list[Results]:
+        """Run one stacked TensorRT launch for multiple preprocessed frames.
+
+        Stacking amortizes the per-launch TensorRT API overhead across the
+        batch. Requires every frame to share the model input size and
+        ``max_batch_size >= len(preprocessed_list)``; falls back to per-frame
+        inference otherwise. Note the stacked copy is pageable memory, so
+        batched launches don't benefit from the pinned-input fast path.
+        """
+        n = len(preprocessed_list)
+        if n < 2 or n > int(getattr(self, "max_batch_size", 1) or 1):
+            return [
+                self._infer_engine(p, s)
+                for p, s in zip(preprocessed_list, orig_shapes)
+            ]
+        arrays = [np.asarray(p) for p in preprocessed_list]
+        if arrays[0].ndim >= 1 and arrays[0].shape[0] == 1:
+            # Each preprocessed tensor carries its own leading batch dim of 1;
+            # concatenating along it yields (N, C, H, W) for the stacked launch.
+            batched = np.concatenate(arrays, axis=0)
+        else:
+            batched = np.stack(arrays, axis=0)
+        seq = self._engine_stage_async(batched)
+        outputs = self._engine_fetch(seq)
+        split: list[list[np.ndarray]] = []
+        for tensor in outputs:
+            arr = np.asarray(tensor)
+            if arr.ndim < 1 or arr.shape[0] != n:
+                raise RuntimeError(
+                    f"Batched TensorRT output shape {arr.shape} does not start "
+                    f"with the batch dimension ({n}) - cannot demux batched "
+                    "results."
+                )
+            split.append([arr[i : i + 1] for i in range(n)])
+        per_frame = [
+            [split[t][i] for t in range(len(outputs))] for i in range(n)
+        ]
+        return [
+            self.postprocess(per_frame[i], orig_shapes[i]) for i in range(n)
+        ]
 
     def _engine_stage_async(self, preprocessed: np.ndarray) -> int:
         """Bind input (H2D) and launch the kernel on the engine stream.
@@ -1734,6 +1828,24 @@ class GenericYolo:
             return [self._convert_ultralytics_to_results(raw) for raw in raw_results]
 
         if self.model_type == "engine" and is_list:
+            max_batch = int(getattr(self, "max_batch_size", 1) or 1)
+            if max_batch > 1 and frames:
+                # Chunk the frames into batches the engine can run in one
+                # launch, amortizing per-launch API overhead across frames.
+                results_list = []
+                for start in range(0, len(frames), max_batch):
+                    chunk = frames[start : start + max_batch]
+                    chunk_shapes = shapes[start : start + max_batch]
+                    if len(chunk) > 1:
+                        prepared = [self._preprocess_frame(f) for f in chunk]
+                        results_list.extend(
+                            self._infer_engine_batch(prepared, chunk_shapes)
+                        )
+                    else:
+                        results_list.append(
+                            self._run_engine(chunk[0], chunk_shapes[0])
+                        )
+                return results_list
             results_list = []
             for frame, target_shape in zip(frames, shapes):
                 results_list.append(self._run_engine(frame, target_shape))
