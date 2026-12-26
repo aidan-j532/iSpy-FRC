@@ -227,6 +227,8 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
         self._preproc_thread: threading.Thread | None = None
         self._tpu_device_thread: threading.Thread | None = None
         self._tpu_post_thread: threading.Thread | None = None
+        self._engine_device_thread: threading.Thread | None = None
+        self._engine_gpu_thread: threading.Thread | None = None
         self._enable_tpu_pipeline = bool(use_tpu_pipeline)
         self._benchmark_frames = benchmark_frames
         self._benchmark_frame_index = 0
@@ -395,6 +397,10 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
         )
         self._tpu_device_q: queue.Queue = queue.Queue(maxsize=2)
         self._tpu_result_q: queue.Queue = queue.Queue(maxsize=2)
+        self._engine_device_q: queue.Queue = queue.Queue(maxsize=2)
+        self._engine_result_q: queue.Queue = queue.Queue(maxsize=2)
+        self._engine_stop = threading.Event()
+        self._engine_drain_done = threading.Event()
         self.inference_count = 0
         self.detections_seen = 0
         self._use_pipeline = bool(
@@ -418,6 +424,8 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
             self._preproc_thread.start()
         if self._tpu_pipeline:
             self._start_tpu_workers()
+        if getattr(self.model, "model_type", None) == "engine":
+            self._start_engine_workers()
 
         self._optimizing = False
         self._optimize_error: str | None = None
@@ -816,6 +824,8 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
         )
         if getattr(self, "_tpu_pipeline", False):
             self._stop_tpu_workers()
+        if getattr(self, "_engine_device_thread", None) is not None:
+            self._stop_engine_workers()
         self.model = new_model
         self.yolo_model_file = artifact_path
         self.quantize = quantize
@@ -845,6 +855,12 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
             self._preproc_thread.start()
         if self._tpu_pipeline:
             self._start_tpu_workers()
+        if model_type == "engine":
+            self._engine_device_q = queue.Queue(maxsize=2)
+            self._engine_result_q: queue.Queue = queue.Queue(maxsize=2)
+            self._engine_stop = threading.Event()
+            self._engine_drain_done = threading.Event()
+            self._start_engine_workers()
 
         try:
             from iSpy.vision.metadata import read_metadata
@@ -963,6 +979,10 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
             self._next_frame_sequence += 1
             if self._tpu_pipeline:
                 _put_latest(self._preproc_q, item)
+            elif getattr(self.model, "model_type", None) == "engine":
+                # Engine models run the 3-stage pipeline: preprocess (this thread)
+                # -> device (GPU, async) -> drain (sync+D2H+postprocess, drain thread).
+                _put_latest(self._engine_device_q, item)
             else:
                 self._preproc_q.put((preprocessed, frame, orig_shape))
 
@@ -1066,6 +1086,132 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
                         item["orig_shape"],
                     ),
                 )
+
+    def _start_engine_workers(self) -> None:
+        if self._engine_device_thread and self._engine_device_thread.is_alive():
+            return
+        self._engine_stop.clear()
+        self._engine_drain_done.clear()
+        self._engine_device_thread = threading.Thread(
+            target=self._engine_device_worker,
+            daemon=True,
+            name=f"EngineDevice-{self.source}",
+        )
+        self._engine_gpu_thread = threading.Thread(
+            target=self._engine_gpu_worker,
+            daemon=True,
+            name=f"EngineGPU-{self.source}",
+        )
+        self._engine_device_thread.start()
+        self._engine_gpu_thread.start()
+
+    def _stop_engine_workers(self) -> None:
+        self._engine_stop.set()
+        for thread in (self._engine_device_thread, self._engine_gpu_thread):
+            if thread and thread.is_alive():
+                thread.join(timeout=5)
+        self._engine_device_thread = None
+        self._engine_gpu_thread = None
+
+    def _engine_device_worker(self) -> None:
+        """Launch GPU inference for preprocessed frames (async, no sync).
+
+        The kernel is launched on the shared engine stream and returns
+        immediately. Before launching the next frame's kernel we wait for the
+        previous frame's outputs to be drained (_engine_drain_done), so the
+        shared output buffers are never overwritten before being read back.
+        """
+        launched_first = False
+        while not self.stopped and not self._engine_stop.is_set():
+            try:
+                item = self._engine_device_q.get(timeout=0.05)
+            except queue.Empty:
+                continue
+            preprocessed = item["preprocessed"]
+            orig_shape = item["orig_shape"]
+            try:
+                if not launched_first:
+                    launched_first = True
+                else:
+                    self._engine_drain_done.wait(timeout=5.0)
+                    self._engine_drain_done.clear()
+                seq = self.model._engine_stage_async(preprocessed)
+                _put_latest(
+                    self._engine_result_q,
+                    {
+                        "seq": seq,
+                        "orig_shape": orig_shape,
+                        "frame": item.get("frame"),
+                        "ts": item.get("queued_at", time.perf_counter()),
+                        "preprocess_ms": item.get("preprocess_ms", 0.0),
+                    },
+                )
+            except Exception:
+                self.logger.exception(
+                    "Camera '%s': engine device stage failed", self._cam_name
+                )
+
+    def _engine_gpu_worker(self) -> None:
+        """Poll the GPU completion event, D2H, postprocess and annotate.
+
+        Runs on its own thread so the GPU wait (polled non-blockingly via a CUDA
+        event) and the (CPU) postprocess/plot work never block the main loop.
+        Once the outputs are drained (D2H) it signals _engine_drain_done so the
+        device worker may launch the next kernel, overlapping this frame's CPU
+        postprocess with the next frame's GPU kernel.
+        """
+        while not self.stopped and not self._engine_stop.is_set():
+            try:
+                item = self._engine_result_q.get(timeout=0.05)
+            except queue.Empty:
+                continue
+            model = self.model
+            seq = item["seq"]
+            orig_shape = item["orig_shape"]
+            frame = item.get("frame")
+            ts = item.get("ts", time.perf_counter())
+            try:
+                inference_start = time.perf_counter()
+                outputs = model._engine_fetch(seq)
+                # Outputs drained (D2H) from the shared buffers - the device
+                # worker may launch the next kernel now.
+                self._engine_drain_done.set()
+                gpu_ms = (time.perf_counter() - inference_start) * 1000
+
+                results = model.postprocess(outputs, orig_shape)
+                annotated_frame = frame.copy() if frame is not None else None
+                if annotated_frame is not None and results is not None:
+                    try:
+                        annotated_frame = results.plot(
+                            annotated_frame.copy(),
+                            class_names=self._class_names,
+                            text_scale=getattr(self, "label_text_scale", 1.0),
+                        )
+                    except Exception:
+                        self.logger.exception(
+                            "Camera '%s': engine result plotting failed",
+                            self._cam_name,
+                        )
+
+                stage_ms = {
+                    "preprocess": item.get("preprocess_ms", 0.0),
+                    "device": gpu_ms,
+                    "postprocess": 0.0,
+                }
+                self._record_inference(
+                    results, ts, stage_ms, count_inference=True
+                )
+                with self._metrics_lock:
+                    self._last_result = results
+                    self._last_frame = annotated_frame
+            except Exception:
+                self.logger.exception(
+                    "Camera '%s': engine GPU stage failed", self._cam_name
+                )
+            finally:
+                # Make sure the device worker is never left waiting if this
+                # frame's fetch failed.
+                self._engine_drain_done.set()
 
     def _record_inference(
         self,
@@ -1286,6 +1432,15 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
             self._last_result = results
             self._last_frame = annotated_frame
         elif self._use_pipeline:
+            if getattr(self.model, "model_type", None) == "engine":
+                # Engine models run the 3-stage pipeline on background threads
+                # (preprocess -> GPU -> drain+annotate). get_yolo_data() simply
+                # reads the latest already-annotated result, so the main loop is
+                # never blocked on a GPU sync.
+                with self._metrics_lock:
+                    results = self._last_result
+                    annotated_frame = self._last_frame
+                return results, annotated_frame
             try:
                 preprocessed, orig_frame, orig_shape = self._preproc_q.get(
                     timeout=None if self.frame_sync else self._pipeline_timeout
@@ -1759,10 +1914,13 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
     def destroy(self):
         super().destroy()
         self._tpu_stop.set()
+        self._engine_stop.set()
         for thread in (
             self._preproc_thread,
             self._tpu_device_thread,
             self._tpu_post_thread,
+            self._engine_device_thread,
+            self._engine_gpu_thread,
         ):
             if thread and thread.is_alive():
                 thread.join(timeout=5)

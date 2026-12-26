@@ -636,6 +636,14 @@ class GenericYolo:
         self._preprocess_bufs: list[np.ndarray | None] = [None, None]
         self._preprocess_buf_idx = 0
 
+        # TensorRT async inference bookkeeping (engine models only).
+        # _engine_stage_async launches H2D + kernel on the engine stream without
+        # synchronizing; _engine_drain collects the outputs. A single lock
+        # serializes access to the shared engine stream/buffers.
+        self._engine_async_lock = threading.Lock()
+        self._engine_async_seq = 0
+        self._engine_async_pending: dict[int, list[str]] = {}
+
         self.has_hardware_nms = self.output["format"] == "hardware_nms"
         self.model_type = None
 
@@ -1451,7 +1459,13 @@ class GenericYolo:
             out["score_mode"],
         )
 
-    def _infer_engine(self, preprocessed: np.ndarray, orig_shape) -> Results:
+    def _engine_stage_async(self, preprocessed: np.ndarray) -> int:
+        """Bind input (H2D) and launch the kernel on the engine stream.
+
+        Returns a sequence id. Does NOT synchronize - the caller collects
+        outputs with _engine_drain(seq). Only one device call is in flight at a
+        time (device is the bottleneck, so serial launch loses nothing).
+        """
         import torch
 
         from iSpy.vision.engine_utils import (
@@ -1459,21 +1473,16 @@ class GenericYolo:
             execute_bound_async_v3,
         )
 
-        inp = preprocessed
         engine = self.model
         context = self._engine_context
         if context is None:
             raise RuntimeError(
                 "TensorRT execution context missing - engine failed to load"
             )
-
-        # Engine inference requires a CUDA-capable GPU / TensorRT runtime.
-        # Do not create an invalid cuda:-1 stream; instead, raise a clear error.
         if not torch.cuda.is_available():
             raise RuntimeError(
                 "TensorRT engine inference requires a CUDA-capable GPU, "
-                "but no CUDA-capable device is available. "
-                "Fall back to a .pt or .onnx model for CPU inference."
+                "but no CUDA-capable device is available."
             )
 
         device_index = int(self.device) if isinstance(self.device, int) else 0
@@ -1485,22 +1494,79 @@ class GenericYolo:
             self._engine_stream = torch.cuda.Stream(device=cuda_device)
             self._engine_buffers = {}  # name -> torch tensor, reused across calls
 
-        inputs = {name: inp for name in self._engine_input_names}
-        with torch.cuda.device(device_index), torch.cuda.stream(self._engine_stream):
-            # bind_engine_io copies the input tensor on the current CUDA stream;
-            # execute_async_v3 must run on that same stream so it never reads
-            # the input buffer before the copy/upload has completed.
-            output_names = bind_engine_io(
-                engine, context, inputs, self._engine_buffers, device=device_index
-            )
-            if not output_names:
-                raise RuntimeError("TensorRT engine exposed no output tensors")
-            execute_bound_async_v3(context, self._engine_stream.cuda_stream)
+        inputs = {name: preprocessed for name in self._engine_input_names}
+        with self._engine_async_lock:
+            with torch.cuda.device(device_index), torch.cuda.stream(
+                self._engine_stream
+            ):
+                # bind_engine_io copies the input tensor on the current CUDA
+                # stream; execute_async_v3 runs on that same stream so it never
+                # reads the input buffer before the upload completes.
+                output_names = bind_engine_io(
+                    engine, context, inputs, self._engine_buffers, device=device_index
+                )
+                if not output_names:
+                    raise RuntimeError("TensorRT engine exposed no output tensors")
+                execute_bound_async_v3(
+                    context, self._engine_stream.cuda_stream
+                )
+                # Record a completion event on the engine stream so drains can
+                # poll event.query() non-blockingly instead of blocking a thread
+                # on stream.synchronize() for the full kernel duration.
+                event = torch.cuda.Event(enable_timing=False)
+                event.record(self._engine_stream)
+            seq = self._engine_async_seq
+            self._engine_async_seq += 1
+            self._engine_async_pending[seq] = (output_names, event)
+        return seq
 
-        self._engine_stream.synchronize()
+    def _engine_drain(self, seq: int, orig_shape) -> Results:
+        """Fetch outputs (polling the CUDA event non-blockingly), D2H and postprocess.
 
-        outputs = [self._engine_buffers[name].cpu().numpy() for name in output_names]
+        Polls ``event.query()`` instead of blocking on ``stream.synchronize()`` so
+        this thread yields CPU while the GPU runs - that lets preprocess of the
+        next frame run concurrently with this frame's GPU execution, which is
+        what lets overlapped inference approach device-rate throughput.
+
+        Must be called once for every seq returned by _engine_stage_async.
+        Equivalent to _engine_fetch(seq) followed by postprocess().
+        """
+        outputs = self._engine_fetch(seq)
         return self.postprocess(outputs, orig_shape)
+
+    def _engine_fetch(self, seq: int) -> list:
+        """Poll the engine completion event and D2H the outputs for ``seq``.
+
+        Returns the raw output arrays (one per engine output tensor), ready for
+        :meth:`postprocess`. Blocks only briefly (polling with CPU yields) until
+        the GPU work for ``seq`` finishes; it never blocks a thread on a GPU
+        sync for the full kernel duration.
+        """
+        with self._engine_async_lock:
+            pending = self._engine_async_pending.pop(seq, None)
+        if pending is None:
+            raise RuntimeError(f"No pending engine inference for seq {seq}")
+        output_names, event = pending
+
+        deadline = time.perf_counter() + 10.0
+        while not event.query():
+            if time.perf_counter() > deadline:
+                raise RuntimeError(f"TensorRT engine inference seq {seq} timed out")
+            time.sleep(0.0002)  # yield CPU while waiting for the GPU kernel
+
+        return [
+            self._engine_buffers[name].cpu().numpy() for name in output_names
+        ]
+
+    def _infer_engine(self, preprocessed: np.ndarray, orig_shape) -> Results:
+        """Serial engine inference (H2D -> kernel -> D2H -> postprocess).
+
+        Kept as the synchronous entry point used by predict() and the frame
+        list path. Equivalent to _engine_stage_async() followed by
+        _engine_drain().
+        """
+        seq = self._engine_stage_async(preprocessed)
+        return self._engine_drain(seq, orig_shape)
 
     def _run_engine(self, frame: np.ndarray, orig_shape) -> Results:
         return self._infer_engine(self._preprocess_frame(frame), orig_shape)
