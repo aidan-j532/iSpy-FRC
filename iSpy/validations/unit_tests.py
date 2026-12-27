@@ -48,6 +48,7 @@ torch_mod.device = MagicMock()
 torch_mod.cuda = MagicMock()
 torch_mod.cuda.is_available = MagicMock(return_value=False)
 torch_mod.cuda.device_count = MagicMock(return_value=0)
+torch_mod.float32 = np.float32
 sys.modules["torch"] = torch_mod
 
 scipy_mod = types.ModuleType("scipy")
@@ -137,7 +138,7 @@ class _FakeTorchTensor:
         self.dtype = array.dtype
         self.shape = array.shape
 
-    def to(self, device):
+    def to(self, device, non_blocking=False):
         return self
 
     def data_ptr(self):
@@ -149,11 +150,14 @@ class _FakeTorchTensor:
     def numpy(self):
         return self.array
     
-    def copy_(self, other):
+    def copy_(self, other, non_blocking=False):
         return self
 
+    def is_pinned(self):
+        return False
+
 torch_mod.from_numpy = lambda array: _FakeTorchTensor(array)
-torch_mod.empty = lambda shape, dtype, device: _FakeTorchTensor(
+torch_mod.empty = lambda shape, dtype=None, device=None, pin_memory=False: _FakeTorchTensor(
     np.empty(shape, dtype=dtype)
 )
 
