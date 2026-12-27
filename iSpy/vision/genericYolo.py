@@ -653,6 +653,9 @@ class GenericYolo:
         self.max_batch_size = 1
         self.is_dynamic_batch = False
         self._engine_input_shape: tuple | None = None
+        # True GPU kernel duration of the most recent engine launch (ms),
+        # measured with CUDA timing events - see _engine_stage_async/_engine_fetch.
+        self._last_kernel_ms: float | None = None
 
         self.has_hardware_nms = self.output["format"] == "hardware_nms"
         self.model_type = None
@@ -1606,9 +1609,19 @@ class GenericYolo:
                 )
                 if not output_names:
                     raise RuntimeError("TensorRT engine exposed no output tensors")
+                # Bracket only the kernel with timing events. Stream ordering
+                # puts kernel_start after the H2D copy completes, so the
+                # elapsed_time() in _engine_fetch measures the true GPU kernel
+                # duration - independent of when the CPU thread gets around to
+                # polling (a late poll must not make a finished kernel look
+                # free, which made 'dev cap' swing 2000 -> 30).
+                kernel_start = torch.cuda.Event(enable_timing=True)
+                kernel_start.record(self._engine_stream)
                 execute_bound_async_v3(
                     context, self._engine_stream.cuda_stream
                 )
+                kernel_end = torch.cuda.Event(enable_timing=True)
+                kernel_end.record(self._engine_stream)
                 # Record a completion event on the engine stream so drains can
                 # poll event.query() non-blockingly instead of blocking a thread
                 # on stream.synchronize() for the full kernel duration.
@@ -1616,7 +1629,12 @@ class GenericYolo:
                 event.record(self._engine_stream)
             seq = self._engine_async_seq
             self._engine_async_seq += 1
-            self._engine_async_pending[seq] = (output_names, event)
+            self._engine_async_pending[seq] = (
+                output_names,
+                event,
+                kernel_start,
+                kernel_end,
+            )
         return seq
 
     def _engine_drain(self, seq: int, orig_shape) -> Results:
@@ -1640,18 +1658,28 @@ class GenericYolo:
         :meth:`postprocess`. Blocks only briefly (polling with CPU yields) until
         the GPU work for ``seq`` finishes; it never blocks a thread on a GPU
         sync for the full kernel duration.
+
+        Also records the true GPU kernel duration (``self._last_kernel_ms``,
+        measured between the CUDA timing events recorded in
+        _engine_stage_async) so metrics report the actual device time rather
+        than wall-clock poll time.
         """
         with self._engine_async_lock:
             pending = self._engine_async_pending.pop(seq, None)
         if pending is None:
             raise RuntimeError(f"No pending engine inference for seq {seq}")
-        output_names, event = pending
+        output_names, event, kernel_start, kernel_end = pending
 
         deadline = time.perf_counter() + 10.0
         while not event.query():
             if time.perf_counter() > deadline:
                 raise RuntimeError(f"TensorRT engine inference seq {seq} timed out")
             time.sleep(0.0002)  # yield CPU while waiting for the GPU kernel
+
+        try:
+            self._last_kernel_ms = float(kernel_start.elapsed_time(kernel_end))
+        except Exception:
+            pass  # timing events unavailable - callers fall back to wall-clock
 
         return [
             self._engine_buffers[name].cpu().numpy() for name in output_names

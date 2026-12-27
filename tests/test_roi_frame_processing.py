@@ -15,6 +15,7 @@ import logging
 import threading
 import time
 import unittest
+from collections import deque
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -350,6 +351,117 @@ class EngineBatchInferTests(unittest.TestCase):
                 [np.zeros((1, 3, 640, 640), dtype=np.float32) for _ in range(4)],
                 [(100, 100, 3)] * 4,
             )
+
+
+class _FakeTimingEvent:
+    """CUDA-event double: query() is done and elapsed_time() is fixed."""
+
+    def __init__(self, elapsed_ms):
+        self._elapsed_ms = elapsed_ms
+
+    def query(self):
+        return True
+
+    def elapsed_time(self, other):
+        return self._elapsed_ms
+
+
+class _FakeBuffer:
+    def __init__(self, array):
+        self._array = array
+
+    def cpu(self):
+        return self
+
+    def numpy(self):
+        return self._array
+
+
+class EngineKernelTimingTests(unittest.TestCase):
+    """True kernel timing: _engine_fetch records the GPU duration, and metrics
+    prefer it over wall-clock so 'dev cap' stops swinging with thread
+    scheduling and camera idle gaps."""
+
+    def _model_with_pending(self, kernel_ms):
+        model = GenericYolo.__new__(GenericYolo)
+        model._engine_async_lock = threading.Lock()
+        # elapsed_time() is called on kernel_start, so the fake must carry
+        # the duration on the start event.
+        model._engine_async_pending = {
+            0: (["out"], _FakeTimingEvent(0.0),
+                _FakeTimingEvent(kernel_ms), _FakeTimingEvent(0.0))
+        }
+        model._engine_buffers = {"out": _FakeBuffer(np.zeros((1, 1000, 6)))}
+        model._last_kernel_ms = None
+        return model
+
+    def test_fetch_records_true_kernel_ms(self):
+        model = self._model_with_pending(kernel_ms=4.7)
+        outputs = model._engine_fetch(0)
+        self.assertEqual(len(outputs), 1)
+        self.assertAlmostEqual(model._last_kernel_ms, 4.7)
+
+    def test_fetch_without_timing_events_keeps_none(self):
+        model = self._model_with_pending(kernel_ms=4.7)
+        # Simulate elapsed_time raising (events without timing support).
+        class Broken(_FakeTimingEvent):
+            def elapsed_time(self, other):
+                raise RuntimeError("timing unsupported")
+
+        model._engine_async_pending[0] = (
+            ["out"], _FakeTimingEvent(0.0), Broken(4.7), Broken(0.0)
+        )
+        model._engine_fetch(0)
+        self.assertIsNone(model._last_kernel_ms)
+
+    def test_device_stage_ms_prefers_kernel_time(self):
+        model = self._model_with_pending(kernel_ms=4.7)
+        model._last_kernel_ms = 4.7
+        self.assertAlmostEqual(
+            ObjectDetectionPipeline._device_stage_ms(model, wall_clock_ms=33.0),
+            4.7,
+        )
+
+    def test_device_stage_ms_falls_back_to_wall_clock(self):
+        model = self._model_with_pending(kernel_ms=4.7)
+        model._last_kernel_ms = None
+        self.assertAlmostEqual(
+            ObjectDetectionPipeline._device_stage_ms(model, wall_clock_ms=33.0),
+            33.0,
+        )
+
+
+class InferenceTimeSmoothingTests(unittest.TestCase):
+    """get_inference_time_s averages recent device samples so DVFS-driven
+    kernel-time variance (5-25ms on an idle Orin) doesn't jump the console."""
+
+    def _pipeline(self, samples):
+        pipeline = ObjectDetectionPipeline.__new__(ObjectDetectionPipeline)
+        pipeline._metrics_lock = threading.Lock()
+        pipeline._last_inference_ms = samples[-1]["device"]
+        pipeline._timing_samples = deque(samples, maxlen=4096)
+        pipeline._timing_samples_seen = len(samples)
+        return pipeline
+
+    def test_returns_rolling_mean_of_recent_samples(self):
+        # 20 samples: first 8 are 5ms, last 12 are 25ms -> mean of the last
+        # 12 samples is exactly 25ms even though the raw history mixes both.
+        samples = [{"device": 5.0}] * 8 + [{"device": 25.0}] * 12
+        pipeline = self._pipeline(samples)
+        self.assertAlmostEqual(pipeline.get_inference_time_s(), 0.025)
+
+    def test_uses_all_samples_when_fewer_than_window(self):
+        samples = [{"device": 10.0}, {"device": 20.0}]
+        pipeline = self._pipeline(samples)
+        self.assertAlmostEqual(pipeline.get_inference_time_s(), 0.015)
+
+    def test_none_when_no_inference_yet(self):
+        pipeline = ObjectDetectionPipeline.__new__(ObjectDetectionPipeline)
+        pipeline._metrics_lock = threading.Lock()
+        pipeline._last_inference_ms = None
+        pipeline._timing_samples = deque(maxlen=4096)
+        pipeline._timing_samples_seen = 0
+        self.assertIsNone(pipeline.get_inference_time_s())
 
 
 class PipelineROITests(unittest.TestCase):

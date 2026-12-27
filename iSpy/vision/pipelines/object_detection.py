@@ -1244,7 +1244,12 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
                 try:
                     inference_start = time.perf_counter()
                     results = batcher.infer(preprocessed, orig_shape)
-                    gpu_ms = (time.perf_counter() - inference_start) * 1000
+                    # batcher.infer() wall-clock includes waiting for other
+                    # cameras' frames - that is not GPU time. Report the true
+                    # kernel duration when the timing events provided one.
+                    gpu_ms = self._device_stage_ms(
+                        model, (time.perf_counter() - inference_start) * 1000
+                    )
                     self._publish_engine_result(item, results, gpu_ms)
                 except Exception:
                     self.logger.exception(
@@ -1299,7 +1304,9 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
                 # Outputs drained (D2H) from the shared buffers - the device
                 # worker may launch the next kernel now.
                 self._engine_drain_done.set()
-                gpu_ms = (time.perf_counter() - inference_start) * 1000
+                gpu_ms = self._device_stage_ms(
+                    model, (time.perf_counter() - inference_start) * 1000
+                )
 
                 results = model.postprocess(outputs, orig_shape)
                 self._publish_engine_result(item, results, gpu_ms)
@@ -1311,6 +1318,24 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
                 # Make sure the device worker is never left waiting if this
                 # frame's fetch failed.
                 self._engine_drain_done.set()
+
+    @staticmethod
+    def _device_stage_ms(model, wall_clock_ms: float) -> float:
+        """Device-stage time for metrics: the true GPU kernel duration when the
+        engine recorded it (CUDA timing events), else the wall-clock fallback.
+
+        The wall-clock around fetch/infer includes CPU scheduling and, for the
+        shared batcher, waiting for other cameras - none of that is GPU time,
+        and reporting it made the console 'dev cap' swing wildly.
+        """
+        kernel_ms = getattr(model, "_last_kernel_ms", None)
+        try:
+            kernel_ms = float(kernel_ms)
+        except (TypeError, ValueError):
+            kernel_ms = None
+        if kernel_ms is not None and kernel_ms >= 0:
+            return kernel_ms
+        return max(0.0, wall_clock_ms)
 
     def _record_inference(
         self,
@@ -1329,11 +1354,24 @@ class ObjectDetectionPipeline(OptimizableModelPipeline, VisionPipeline):
             self._timing_samples_seen += 1
             self._last_inference_ms = max(0.0, float(sample.get("device", 0.0) or 0.0))
 
+    # Number of recent device samples averaged for the console metric. The
+    # Orin's DVFS downclocks the GPU while it idles between camera frames, so
+    # individual kernel times vary (5-25ms measured); a short rolling mean is
+    # a stable estimate of the real per-frame device cost.
+    _INFERENCE_SMOOTHING_SAMPLES = 12
+
     def get_inference_time_s(self) -> float | None:
         with self._metrics_lock:
             if self._last_inference_ms is None:
                 return None
-            return self._last_inference_ms / 1000.0
+            samples = [
+                float(s.get("device", 0.0) or 0.0)
+                for s in self._timing_samples
+                if s.get("device") is not None
+            ][-self._INFERENCE_SMOOTHING_SAMPLES :]
+            if not samples:
+                return self._last_inference_ms / 1000.0
+            return (sum(samples) / len(samples)) / 1000.0
 
     def benchmark_metrics(self, since_count: int = 0) -> dict:
         with self._metrics_lock:
