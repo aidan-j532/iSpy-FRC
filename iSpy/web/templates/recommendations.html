@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% block title %}Recommendations - iSpy{% endblock %}
+{% block content %}
+<h1>Recommendations</h1>
+<p class="page-subtitle">Suggestions to improve vision reliability and accuracy.</p>
+
+<div class="card">
+  <div id="rec-summary" class="text-dim"></div>
+  <div id="rec-list"></div>
+</div>
+
+<script>
+async function loadRecommendations() {
+  const summary = document.getElementById('rec-summary');
+  const list = document.getElementById('rec-list');
+  try {
+    const data = await fetch('/api/recommendations').then(r => r.json());
+    const recs = data.recommendations || [];
+    const critical = data.critical_count || 0;
+    summary.textContent = critical
+      ? `${critical} critical recommendation${critical !== 1 ? 's' : ''} - review these first.`
+      : 'No recommendations - vision setup looks good.';
+    summary.className = critical ? 'text-bad' : 'text-dim';
+    if (recs.length === 0) {
+      list.innerHTML = '<div class="empty-state">No recommendations.</div>';
+      return;
+    }
+    list.innerHTML = recs.map(r => {
+      const sev = r.severity || 'normal';
+      return `
+        <div class="det-item">
+          <span class="det-class plugin-pill pill-${sev}">${sev}</span>
+          <span class="det-count">${escapeHtml(r.message || '')}</span>
+        </div>`;
+    }).join('');
+  } catch (e) {
+    summary.textContent = 'Could not load recommendations.';
+    list.innerHTML = '<div class="empty-state">Failed to load recommendations.</div>';
+    console.error('Recommendations load failed:', e);
+  }
+}
+
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>\"']/g, c => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[c]));
+}
+
+loadRecommendations();
+</script>
+{% endblock %}

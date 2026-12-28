@@ -132,10 +132,51 @@ function applyFpsWarning(count) {
   }
 }
 
+// Hold the last shown stat values so live ticks don't rewrite the DOM (and
+// blink) when nothing meaningful changed. Vision time is only refreshed when
+// inference actually ran; loop time only refreshes on a >=0.5 ms change to
+// suppress jitter between 0.3 ms and 0.4 ms while still showing real spikes.
+let lastShown = { vis: null, loop: null };
+
+function setStat(id, value, unit) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  const text = value == null ? '--' : value + unit;
+  if (el.textContent !== text) el.textContent = text;
+}
+
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>\"']/g, c => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[c]));
+}
+
 function applyTick(data) {
   document.getElementById('s-fps').textContent = data.fps ?? '--';
-  document.getElementById('s-vis').innerHTML = (data.vision_ms ?? '--') + '<span class="stat-unit">ms</span>';
-  document.getElementById('s-loop').innerHTML = (data.loop_s ?? '--') + '<span class="stat-unit">ms</span>';
+
+  // Inference: keep the last shown value when no inference ran this tick so
+  // the card doesn't blink between 0 ms and a real measurement.
+  const vis = data.vision_ms;
+  const running = data.vision_running;
+  if (vis != null && vis > 0) {
+    lastShown.vis = vis;
+    setStat('s-vis', vis, ' ms');
+  } else if (lastShown.vis !== null) {
+    setStat('s-vis', lastShown.vis, ' ms');
+  } else {
+    setStat('s-vis', '--', ' ms');
+  }
+
+  // Loop: suppress sub-millisecond jitter; still show genuine spikes.
+  const loop = data.loop_s;
+  if (loop != null) {
+    const showLoop = lastShown.loop === null || Math.abs(loop - lastShown.loop) >= 0.5;
+    if (showLoop) lastShown.loop = loop;
+    setStat('s-loop', showLoop ? loop : lastShown.loop, ' ms');
+  } else {
+    setStat('s-loop', '--', ' ms');
+  }
+
   document.getElementById('s-det').textContent = data.detections ?? '--';
   document.getElementById('s-lag').innerHTML = (data.camera_lag_ms ?? '--') + '<span class="stat-unit">ms</span>';
   if (data.uptime_s != null) document.getElementById('s-up').textContent = formatUptime(data.uptime_s);
@@ -154,12 +195,14 @@ function applyTick(data) {
     const cams = data.cameras;
     const camHtml = cams.length === 0
       ? '<div class="empty-state">No active camera feeds</div>'
-      : cams.map(c => `
+      : cams.map(c => {
+        const statusText = c.ok ? 'ok' : c.stale ? 'stale' : 'offline';
+        return `
         <div class="cam-item">
-          <span class="status-dot ${c.ok ? 'status-ok' : c.stale ? 'status-warn' : 'status-bad'}"></span>
-          <span class="cam-name">${c.name}</span>
-          <span class="cam-meta">${c.frame_age_ms != null ? c.frame_age_ms + 'ms' : '--'}${c.resolution ? ' | ' + c.resolution : ''}</span>
-        </div>`).join('');
+          <span class="status-dot ${c.ok ? 'status-ok' : c.stale ? 'status-warn' : 'status-bad'}" aria-label="Camera ${escapeHtml(c.name)} is ${statusText}"></span>
+          <a href="/cameras" class="cam-name">${escapeHtml(c.name)}</a>
+          <span class="cam-meta">${statusText}${c.frame_age_ms != null ? ' · ' + c.frame_age_ms + 'ms' : ''}${c.resolution ? ' | ' + c.resolution : ''}</span>
+        </div>`}).join('');
     document.getElementById('camera-list').innerHTML = camHtml;
   }
 

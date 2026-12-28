@@ -240,9 +240,5 @@ async function refresh() {
   } catch(e) { console.error('Metrics refresh failed:', e); metricsConn.fail(); }
 }
 ispyPoll(refresh, 1000);
-
-window.addEventListener('beforeunload', () => {
-  navigator.sendBeacon('/api/metrics/save');
-});
 </script>
 {% endblock %}

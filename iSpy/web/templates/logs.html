@@ -74,6 +74,25 @@ const autoscroll = document.getElementById('autoscroll');
 const paused = document.getElementById('paused');
 let lastContent = '';
 
+function updateLiveIndicator() {
+  const live = document.querySelector('.log-live');
+  if (!live) return;
+  if (paused.checked) {
+    live.textContent = 'Paused';
+    live.style.color = 'var(--text-muted)';
+    const dot = live.previousElementSibling;
+    if (dot) dot.style.animation = 'none';
+  } else {
+    live.textContent = 'Live logs';
+    live.style.color = '';
+    const dot = live.previousElementSibling;
+    if (dot) dot.style.animation = '';
+  }
+}
+paused.addEventListener('change', updateLiveIndicator);
+autoscroll.addEventListener('change', updateLiveIndicator);
+updateLiveIndicator();
+
 function colorize(line) {
   const esc = line.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   if (/\bERROR\b|\bCRITICAL\b/.test(line)) return `<span class="log-error">${esc}</span>`;

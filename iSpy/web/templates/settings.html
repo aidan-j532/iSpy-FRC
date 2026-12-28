@@ -421,8 +421,37 @@ block head %}
   </div>
 </div>
 
+  <div class="card">
+    <div class="settings-section">
+      <h3>
+        Tutorial<button
+          type="button"
+          class="help-tip"
+          data-help="Re-run the first-run tour that walks through the main pages."
+          aria-label="More information"
+        >?</button>
+      </h3>
+      <p class="text-dim">
+        A short guided tour of the dashboard, cameras, health, metrics, models,
+        add-ons, logs, and settings.
+      </p>
+      <button type="button" class="btn" onclick="reopenTutorial()">
+        Reopen tutorial
+      </button>
+    </div>
+  </div>
+</div>
+
 <script>
   const ABOUT_LICENSE = "PolyForm Noncommercial License 1.0.0";
+
+  function reopenTutorial() {
+    if (typeof window.ispyTour === "object" && window.ispyTour.start) {
+      window.ispyTour.start();
+      return;
+    }
+    showToast("Tutorial is not available right now.", "error");
+  }
 
   async function loadAbout() {
     const verEl = document.getElementById("about-version");

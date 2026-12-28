@@ -529,6 +529,7 @@ const camModal = {
   profiles: [],      // /api/model_profiles/<pipeline> items
   classNames: [],    // detected classes of the camera's vision model
   availableSources: {},
+  dirty: false,      // true when the user has changed a field but not saved
 };
 
 /* Common (non-schema) field definitions */
@@ -560,7 +561,7 @@ async function _syncUnit() {
 const COMMON_FIELDS = {
   device: { label: 'Device', type: 'device', required: true, help: 'A physical camera detected on this machine.' },
   source: { label: 'Source', type: 'text', required: true, help: 'Camera index (e.g. 0), a /dev/video path, or an RTSP / MJPEG URL.' },
-  camera_type: { label: 'Camera Type', type: 'select', required: true, default: 'opencv', options: CAMERA_ADMIN ? ['opencv', 'tello'] : ['opencv'], help: 'Select the camera source type (most likely OpenCV). Replay cameras are not created here - use `ispy-boot --replay <session folder>`.' },
+  camera_type: { label: 'Camera Type', type: 'select', required: true, default: 'opencv', options: CAMERA_ADMIN ? ['opencv', 'tello'] : ['opencv'], help: 'Select the camera source type (most likely OpenCV). Replay cameras are not created here - use ispy-boot --replay <session folder>.' },
   name: { label: 'Name', type: 'text', required: true, default: '', help: 'Short unique name used on the dashboard and in code (e.g. front_cam).' },
   pipeline: { label: 'Pipeline', type: 'pipeline', required: true },
   replay_cam: { label: 'Recorded Camera', type: 'text', default: '', help: 'Which camera to replay out of a session folder. Leave blank to take the first one found.' },
@@ -1180,11 +1181,26 @@ function readField(key) {
 }
 
 function closeCameraModal() {
+  if (camModal.dirty && typeof showConfirmDialog === 'function') {
+    showConfirmDialog({
+      header: 'Discard changes?',
+      description: 'You have unsaved camera settings. Leave without saving?',
+      continueMessage: 'Discard',
+      onClose: discardCameraModal,
+      onCancel: () => {},
+    });
+    return;
+  }
+  discardCameraModal();
+}
+
+function discardCameraModal() {
   $id('camera-modal').style.display = 'none';
   $id('camera-modal-body').innerHTML = '';
   camModal.fields.clear();
   camModal.data = null;
   camModal.flow.index = 0;
+  camModal.dirty = false;
 }
 
 async function loadPipelines() {
@@ -1336,6 +1352,7 @@ async function openCameraModal(mode, arg) {
   COMMON_FIELDS.y.unit = _posUnit();
   COMMON_FIELDS.height.unit = _posUnit();
   camModal.mode = mode;
+  camModal.dirty = false;
   camModal.data = null;
   camModal.discoverPath = arg;
   camModal.availableSources = {};
@@ -1476,6 +1493,15 @@ async function openCameraModal(mode, arg) {
   if (mode === 'add') { prefillFirstModel(); }
   initSettingsFlow();
   $id('camera-modal').style.display = 'flex';
+
+  // Mark the modal dirty whenever the user changes a field, so Cancel /
+  // backdrop / Escape can't silently discard unsaved work.
+  const modalBody = $id('camera-modal-body');
+  const markDirty = () => { camModal.dirty = true; };
+  modalBody.removeEventListener('input', markDirty);
+  modalBody.removeEventListener('change', markDirty);
+  modalBody.addEventListener('input', markDirty);
+  modalBody.addEventListener('change', markDirty);
 }
 
 /* stepped flow, one section at a time. the last one says "Save and Quit" instead
@@ -2681,6 +2707,11 @@ function toggleLightboxMax() {
 // esc backs out one step at a time, max view first then the whole lightbox
 function lightboxKey(e) {
   if (e.key !== 'Escape') return;
+  const modal = $id('camera-modal');
+  if (modal.style.display !== 'none') {
+    closeCameraModal();
+    return;
+  }
   if ($id('camera-lightbox').style.display === 'none') return;
   if ($id('camera-lightbox').classList.contains('camera-lightbox-max')) exitLightboxMax();
   else closeCameraLightbox();

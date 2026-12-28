@@ -319,7 +319,7 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 .btn-bad:hover { background: var(--bad-hover); border-color: var(--bad-hover); }
 .btn-warn { background: var(--warn); color: var(--on-warn); }
 .btn-warn:hover { background: var(--warn-hover); color: var(--on-warn); border-color: var(--warn-hover); }
-.btn-sm { padding: 3px 8px; font-size: 0.76rem; border-radius: var(--radius-sm); }
+.btn-sm { padding: 3px 8px; font-size: 0.76rem; border-radius: var(--radius-sm); min-height: 24px; }
 .btn-danger { background: var(--bad); color: var(--on-bad); }
 .btn-danger:hover { background: var(--bad-hover); }
 .btn-outline {
@@ -1101,11 +1101,11 @@ body.connection-lost {
   border-color: var(--warn);
 }
 
-.switch { position: relative; display: inline-block; width: 40px; height: 22px; flex: none; }
+.switch { position: relative; display: inline-block; width: 40px; height: 24px; flex: none; }
 .switch input { opacity: 0; width: 0; height: 0; }
 .switch .slider {
   position: absolute; cursor: pointer; inset: 0;
-  background: var(--border); border-radius: 11px;
+  background: var(--border); border-radius: 12px;
   transition: background 0.2s;
 }
 .switch .slider::before {
@@ -1113,6 +1113,7 @@ body.connection-lost {
   left: 3px; top: 3px; background: #fff; border-radius: 50%;
   transition: transform 0.2s;
 }
+.switch input:focus-visible + .slider { outline: 2px solid var(--accent); outline-offset: 2px; }
 .switch input:checked + .slider { background: var(--accent); }
 .switch input:checked + .slider::before { transform: translateX(18px); }
 
@@ -1182,8 +1183,8 @@ body.connection-lost {
   align-items: center;
   justify-content: center;
   flex: none;
-  width: 18px;
-  height: 18px;
+  width: 24px;
+  height: 24px;
   padding: 0;
   margin: 0 0 0 6px;
   border: 1px solid var(--border-light);
@@ -1191,7 +1192,7 @@ body.connection-lost {
   background: transparent;
   color: var(--text-muted);
   font-family: var(--font);
-  font-size: 0.68rem;
+  font-size: 0.72rem;
   font-weight: 700;
   line-height: 1;
   cursor: pointer;

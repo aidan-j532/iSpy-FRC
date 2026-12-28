@@ -33,6 +33,29 @@
     return document.querySelectorAll('[data-ispy-control-action]');
   }
 
+  // When the control stack is closed the Stop/Restart buttons are only hidden
+  // visually (opacity). Keep them out of the keyboard tab order and the
+  // accessibility tree while closed so keyboard users cannot land on invisible,
+  // destructive controls.
+  function setControlActionsVisible(visible) {
+    const actions = document.getElementById('ispy-control-actions');
+    const buttons = controlActionButtons();
+    if (actions) {
+      if (visible) {
+        actions.removeAttribute('inert');
+      } else {
+        actions.setAttribute('inert', '');
+      }
+    }
+    buttons.forEach(function (button) {
+      if (visible) {
+        button.removeAttribute('tabindex');
+      } else {
+        button.setAttribute('tabindex', '-1');
+      }
+    });
+  }
+
   function resetControl() {
     controlPending = null;
     controlActionButtons().forEach(function (button) {
@@ -43,6 +66,7 @@
     const control = document.getElementById('ispy-control');
     if (control) {
       control.classList.remove('open');
+      setControlActionsVisible(false);
       const toggle = document.getElementById('ispy-control-toggle');
       if (toggle) toggle.setAttribute('aria-expanded', 'false');
     }
@@ -52,6 +76,7 @@
     const control = document.getElementById('ispy-control');
     if (!control) return;
     control.classList.remove('open');
+    setControlActionsVisible(false);
     const toggle = document.getElementById('ispy-control-toggle');
     if (toggle) toggle.setAttribute('aria-expanded', 'false');
   }
@@ -261,6 +286,7 @@
         event.stopPropagation();
         const open = control.classList.toggle('open');
         toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+        setControlActionsVisible(open);
       });
     }
     control.querySelectorAll('[data-ispy-control-action]').forEach(function (button) {
@@ -277,6 +303,9 @@
     document.addEventListener('keydown', function (event) {
       if (event.key === 'Escape') closeControl();
     });
+    // The stack renders closed by default; keep the actions out of the tab
+    // order until the user opens it.
+    setControlActionsVisible(false);
   }
 
   if (document.readyState === 'loading') {
