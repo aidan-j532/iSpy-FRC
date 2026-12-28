@@ -3,7 +3,6 @@ import sys
 import os
 import platform
 import socket
-import hashlib
 import getpass
 from pathlib import Path
 
@@ -32,38 +31,46 @@ MDNS_HOSTNAME = "ispy"
 
 MDNS_HOSTNAME_ENV = "ISPY_MDNS_HOSTNAME"
 
-def _board_identifier() -> str:
-    for path in ("/etc/machine-id", "/var/lib/dbus/machine-id"):
-        try:
-            with open(path) as f:
-                ident = f.read().strip()
-            if ident:
-                return ident
-        except OSError:
-            continue
-
+def _local_addresses() -> set[str]:
+    addresses = {"127.0.0.1", "::1"}
     try:
-        for iface in sorted(os.listdir("/sys/class/net")):
-            if iface == "lo" or "docker" in iface or iface.startswith("br-"):
-                continue
-            try:
-                with open(f"/sys/class/net/{iface}/address") as f:
-                    mac = f.read().strip().lower()
-            except OSError:
-                continue
-            if mac and mac != "00:00:00:00:00:00":
-                return mac.replace(":", "")
+        for info in socket.getaddrinfo(socket.gethostname(), None):
+            if info[4]:
+                addresses.add(info[4][0])
     except OSError:
         pass
+    try:
+        result = subprocess.run(
+            ["hostname", "-I"], check=False, text=True, capture_output=True
+        )
+        if result.returncode == 0:
+            addresses.update(result.stdout.split())
+    except OSError:
+        pass
+    return addresses
 
-    return socket.gethostname()
+def _mdns_name_in_use(hostname: str) -> bool:
+    try:
+        infos = socket.getaddrinfo(f"{hostname}.local", None)
+    except OSError:
+        return False
+    resolved = {info[4][0] for info in infos if len(info) > 4 and info[4]}
+    if not resolved:
+        return False
+    # Keep our own advertised name when re-running the installer.
+    return not resolved.issubset(_local_addresses())
 
 def default_mdns_hostname() -> str:
     override = os.environ.get(MDNS_HOSTNAME_ENV, "").strip()
     if override:
         return override
-    digest = hashlib.sha256(_board_identifier().encode()).hexdigest()[:6]
-    return f"{MDNS_HOSTNAME}-{digest}"
+    suffix = 1
+    while True:
+        candidate = MDNS_HOSTNAME if suffix == 1 else f"{MDNS_HOSTNAME}-{suffix}"
+        if not _mdns_name_in_use(candidate):
+            return candidate
+        print(f"mDNS hostname {candidate}.local is already in use.")
+        suffix += 1
 
 def setup_mdns(hostname: str | None = None) -> None:
     hostname = hostname or default_mdns_hostname()
@@ -130,6 +137,25 @@ def _setup_mdns_macos(hostname: str | None = None) -> None:
     run(["sudo", "killall", "-HUP", "mDNSResponder"], check=False)
     print(f"mDNS ready - board will be reachable at http://{hostname}.local:5000")
 
+def _update_dhcpcd_hostname(existing: str, hostname: str) -> str:
+    marker = "# iSpy hostname hint"
+    lines = existing.splitlines()
+    for index, line in enumerate(lines):
+        if line.strip() != marker:
+            continue
+        if index + 1 < len(lines) and lines[index + 1].strip().startswith(
+            "hostname "
+        ):
+            lines[index + 1] = f"hostname {hostname}"
+        else:
+            lines.insert(index + 1, f"hostname {hostname}")
+        return "\n".join(lines) + "\n"
+
+    prefix = existing.rstrip("\n")
+    if prefix:
+        prefix += "\n\n"
+    return f"{prefix}{marker}\nhostname {hostname}\n"
+
 def _configure_dhcp_hostname(hostname: str) -> None:
     # try dhcpcd first (common on raspberry pi os / armbian)
     dhcpcd_conf = "/etc/dhcpcd.conf"
@@ -137,10 +163,19 @@ def _configure_dhcp_hostname(hostname: str) -> None:
         try:
             with open(dhcpcd_conf) as f:
                 existing = f.read()
-            marker = "# iSpy hostname hint"
-            if marker not in existing:
-                with open(dhcpcd_conf, "a") as f:
-                    f.write(f"\n{marker}\nhostname {hostname}\n")
+            updated = _update_dhcpcd_hostname(existing, hostname)
+            if updated != existing:
+                result = run(
+                    ["sudo", "tee", dhcpcd_conf],
+                    check=False,
+                    input=updated,
+                )
+                if result.returncode != 0:
+                    print(
+                        "dhcpcd: could not set hostname hint (non-fatal): "
+                        f"{result.stderr.strip()}"
+                    )
+                    return
                 run(["sudo", "systemctl", "restart", "dhcpcd"], check=False)
                 print(f"dhcpcd: configured hostname hint '{hostname}' for DHCP.")
         except Exception as exc:
@@ -189,16 +224,24 @@ def _configure_dhcp_hostname(hostname: str) -> None:
                     with open(path) as f:
                         existing = f.read()
                     if "Hostname" not in existing:
-                        with open(path, "a") as f:
-                            f.write(f"\n[DHCP]\nHostname={hostname}\n")
-                        print(
-                            f"systemd-networkd: configured DHCP hostname in {conffile}."
+                        updated = (
+                            f"{existing.rstrip()}\n\n[DHCP]\nHostname={hostname}\n"
                         )
+                        result = run(
+                            ["sudo", "tee", path], check=False, input=updated
+                        )
+                        if result.returncode == 0:
+                            print(
+                                "systemd-networkd: configured DHCP hostname in "
+                                f"{conffile}."
+                            )
         except Exception as exc:
             print(f"systemd-networkd: could not set DHCP hostname (non-fatal): {exc}")
 
-def run(cmd, check=True):
-    return subprocess.run(cmd, check=check, text=True, capture_output=True)
+def run(cmd, check=True, input=None):
+    return subprocess.run(
+        cmd, check=check, text=True, capture_output=True, input=input
+    )
 
 def get_platform():
     if platform.system() == "Windows":
@@ -490,5 +533,9 @@ def setup(script_path: str, project_root: str | None = None):
         print("Unsupported platform (no systemd detected). Set up a cron job manually:")
         print(f"  @reboot {_make_python()} {os.path.abspath(script_path)}")
 
-if __name__ == "__main__":
+def main() -> int:
     setup("watchdog.py iSpy/boot/service_daemon.py")
+    return 0
+
+if __name__ == "__main__":
+    sys.exit(main())

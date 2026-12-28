@@ -915,13 +915,25 @@ class CameraOpenBoundedTests(unittest.TestCase):
 
 
 class MDNSHostnameTests(unittest.TestCase):
-    def test_default_hostname_has_ispy_prefix_and_stable_suffix(self):
-        from iSpy.boot.setup_service import default_mdns_hostname
+    def test_default_hostname_prefers_short_ispy_name(self):
+        from iSpy.boot import setup_service
 
-        name = default_mdns_hostname()
-        self.assertTrue(name.startswith("ispy-"))
-        self.assertEqual(len(name), len("ispy-") + 6)
-        self.assertEqual(default_mdns_hostname(), name)
+        with mock.patch.object(
+            setup_service, "_mdns_name_in_use", return_value=False
+        ) as in_use:
+            self.assertEqual(setup_service.default_mdns_hostname(), "ispy")
+        in_use.assert_called_once_with("ispy")
+
+    def test_default_hostname_increments_past_names_already_on_network(self):
+        from iSpy.boot import setup_service
+
+        taken = {"ispy": True, "ispy-2": True, "ispy-3": False}
+        with mock.patch.object(
+            setup_service,
+            "_mdns_name_in_use",
+            side_effect=lambda hostname: taken[hostname],
+        ):
+            self.assertEqual(setup_service.default_mdns_hostname(), "ispy-3")
 
     def test_env_override_wins(self):
         from iSpy.boot.setup_service import MDNS_HOSTNAME_ENV, default_mdns_hostname
@@ -930,6 +942,51 @@ class MDNSHostnameTests(unittest.TestCase):
             "os.environ", {MDNS_HOSTNAME_ENV: "my-coproc"}, clear=False
         ):
             self.assertEqual(default_mdns_hostname(), "my-coproc")
+
+    def test_mdns_probe_ignores_this_board_own_address(self):
+        from iSpy.boot import setup_service
+
+        own = "192.168.1.20"
+        other = "192.168.1.99"
+        infos = lambda address: [
+            (
+                setup_service.socket.AF_INET,
+                setup_service.socket.SOCK_STREAM,
+                6,
+                "",
+                (address, 0),
+            )
+        ]
+
+        def resolve(host, *_args, **_kwargs):
+            if host == "ispy.local":
+                return infos(other)
+            if host == "ispy":
+                return infos(own)
+            raise setup_service.socket.gaierror("not found")
+
+        with mock.patch.object(
+            setup_service.socket, "gethostname", return_value="ispy"
+        ):
+            with mock.patch.object(
+                setup_service.socket, "getaddrinfo", side_effect=resolve
+            ):
+                self.assertTrue(setup_service._mdns_name_in_use("ispy"))
+
+        def resolve_self(host, *_args, **_kwargs):
+            if host == "ispy.local":
+                return infos(own)
+            if host == "ispy":
+                return infos(own)
+            raise setup_service.socket.gaierror("not found")
+
+        with mock.patch.object(
+            setup_service.socket, "gethostname", return_value="ispy"
+        ):
+            with mock.patch.object(
+                setup_service.socket, "getaddrinfo", side_effect=resolve_self
+            ):
+                self.assertFalse(setup_service._mdns_name_in_use("ispy"))
 
 
 class ServiceUserTests(unittest.TestCase):

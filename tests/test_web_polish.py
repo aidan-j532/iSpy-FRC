@@ -564,6 +564,78 @@ class TestDashboardSystemStats(unittest.TestCase):
         self.assertNotIn(".dashboard-header .vision-banner", self.CSS)
 
 
+class TestDashboardFpsWarning(unittest.TestCase):
+    DASHBOARD = read("dashboard.html")
+    CSS = (STATIC / "css" / "design.css").read_text(encoding="utf-8")
+
+    def test_fps_stat_has_warning_tooltip_target(self):
+        self.assertIn('id="s-fps"', self.DASHBOARD)
+        self.assertIn('aria-describedby="fps-warn-detail"', self.DASHBOARD)
+        self.assertIn('id="fps-warn-detail"', self.DASHBOARD)
+        self.assertIn('role="tooltip"', self.DASHBOARD)
+
+    def test_apply_fps_warning_reads_camera_warning_count(self):
+        self.assertIn("applyFpsWarning(data.camera_warning_count)", self.DASHBOARD)
+        self.assertIn("function applyFpsWarning(count)", self.DASHBOARD)
+        self.assertIn("cameras with warnings", self.DASHBOARD)
+        self.assertIn("lastFpsWarnCount", self.DASHBOARD)
+
+    def test_warn_css_colors_fps_and_shows_tooltip_on_hover(self):
+        self.assertIn(".stat-card { position: relative; }", self.CSS)
+        self.assertIn(".stat-value.warn { color: var(--warn); }", self.CSS)
+        self.assertIn("#fps-warn-detail", self.CSS)
+        self.assertIn("#s-fps.warn:hover ~ #fps-warn-detail", self.CSS)
+
+    def test_camera_status_marks_warnings_and_counts_them(self):
+        from iSpy.web.modules.dashboard import DashboardModule
+
+        class _Cam:
+            def __init__(self, name, age):
+                self.config = {"name": name}
+                self.source = name
+                self._age = age
+
+            def get_frame_age(self):
+                return self._age
+
+        mod = DashboardModule(
+            context={"cameras": [
+                _Cam("fresh", 0.2),
+                _Cam("stale", 1.5),
+                _Cam("dead", 5.0),
+            ]}
+        )
+        statuses = mod._get_camera_status()
+        self.assertEqual([s["name"] for s in statuses], ["fresh", "stale", "dead"])
+        self.assertFalse(statuses[0]["warning"])
+        self.assertTrue(statuses[1]["warning"])
+        self.assertTrue(statuses[2]["warning"])
+        self.assertEqual(mod._camera_warning_count(statuses), 2)
+
+    def test_full_payload_includes_camera_warning_count(self):
+        from iSpy.web.modules.dashboard import DashboardModule
+
+        class _Cam:
+            def __init__(self, name, age):
+                self.config = {"name": name}
+                self.source = name
+                self._age = age
+
+            def get_frame_age(self):
+                return self._age
+
+        mod = DashboardModule(
+            context={"cameras": [
+                _Cam("fresh", 0.2),
+                _Cam("stale", 1.5),
+                _Cam("dead", 5.0),
+            ]}
+        )
+        payload = mod._build_full_payload()
+        self.assertEqual(payload["camera_warning_count"], 2)
+        self.assertEqual(len(payload["cameras"]), 3)
+
+
 class TestAdvancedSettingsSwitches(unittest.TestCase):
     SETTINGS = read("settings.html")
     ON_OFF_KEYS = ("metrics", "debug_mode", "offline_mode", "admin")

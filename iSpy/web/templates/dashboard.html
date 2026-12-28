@@ -23,7 +23,7 @@
 </header>
 
 <div class="grid stats-grid" id="stats">
-  <div class="card stat-card"><div class="stat-label">FPS</div><div class="stat-value skeleton" id="s-fps">--</div></div>
+  <div class="card stat-card"><div class="stat-label">FPS</div><div class="stat-value skeleton" id="s-fps" aria-describedby="fps-warn-detail">--</div><span id="fps-warn-detail" role="tooltip"></span></div>
   <div class="card stat-card"><div class="stat-label">Inference</div><div class="stat-value skeleton" id="s-vis">--<span class="stat-unit">ms</span></div></div>
   <div class="card stat-card"><div class="stat-label">Loop</div><div class="stat-value skeleton" id="s-loop">--<span class="stat-unit">ms</span></div></div>
   <div class="card stat-card"><div class="stat-label">Detections</div><div class="stat-value skeleton" id="s-det">--</div></div>
@@ -109,6 +109,29 @@ function clearStatSkeletons() {
   document.querySelectorAll('#stats .stat-value.skeleton').forEach(el => el.classList.remove('skeleton'));
 }
 
+// Tracks the last rendered camera-warning count so the FPS title/tooltip is
+// only rewritten when it actually changes. Rewriting it every live tick would
+// keep resetting the browser's native hover-tooltip timer.
+let lastFpsWarnCount = null;
+
+function applyFpsWarning(count) {
+  const fpsEl = document.getElementById('s-fps');
+  const detail = document.getElementById('fps-warn-detail');
+  if (!fpsEl) return;
+  count = count || 0;
+  if (count === lastFpsWarnCount) return;
+  lastFpsWarnCount = count;
+  if (count > 0) {
+    fpsEl.classList.add('warn');
+    fpsEl.title = `${count} cameras with warnings`;
+    if (detail) detail.textContent = `${count} cameras with warnings`;
+  } else {
+    fpsEl.classList.remove('warn');
+    fpsEl.removeAttribute('title');
+    if (detail) detail.textContent = '';
+  }
+}
+
 function applyTick(data) {
   document.getElementById('s-fps').textContent = data.fps ?? '--';
   document.getElementById('s-vis').innerHTML = (data.vision_ms ?? '--') + '<span class="stat-unit">ms</span>';
@@ -116,6 +139,7 @@ function applyTick(data) {
   document.getElementById('s-det').textContent = data.detections ?? '--';
   document.getElementById('s-lag').innerHTML = (data.camera_lag_ms ?? '--') + '<span class="stat-unit">ms</span>';
   if (data.uptime_s != null) document.getElementById('s-up').textContent = formatUptime(data.uptime_s);
+  applyFpsWarning(data.camera_warning_count);
   clearStatSkeletons();
 
   const classes = data.detection_classes || {};

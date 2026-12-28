@@ -176,7 +176,7 @@ These control the process as a whole, not one camera.
 | `camera_configs` | one default camera | object | Per-camera configuration. |
 | `plugins` | empty lists | object | Enabled add-ons. |
 | `rollback` | see below | object | Session recorder settings. |
-| `model_profiles` | `{}` | object | Saved pipeline settings used by Load Profile. |
+| `model_profiles` | `{}` | object | Saved pipeline settings, created with the Save Profile button in the camera editor. |
 
 ### Units and how they interact
 
@@ -768,7 +768,7 @@ Older flat recordings, and the pre-2.0 `recording_<ts>.mp4` files, still list an
 }
 ```
 
-The web UI writes a profile when you save a model-backed camera whose settings pass the pipeline's own profile check, so a profile only ever contains settings that can run. The profile is keyed by pipeline and then by the generated name shown in the Load Profile tab. Loading a profile applies the stored settings to another camera. The snapshot is deep-copied, so later edits to the original camera do not change the profile.
+The web UI writes a profile only when you use the **Save Profile** button on the last step of the camera form and the settings pass the pipeline's own profile check, so a profile only ever contains settings that can run. The profile is keyed by pipeline and then by name - the suggested name is the camera's name. Saved profiles are offered when adding another camera with the same pipeline, and loading one applies the stored settings to the new camera. The snapshot is deep-copied, so later edits to the original camera do not change the profile.
 
 Hand-editing this block is possible but rarely useful. Profiles are a convenience, not a source of truth. If a camera and its profile disagree, the camera wins for that camera.
 

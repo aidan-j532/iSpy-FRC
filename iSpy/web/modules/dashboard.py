@@ -180,13 +180,15 @@ class DashboardModule(WebModule):
             if self._vision_last_tick
             else False
         )
+        cameras = self._get_camera_status()
         self._push_sse(
             {
                 "type": "tick",
                 **tick,
                 "vision_running": vision_running,
                 "detection_classes": det_classes,
-                "cameras": self._get_camera_status(),
+                "cameras": cameras,
+                "camera_warning_count": self._camera_warning_count(cameras),
                 "system": self._get_system_metrics(),
             }
         )
@@ -481,6 +483,7 @@ class DashboardModule(WebModule):
         for cam in cameras:
             try:
                 age = cam.get_frame_age()
+                ok = age < 1.0
                 name = (
                     cam.config.get("name", str(cam.source))
                     if hasattr(cam, "config")
@@ -489,7 +492,10 @@ class DashboardModule(WebModule):
                 cam_status.append(
                     {
                         "name": name,
-                        "ok": age < 1.0,
+                        "ok": ok,
+                        # A camera is "warning" (yellow) whenever it is not
+                        # producing fresh frames: stale or worse.
+                        "warning": not ok,
                         "stale": 1.0 <= age < 3.0,
                         "frame_age_ms": round(age * 1000, 1),
                         "resolution": self._camera_resolution(cam, name),
@@ -500,12 +506,17 @@ class DashboardModule(WebModule):
                     {
                         "name": "unknown",
                         "ok": False,
+                        "warning": True,
                         "stale": False,
                         "frame_age_ms": None,
                         "resolution": None,
                     }
                 )
         return cam_status
+
+    @staticmethod
+    def _camera_warning_count(cam_status: list[dict]) -> int:
+        return sum(1 for c in cam_status if c.get("warning"))
 
     def _build_full_payload(self) -> dict:
         vision_running = (
@@ -518,11 +529,13 @@ class DashboardModule(WebModule):
             detection_classes = dict(self._detection_classes)
             model_info = dict(self._model_info)
             plugin_info = dict(self._plugin_info)
+        cameras = self._get_camera_status()
         return {
             **latest,
             "vision_running": vision_running,
             "uptime_s": round(time.perf_counter() - self._start_time, 1),
-            "cameras": self._get_camera_status(),
+            "cameras": cameras,
+            "camera_warning_count": self._camera_warning_count(cameras),
             "system": self._get_system_metrics(),
             "model": model_info,
             "detection_classes": detection_classes,

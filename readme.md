@@ -32,7 +32,7 @@ ispy setup
 ispy start
 ```
 
-`ispy setup` is a destructive, one-time fresh setup. For later runs, use `ispy start`. See [Installation](iSpy-Docs/docs/installation.mdx) for platform details.
+`ispy setup` is a destructive, one-time fresh setup. For later runs, use `ispy start`. To install auto-start on Linux without wiping an existing config, use `ispy-install-service`. See [Installation](iSpy-Docs/docs/installation.mdx) for platform details.
 
 ## Manual application updates
 

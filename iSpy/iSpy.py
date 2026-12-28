@@ -3,6 +3,7 @@ import os
 import signal
 import threading
 import time
+from collections import deque
 from pathlib import Path
 
 from iSpy.vision.transforms import Transform2D as Pose2d, _as_transform as _as_pose2d
@@ -69,6 +70,15 @@ class iSpy:
             cameras = self._build_cameras_from_config(config)
         self.cameras = cameras
         self._warn_batch_size_mismatch()
+
+        # Frame deduplication + effective FPS tracking.
+        # _last_processed_ts maps camera id -> last processed frame timestamp,
+        # so we can skip the heavy pipeline when a camera re-sends the same frame.
+        self._last_processed_ts: dict[int, float | None] = {}
+        self._last_detections: list = []
+        # Timestamps of each unique frame that fully completed the pipeline.
+        # Used to compute honest "new detections per second" FPS.
+        self._completed_frame_times: deque = deque()
 
         self.shutdown_event = threading.Event()
         self.restart_requested = False
@@ -1006,10 +1016,52 @@ class iSpy:
         except (TypeError, ValueError):
             return None
 
+    def _get_camera_timestamp(self, camera) -> float | None:
+        """Read a camera's current frame timestamp safely (under its lock)."""
+        try:
+            lock = getattr(camera, "frame_lock", None)
+            if lock is not None:
+                with lock:
+                    return getattr(camera, "frame_timestamp", None)
+            return getattr(camera, "frame_timestamp", None)
+        except Exception:
+            return None
+
     def _run_loop_body_solo(self, camera) -> dict:
         t0 = time.perf_counter()
         code_times = {}
         camera_lag_s = camera.get_frame_age()
+
+        # Dedup: skip the heavy pipeline if this camera re-sent the same frame.
+        cam_key = id(camera)
+        current_ts = self._get_camera_timestamp(camera)
+        last_processed_ts = getattr(self, "_last_processed_ts", {})
+        last_ts = last_processed_ts.get(cam_key)
+        if (
+            current_ts is not None
+            and last_ts is not None
+            and current_ts == last_ts
+        ):
+            loop_s = time.perf_counter() - t0
+            last_detections = getattr(self, "_last_detections", [])
+            return {
+                "detections": last_detections,
+                "detection_count": len(last_detections),
+                "frame": camera.get_frame(),
+                "fps": 0,
+                "loop_s": loop_s,
+                "vision_s": 0.0,
+                "camera_lag_s": camera_lag_s,
+                "cameras": self.cameras,
+                "raw_frames": {},
+                "code_times": {},
+                "debug_data": {},
+                "pipeline_name": getattr(camera, "plugin_name", "unknown"),
+                "pipeline_settings": {},
+                "camera_config": {},
+                "reference_pose": {"x": 0.0, "y": 0.0, "heading": 0.0},
+                "skipped": True,
+            }
 
         raw_frames = self._raw_frames([camera])
 
@@ -1104,6 +1156,15 @@ class iSpy:
                             )
                     frame_data["frame"] = plotted_frame
                     frame_data["debug_frame"] = plotted_frame
+        if not hasattr(self, "_last_processed_ts"):
+            self._last_processed_ts = {}
+        self._last_processed_ts[cam_key] = current_ts
+        if not hasattr(self, "_last_detections"):
+            self._last_detections = []
+        self._last_detections = detections
+        if not hasattr(self, "_completed_frame_times"):
+            self._completed_frame_times = deque()
+        self._completed_frame_times.append(time.perf_counter())
         return frame_data
 
     def _annotate_camera_frames(self, handler, frames, detections) -> dict:
@@ -1147,6 +1208,41 @@ class iSpy:
         code_times = {}
         ages = [cam.get_frame_age() for cam in handler.cameras]
         camera_lag_s = sum(ages) / len(ages) if ages else 0.0
+
+        # Dedup: skip the heavy pipeline if no camera has a new frame.
+        any_new_frame = False
+        last_processed_ts = getattr(self, "_last_processed_ts", {})
+        for cam in handler.cameras:
+            cam_key = id(cam)
+            current_ts = self._get_camera_timestamp(cam)
+            last_ts = last_processed_ts.get(cam_key)
+            if current_ts is None or last_ts is None or current_ts != last_ts:
+                any_new_frame = True
+                break
+        if not any_new_frame:
+            loop_s = time.perf_counter() - t0
+            last_detections = getattr(self, "_last_detections", [])
+            return {
+                "detections": last_detections,
+                "detection_count": len(last_detections),
+                "frame": handler.get_combined_frame(),
+                "fps": 0,
+                "loop_s": loop_s,
+                "vision_s": 0.0,
+                "camera_lag_s": camera_lag_s,
+                "cameras": self.cameras,
+                "camera_frames": {},
+                "raw_frames": {},
+                "code_times": {},
+                "debug_data": {},
+                "pipeline_name": ",".join(
+                    sorted(getattr(cam, "plugin_name", "unknown") for cam in handler.cameras)
+                ),
+                "pipeline_settings": {},
+                "camera_config": {},
+                "reference_pose": {"x": 0.0, "y": 0.0, "heading": 0.0},
+                "skipped": True,
+            }
 
         raw_frames = self._raw_frames(handler.cameras)
 
@@ -1229,6 +1325,20 @@ class iSpy:
             debug_frame = handler.get_camera_debug_frame(frame)
             if debug_frame is not None:
                 frame_data["debug_frame"] = debug_frame
+
+        for cam in handler.cameras:
+            cam_key = id(cam)
+            current_ts = self._get_camera_timestamp(cam)
+            if current_ts is not None:
+                if not hasattr(self, "_last_processed_ts"):
+                    self._last_processed_ts = {}
+                self._last_processed_ts[cam_key] = current_ts
+        if not hasattr(self, "_last_detections"):
+            self._last_detections = []
+        self._last_detections = detections
+        if not hasattr(self, "_completed_frame_times"):
+            self._completed_frame_times = deque()
+        self._completed_frame_times.append(time.perf_counter())
 
         return frame_data
 
@@ -1318,6 +1428,15 @@ class iSpy:
                 # Report the last complete iteration (body + utilities + web).
                 self._apply_loop_timing(frame_data, last_loop_s)
 
+                # Replace raw loop-rate FPS with honest new-detections-per-second FPS.
+                completed_times = getattr(self, "_completed_frame_times", None)
+                if completed_times is not None:
+                    now = time.perf_counter()
+                    cutoff = now - 1.0
+                    while completed_times and completed_times[0] < cutoff:
+                        completed_times.popleft()
+                    frame_data["fps"] = round(len(completed_times), 1)
+
                 self._update_utilities(frame_data)
 
                 t_web = time.perf_counter()
@@ -1383,6 +1502,15 @@ class iSpy:
                 last_frame_data = frame_data
                 # Report the last complete iteration (body + utilities + web).
                 self._apply_loop_timing(frame_data, last_loop_s)
+
+                # Replace raw loop-rate FPS with honest new-detections-per-second FPS.
+                completed_times = getattr(self, "_completed_frame_times", None)
+                if completed_times is not None:
+                    now = time.perf_counter()
+                    cutoff = now - 1.0
+                    while completed_times and completed_times[0] < cutoff:
+                        completed_times.popleft()
+                    frame_data["fps"] = round(len(completed_times), 1)
 
                 self._update_utilities(frame_data)
 

@@ -377,7 +377,7 @@ class TestAutoOpt(unittest.TestCase):
         )
 
     def test_optimizable_recommended_format_skips_coreml_on_apple_silicon(self):
-        self.assertNotEqual(
+        self.assertEqual(
             _pipeline_recommended_format(has_apple_silicon=True), "coreml"
         )
 

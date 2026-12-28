@@ -276,6 +276,31 @@ h2 { font-size: 1.12rem; font-weight: 600; margin: 0 0 12px 0; }
 
 .status-dot.status-hidden { opacity: 0.12; }
 
+.stat-card { position: relative; }
+
+.stat-value.warn { color: var(--warn); }
+
+#fps-warn-detail {
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  transform: translateX(-50%);
+  margin-top: 6px;
+  display: none;
+  min-width: max-content;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 4px 10px;
+  font-size: 0.82rem;
+  color: var(--text);
+  white-space: nowrap;
+  z-index: 20;
+  box-shadow: var(--shadow-lg);
+}
+#s-fps.warn:hover ~ #fps-warn-detail,
+#s-fps.warn:focus ~ #fps-warn-detail { display: block; }
+
 button, .btn {
   background: var(--bg-surface); color: var(--text); border: 1px solid var(--border);
   padding: 7px 12px; border-radius: var(--radius); cursor: pointer;

@@ -92,6 +92,7 @@ optimizer = [
 ispy = "iSpy.cli:main"
 ispy-run  = "iSpy.core.game_loop:main"
 ispy-boot = "iSpy.boot.boot:main"
+ispy-install-service = "iSpy.boot.setup_service:main"
 ispy-bench = "iSpy.validations.benchmarking:main"
 ispy-stats = "iSpy.validations.tests.compare_models:main"
 ispy-optimize = "iSpy.validations.optimize:main"

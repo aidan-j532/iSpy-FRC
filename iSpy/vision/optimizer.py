@@ -1223,8 +1223,47 @@ def _desired_output_path(pt_path: Path, target_format: str) -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
     return out_dir / _artifact_name(pt_path, target_format)
 
+_ENGINE_LOAD_CACHE: dict[str, tuple[tuple, bool]] = {}
+_ENGINE_LOAD_CACHE_LOCK = threading.Lock()
+
+
+def _file_identity(path: Path | None):
+    if path is None:
+        return None
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
 def _engine_loads(path: Path) -> bool:
-    """Return True only when path deserializes on the current TRT runtime."""
+    """Return True only when path deserializes on the current TRT runtime.
+
+    The result is cached by engine and sidecar file identity: this check is
+    consulted on every processed frame to decide whether the optimized model
+    is active, and deserializing the plan each time cost ~100 ms/frame on Orin.
+    """
+    path = Path(path)
+    try:
+        from iSpy.vision.metadata import metadata_path_for
+
+        sidecar = metadata_path_for(path)
+    except Exception:
+        sidecar = None
+    identity = (_file_identity(path), _file_identity(sidecar))
+    key = os.path.abspath(str(path))
+    with _ENGINE_LOAD_CACHE_LOCK:
+        cached = _ENGINE_LOAD_CACHE.get(key)
+        if cached is not None and cached[0] == identity:
+            return cached[1]
+    result = _probe_engine_loads(path)
+    with _ENGINE_LOAD_CACHE_LOCK:
+        _ENGINE_LOAD_CACHE[key] = (identity, result)
+    return result
+
+
+def _probe_engine_loads(path: Path) -> bool:
     if not path.exists() or not path.is_file():
         return False
     from iSpy.vision.engine_utils import (

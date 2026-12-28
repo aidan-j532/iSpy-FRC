@@ -1,5 +1,11 @@
+import copy
+import os
+import threading
 from pathlib import Path
 from typing import Any
+
+_METADATA_CACHE: dict[str, tuple[tuple[int, ...], dict[str, Any] | None]] = {}
+_METADATA_CACHE_LOCK = threading.Lock()
 
 METADATA_SCHEMA = {
     "task": str,
@@ -44,6 +50,13 @@ METADATA_SCHEMA = {
 def metadata_path_for(model_path: Path) -> Path:
     return model_path.parent / f"{model_path.stem}_metadata.yaml"
 
+def _metadata_identity(path: Path) -> tuple[int, ...] | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
 def write_metadata(path: Path, meta: dict[str, Any]) -> None:
     if not isinstance(meta, dict):
         raise TypeError("metadata must be a mapping")
@@ -55,20 +68,30 @@ def write_metadata(path: Path, meta: dict[str, Any]) -> None:
     yaml.default_flow_style = False
     with open(path, "w") as f:
         yaml.dump(meta, f)
+    with _METADATA_CACHE_LOCK:
+        _METADATA_CACHE.pop(os.path.abspath(str(path)), None)
 
 def read_metadata(model_path: Path) -> dict[str, Any] | None:
     mp = metadata_path_for(model_path)
-    if not mp.exists():
+    identity = _metadata_identity(mp)
+    if identity is None:
         return None
+    key = os.path.abspath(str(mp))
+    with _METADATA_CACHE_LOCK:
+        cached = _METADATA_CACHE.get(key)
+    if cached is not None and cached[0] == identity:
+        return copy.deepcopy(cached[1])
     try:
         from ruamel.yaml import YAML
 
         loaded = YAML(typ="safe").load(mp) or {}
         if not isinstance(loaded, dict):
-            return None
-        return loaded
+            loaded = None
     except Exception:
-        return None
+        loaded = None
+    with _METADATA_CACHE_LOCK:
+        _METADATA_CACHE[key] = (identity, loaded)
+    return copy.deepcopy(loaded)
 
 def metadata_from_pt(pt_path: Path, trusted: bool = True) -> dict[str, Any]:
     import torch

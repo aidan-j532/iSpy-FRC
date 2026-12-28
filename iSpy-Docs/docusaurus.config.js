@@ -10,7 +10,7 @@ import {themes as prismThemes} from 'prism-react-renderer';
 
 /** @type {import('@docusaurus/types').Config} */
 const config = {
-  title: 'iSpy FRC',
+  title: 'iSpy-FRC-Docs',
   tagline: 'Vision pipeline for FRC object detection, calibration, and robot telemetry',
   favicon: 'img/favicon.ico',
 
@@ -67,7 +67,7 @@ const config = {
         respectPrefersColorScheme: true,
       },
       navbar: {
-        title: 'iSpy FRC',
+        title: 'iSpy-FRC-Docs',
         logo: {
           alt: 'iSpy FRC logo',
           src: 'img/iSpyLogoTransparent.png',

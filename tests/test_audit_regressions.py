@@ -32,6 +32,51 @@ def write_replay_files(session: Path, camera="Left"):
 
 
 class ServiceSetupRegressions(unittest.TestCase):
+    def test_install_service_command_installs_services_and_mdns(self):
+        with mock.patch.object(setup_service, "setup") as setup:
+            self.assertEqual(setup_service.main(), 0)
+        setup.assert_called_once_with("watchdog.py iSpy/boot/service_daemon.py")
+
+    def test_dhcpcd_hostname_hint_is_updated_not_duplicated(self):
+        existing = "interface eth0\n\n# iSpy hostname hint\nhostname ispy-old\n"
+        updated = setup_service._update_dhcpcd_hostname(existing, "ispy")
+        self.assertEqual(
+            updated,
+            "interface eth0\n\n# iSpy hostname hint\nhostname ispy\n",
+        )
+
+    def test_dhcpcd_hostname_hint_is_appended_when_missing(self):
+        updated = setup_service._update_dhcpcd_hostname("interface eth0\n", "ispy")
+        self.assertEqual(
+            updated,
+            "interface eth0\n\n# iSpy hostname hint\nhostname ispy\n",
+        )
+
+    @mock.patch.object(setup_service, "run")
+    @mock.patch(
+        "builtins.open",
+        new_callable=mock.mock_open,
+        read_data="interface eth0\n# iSpy hostname hint\nhostname ispy-old\n",
+    )
+    @mock.patch.object(setup_service.os.path, "exists", return_value=True)
+    def test_system_mdns_setup_writes_dhcpcd_hint_with_sudo(
+        self, _exists, _open, run
+    ):
+        run.return_value = SimpleNamespace(returncode=0, stdout="", stderr="")
+        setup_service._configure_dhcp_hostname("ispy")
+        self.assertEqual(
+            run.call_args_list[0],
+            mock.call(
+                ["sudo", "tee", "/etc/dhcpcd.conf"],
+                check=False,
+                input="interface eth0\n# iSpy hostname hint\nhostname ispy\n",
+            ),
+        )
+        self.assertEqual(
+            run.call_args_list[1],
+            mock.call(["sudo", "systemctl", "restart", "dhcpcd"], check=False),
+        )
+
     @mock.patch.object(setup_service, "_service_user", return_value="robot")
     @mock.patch.object(setup_service, "_make_python", return_value="/venv/bin/python")
     @mock.patch.object(setup_service, "_systemd_is_running", return_value=False)

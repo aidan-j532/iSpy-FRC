@@ -269,21 +269,12 @@ def _profile_pipeline_class(pipeline_name: str):
         return None
     return cls
 
-def _save_model_profile(config, pipeline_name: str, settings: dict) -> None:
-    cls = _profile_pipeline_class(pipeline_name)
-    if cls is None:
-        return
-    try:
-        status = cls.check_profile(settings)
-        if status.get("valid"):
-            config.upsert_model_profile(
-                pipeline_name,
-                cls.derive_profile_name(settings),
-                settings,
-                save=False,
-            )
-    except Exception:
-        pass
+def _requested_profile_name(data: dict) -> str:
+    """Explicit name wins; otherwise fall back to the camera's name."""
+    name = str(data.get("name") or "").strip()
+    if not name:
+        name = str(data.get("camera_name") or "").strip()
+    return name
 
 _MEDIA_SUFFIXES = {
     ".png",
@@ -471,6 +462,12 @@ class CamerasModule(WebModule):
             "api_model_profiles",
             self._model_profiles,
             methods=["GET"],
+        )
+        flask_app.add_url_rule(
+            "/api/model_profiles/<pipeline>",
+            "api_model_profiles_save",
+            self._model_profile_save,
+            methods=["POST"],
         )
         flask_app.add_url_rule(
             "/api/model_profiles/<pipeline>/check",
@@ -1148,6 +1145,36 @@ class CamerasModule(WebModule):
         if status.get("valid"):
             name = cls.derive_profile_name(settings)
         return jsonify(name=name, status=status)
+
+    def _model_profile_save(self, pipeline):
+        cls = _profile_pipeline_class(pipeline)
+        if cls is None:
+            return jsonify(error=f"Pipeline '{pipeline}' has no model profiles"), 404
+        data = request.get_json(force=True) or {}
+        settings = data.get("settings")
+        if not isinstance(settings, dict):
+            return jsonify(error="settings must be an object"), 400
+        name = _requested_profile_name(data)
+        if not name:
+            return jsonify(error="Profile name is required"), 400
+        try:
+            status = cls.check_profile(settings)
+        except Exception:
+            status = {
+                "valid": False,
+                "level": "error",
+                "message": "Profile could not be checked",
+            }
+        if not status.get("valid"):
+            return (
+                jsonify(
+                    error=status.get("message") or "Profile settings are not valid",
+                    status=status,
+                ),
+                400,
+            )
+        self.context["config"].upsert_model_profile(pipeline, name, settings)
+        return jsonify(success=True, name=name, status=status)
 
     def _model_profile_delete(self, pipeline, name):
         cls = _profile_pipeline_class(pipeline)
@@ -1992,7 +2019,6 @@ class CamerasModule(WebModule):
         ensure_camera_entries_ready({name: cam_entry})
         _prune_stale_pipeline_settings(cam_entry)
         cams[name] = cam_entry
-        _save_model_profile(config, pipeline_name, get_pipeline_settings(cam_entry))
         config.set("camera_configs", cams)
         config.save()
 
@@ -2120,7 +2146,6 @@ class CamerasModule(WebModule):
 
         cams.pop(entry_key)
         cams[new_name] = new_entry
-        _save_model_profile(config, pipeline_name, get_pipeline_settings(new_entry))
         config.set("camera_configs", cams)
         config.save()
 

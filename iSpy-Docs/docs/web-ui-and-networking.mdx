@@ -16,7 +16,7 @@ When `ispy-run` is active, open the dashboard on the same computer at:
 http://localhost:5000
 ```
 
-The web app binds to `0.0.0.0` on port `5000`, so another device on the same network can open `http://<machine-ip>:5000`. On Linux, `hostname -I` prints the machine's local IP addresses; on Windows, run `ipconfig` and use the IPv4 address for the connected network adapter. The boot process also sends a UDP discovery announcement on port `37429`; that is for discovery tools, not for opening the dashboard.
+The web app binds to `0.0.0.0` on port `5000`, so another device on the same network can open `http://<machine-ip>:5000`. On Linux, `hostname -I` prints the machine's local IP addresses; on Windows, run `ipconfig` and use the IPv4 address for the connected network adapter. When the Linux service is installed with `ispy-install-service` (or `ispy setup -s`), mDNS is also configured so another device on the same network can use `http://ispy.local:5000`. If another board already owns `ispy.local`, the installer picks `ispy-2.local`, `ispy-3.local`, and so on. The boot process also sends a UDP discovery announcement on port `37429`; that is for discovery tools, not for opening the dashboard.
 
 Because it listens on all interfaces, any device that can reach the vision computer may be able to reach the dashboard. Keep it on the team's trusted robot LAN or a similarly controlled network; do not port-forward it to the public internet. Use the network firewall to restrict access if the computer is also connected to a broader network.
 
