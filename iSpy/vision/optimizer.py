@@ -129,11 +129,11 @@ def _model_supports_end2end(model: object) -> bool:
 def _one_to_one_capable(model: object) -> bool:
     """True when the detect head has a native one-to-one (NMS-free) branch.
 
-    INT8 TensorRT export has to drop hardware NMS (nms=False) because
-    TensorRT 10.16 fails INT8 calibration when the NMS plugin is in the
-    graph - and only a one-to-one head produces a valid (N, 6) detection
-    output that way. Accepts a YOLO wrapper, a DetectionModel, or the head
-    module itself; all reach the head via ``.model`` / ``[-1]``.
+    One-to-one heads export NMS-free (nms=False) and already produce a
+    (N, 6) detection output via their native TopK decode. Standard NMS heads
+    export with nms=True so the ONNX graph keeps the hardware-NMS decode.
+    Accepts a YOLO wrapper, a DetectionModel, or the head module itself;
+    all reach the head via ``.model`` / ``[-1]``.
     """
     candidates = [model]
     impl = getattr(model, "model", None)
@@ -163,7 +163,14 @@ def _one_to_one_capable(model: object) -> bool:
 
 
 def _check_engine_quantize_support(model: object, model_file) -> None:
-    """Raise when the model cannot be exported as an INT8 TensorRT engine."""
+    """Raise when the model cannot be exported as an INT8 TensorRT engine.
+
+    Detect models are supported with either head flavor: one-to-one heads
+    export NMS-free (their native TopK decode already yields (N, 6)) while
+    standard NMS heads keep the hardware-NMS graph. Both flavors go through
+    explicit QDQ quantization, so TensorRT's implicit calibrator - which
+    fails when the NMS graph is present - never runs.
+    """
     task = str(getattr(model, "task", None) or "detect").lower()
     if task != "detect":
         raise RuntimeError(
@@ -171,15 +178,6 @@ def _check_engine_quantize_support(model: object, model_file) -> None:
             f"{Path(model_file).name} is task {task!r}. Quantized engine "
             "export for pose/segmentation is not validated; disable "
             "quantize for this model."
-        )
-    if not _one_to_one_capable(model):
-        raise RuntimeError(
-            f"{Path(model_file).name} has no NMS-free one-to-one head, which "
-            "INT8 TensorRT export requires: TensorRT 10.16 fails INT8 "
-            "calibration when the NMS plugin is in the graph, so the "
-            "quantized export must drop NMS (nms=False), and only a "
-            "one-to-one head produces a valid (N, 6) output that way. "
-            "Disable quantize or use a dual-head (end2end-capable) model."
         )
 
 
@@ -198,8 +196,8 @@ def _ensure_engine_quantize_supported(pt_file: str) -> None:
     """Preflight INT8 engine support before any existing artifact is removed.
 
     convert_model deletes the stale engine before rebuilding it; this check
-    runs first so a clear configuration error (e.g. quantize=true on a model
-    without a one-to-one head) never destroys a working FP32 engine.
+    runs first so a clear configuration error (e.g. quantize=true on a pose
+    model) never destroys a working FP32 engine.
     """
     from iSpy.vision.genericYolo import torch_load
 
@@ -840,14 +838,17 @@ def _qdq_quantize_onnx(onnx_fp32: str, data_yaml: str, input_size=None) -> str:
 
 
 def _export_ultralytics_fp32_onnx(
-    model, model_file, input_size, output_dir, dynamic: bool = False
+    model, model_file, input_size, output_dir, dynamic: bool = False,
+    nms: bool = False,
 ) -> str:
-    """Export a fresh NMS-free FP32 ONNX into ``output_dir``.
+    """Export a fresh FP32 ONNX into ``output_dir``.
 
-    The source .pt may have a stale sibling .onnx (for example an older
-    nms=True export with an embedded NonMaxSuppression plugin). Always
-    export into a temporary directory with ``nms=False`` so INT8 runs use
-    the NMS-free one-to-one output contract without touching the sibling.
+    The source .pt may have a stale sibling .onnx, so always export into a
+    temporary directory without touching the sibling. ``nms=False`` (the
+    default) produces the NMS-free one-to-one output contract used by INT8
+    runs on one-to-one heads; ``nms=True`` produces the hardware-NMS graph
+    (output (1, max_dets, 6)) used by INT8 runs on standard NMS heads and
+    by FP16 builds.
     """
     out_dir = Path(output_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -875,7 +876,7 @@ def _export_ultralytics_fp32_onnx(
                 simplify=True,
                 opset=17,
                 dynamic=bool(dynamic),
-                nms=False,
+                nms=bool(nms),
             )
     finally:
         if had_pt_path:
@@ -907,6 +908,7 @@ def _export_ultralytics(
     device=0,
     quantize=False,
     batch_size: int = 1,
+    half: bool = False,
 ):
     batch = max(1, int(batch_size or 1))
     try:
@@ -969,14 +971,23 @@ def _export_ultralytics(
         )
 
     if target_format == "engine":
+        if quantize and half:
+            raise ValueError(
+                "INT8 (quantize) and FP16 (half) cannot both be requested "
+                "for the same engine build"
+            )
         if quantize:
             # INT8 TensorRT export using explicit QDQ quantization.
             # The implicit-calibration path (model.export with quantize=8, data=yaml)
             # is broken on this model/TRT (see _convert_engine_int8); instead:
-            #   1. Export a fresh NMS-free FP32 ONNX (nms=False contract:
-            #      one-to-one TopK decode output, (1, N, 6)).
+            #   1. Export a fresh FP32 ONNX into a temp dir. One-to-one heads
+            #      export NMS-free (nms=False: their native TopK decode
+            #      yields (1, N, 6)); standard NMS heads keep the
+            #      hardware-NMS graph (nms=True: output (1, max_dets, 6)).
+            #      Explicit QDQ never runs TRT's implicit calibrator, which
+            #      is the part that fails with the NMS graph present.
             #   2. Quantize to symmetric QDQ INT8 with per-channel weights
-            #      and the detect head excluded (head/decode stay float32).
+            #      and the detect head + NMS decode excluded (float32).
             #   3. Build the TRT engine from the QDQ ONNX (onnx2engine skips
             #      calibration when QDQ ranges are baked in).
             #   4. Return the engine path; convert_model writes the sidecar
@@ -990,9 +1001,11 @@ def _export_ultralytics(
                     "vision_model.quantization_dataset, or disable quantize."
                 )
 
+            one_to_one = _one_to_one_capable(model)
             with tempfile.TemporaryDirectory(prefix="ispy_int8_") as tmp_dir:
                 onnx_fp32 = _export_ultralytics_fp32_onnx(
-                    model, model_file, input_size, tmp_dir, dynamic=(batch > 1)
+                    model, model_file, input_size, tmp_dir,
+                    dynamic=(batch > 1), nms=not one_to_one,
                 )
                 onnx_qdq = None
                 try:
@@ -1026,7 +1039,53 @@ def _export_ultralytics(
                 # files when the block exits; a repo sibling ONNX is untouched.
                 _remove_path_for_cleanup(onnx_qdq)
 
-            logger.info("INT8 TensorRT engine with QDQ quantization built: %s", engine_out)
+            logger.info(
+                "INT8 TensorRT engine with QDQ quantization built (%s head): %s",
+                "NMS-free one-to-one" if one_to_one else "hardware-NMS",
+                engine_out,
+            )
+            return str(engine_out)
+
+        if half:
+            # FP16 half-precision engine: export a fresh FP32 ONNX (same
+            # head-flavor contract as INT8: one-to-one heads stay NMS-free,
+            # standard heads keep the hardware-NMS graph) and build with
+            # TensorRT's FP16 builder flag (the TRT 7-10 path in onnx2engine -
+            # no ModelOpt, no calibrator). FP16 needs no calibration data and
+            # outputs float32 bindings in the same (N, 6) contract the
+            # runtime sidecar expects.
+            one_to_one = _one_to_one_capable(model)
+            with tempfile.TemporaryDirectory(prefix="ispy_fp16_") as tmp_dir:
+                onnx_fp32 = _export_ultralytics_fp32_onnx(
+                    model, model_file, input_size, tmp_dir,
+                    dynamic=(batch > 1), nms=not one_to_one,
+                )
+                engine_out = _desired_output_path(Path(model_file), "engine")
+                # Resolve the static input shape (batch, channel, h, w).
+                if isinstance(input_size, int):
+                    in_h = in_w = int(input_size)
+                else:
+                    in_h = int(input_size[0]) if len(input_size) > 0 else 640
+                    in_w = int(input_size[1]) if len(input_size) > 1 else 640
+                from ultralytics.utils.export.engine import onnx2engine
+
+                onnx2engine(
+                    str(onnx_fp32),
+                    str(engine_out),
+                    workspace=None,
+                    quantize=16,
+                    dynamic=False,
+                    shape=(batch, 3, in_h, in_w),
+                    dataset=None,
+                    metadata=None,
+                    verbose=False,
+                )
+
+            logger.info(
+                "FP16 TensorRT engine built (%s head): %s",
+                "NMS-free one-to-one" if one_to_one else "hardware-NMS",
+                engine_out,
+            )
             return str(engine_out)
 
         else:
@@ -1366,6 +1425,22 @@ def _stored_engine_quantize(path: Path) -> bool | None:
     if stored is None:
         quantization = meta.get("quantization")
         stored = (quantization != "none") if quantization is not None else None
+    return bool(stored) if stored is not None else None
+
+
+def _stored_engine_half(path: Path) -> bool | None:
+    """Read the FP16 (half) provenance from an engine sidecar.
+
+    Returns True/False when recorded; None when the sidecar has no flag
+    (legacy engines predate the FP16 path and are treated as FP32).
+    """
+    from iSpy.vision.metadata import read_metadata
+
+    try:
+        meta = read_metadata(path) or {}
+    except Exception:
+        return None
+    stored = meta.get("half")
     return bool(stored) if stored is not None else None
 
 
@@ -2174,6 +2249,7 @@ def convert_model(
     force=False,
     dataset_path=None,
     batch_size=None,
+    half: bool = False,
 ):
     effective_batch = max(1, int(batch_size or 1))
     from iSpy.dataset.dataset import calib_count_for_format
@@ -2302,9 +2378,16 @@ def convert_model(
                 stored_quantize = _stored_engine_quantize(desired)
                 if stored_quantize is None:
                     stored_quantize = False
+                stored_half = _stored_engine_half(desired)
+                if stored_half is None:
+                    stored_half = False
                 stored_batch = _stored_engine_batch_size(desired) or 1
                 batch_ok = batch_size is None or stored_batch == effective_batch
-                if stored_quantize == bool(quantize) and batch_ok:
+                if (
+                    stored_quantize == bool(quantize)
+                    and stored_half == bool(half)
+                    and batch_ok
+                ):
                     logger.info("Cached engine model found: %s", desired)
                     return str(desired)
                 if stored_quantize != bool(quantize):
@@ -2314,6 +2397,14 @@ def convert_model(
                         desired,
                         stored_quantize,
                         bool(quantize),
+                    )
+                elif stored_half != bool(half):
+                    logger.info(
+                        "Cached TensorRT engine %s has half=%s but %s was "
+                        "requested - rebuilding it.",
+                        desired,
+                        stored_half,
+                        bool(half),
                     )
                 else:
                     logger.info(
@@ -2349,6 +2440,11 @@ def convert_model(
 
     dataset_root = str(_PROJECT_ROOT / "QuantizeDataset")
     data_yaml = None
+    if quantize and half:
+        raise ValueError(
+            "INT8 (quantize) and FP16 (half) cannot both be requested for "
+            "the same conversion"
+        )
     if quantize:
         ds_dir, used_user_ds = _resolve_calibration_dataset(
             dataset_path, calib_count_for_format(target_format)
@@ -2413,6 +2509,7 @@ def convert_model(
             data_yaml,
             quantize=quantize,
             batch_size=effective_batch,
+            half=bool(half),
         )
     except AttributeError as e:
         if "EXPLICIT_BATCH" in str(e):
@@ -2499,6 +2596,7 @@ def convert_model(
 
                     format_meta.update(engine_runtime_metadata(engine_diagnostics))
                     format_meta["quantize"] = bool(quantize)
+                    format_meta["half"] = bool(half)
                     format_meta["batch_size"] = effective_batch
                     format_meta["validation_verdict"] = "PENDING"
                 write_metadata(meta_path, format_meta)
@@ -2680,6 +2778,7 @@ def _cached_converter_artifact(
     target_format: str,
     quantize: bool | None = None,
     force: bool = False,
+    half: bool = False,
 ) -> Path | None:
     if force:
         return None
@@ -2710,6 +2809,18 @@ def _cached_converter_artifact(
                     bool(quantize),
                 )
                 return None
+            stored_half = _stored_engine_half(desired)
+            if stored_half is None:
+                stored_half = False
+            if stored_half != bool(half):
+                logger.info(
+                    "Cached TensorRT engine %s has half=%s but %s was "
+                    "requested - rebuilding it.",
+                    desired,
+                    stored_half,
+                    bool(half),
+                )
+                return None
     if target_format == "tflite":
         artifact = _find_tflite_artifact(desired)
     else:
@@ -2727,6 +2838,7 @@ def _convert_model_subprocess_report(
     force=False,
     dataset_path=None,
     batch_size=None,
+    half: bool = False,
 ) -> tuple[Path, dict | None]:
     outputs_dir = _PROJECT_ROOT / "Outputs"
     outputs_dir.mkdir(parents=True, exist_ok=True)
@@ -2740,6 +2852,8 @@ def _convert_model_subprocess_report(
         "quantize": quantize,
         "force": force,
     }
+    if half:
+        args["half"] = True
     if dataset_path:
         args["dataset_path"] = str(dataset_path)
     if batch_size is not None:
@@ -2749,7 +2863,8 @@ def _convert_model_subprocess_report(
 
     if uses_converter_env:
         cached = _cached_converter_artifact(
-            Path(model_file), target_format, quantize, force=force
+            Path(model_file), target_format, quantize, force=force,
+            half=bool(half),
         )
         if cached is not None:
             return cached, None
@@ -3035,6 +3150,7 @@ def _convert_model_subprocess(
     force=False,
     dataset_path=None,
     batch_size=None,
+    half: bool = False,
 ) -> Path:
     result, _ = _convert_model_subprocess_report(
         model_file,
@@ -3044,5 +3160,6 @@ def _convert_model_subprocess(
         force=force,
         dataset_path=dataset_path,
         batch_size=batch_size,
+        half=half,
     )
     return result

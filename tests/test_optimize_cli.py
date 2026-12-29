@@ -259,6 +259,108 @@ class EngineFreshnessTests(_OptBase):
         self.assertFalse(fresh)
         self.assertIn("metadata sidecar missing", detail)
 
+    def test_legacy_fp32_engine_is_fresh_for_half_request_false(self):
+        self._write_sidecar({"quantization": "none"})
+        self.assertTrue(
+            _opt._freshness(self.pt, "engine", False, self.art, half=False)[0]
+        )
+
+    def test_half_engine_is_fresh_for_half_request(self):
+        self._write_sidecar(
+            {"quantize": False, "half": True, "quantization": "none"}
+        )
+        self.assertTrue(
+            _opt._freshness(self.pt, "engine", False, self.art, half=True)[0]
+        )
+
+    def test_half_engine_is_stale_for_fp32_request(self):
+        self._write_sidecar(
+            {"quantize": False, "half": True, "quantization": "none"}
+        )
+        fresh, detail = _opt._freshness(self.pt, "engine", False, self.art)
+        self.assertFalse(fresh)
+        self.assertIn("half=True", detail)
+
+    def test_fp32_engine_is_stale_for_half_request(self):
+        self._write_sidecar(
+            {"quantize": False, "half": False, "quantization": "none"}
+        )
+        fresh, detail = _opt._freshness(
+            self.pt, "engine", False, self.art, half=True
+        )
+        self.assertFalse(fresh)
+        self.assertIn("half=False", detail)
+
+
+class Float16CliTests(_OptBase):
+    def _write_sidecar(self, pt: Path, payload: dict):
+        from iSpy.vision.metadata import metadata_path_for, write_metadata
+
+        write_metadata(metadata_path_for(pt), payload)
+
+    def test_parser_accepts_float16_and_rejects_quantize_combos(self):
+        parser = _opt._build_parser()
+        args = parser.parse_args(["--float16"])
+        self.assertTrue(args.float16)
+        self.assertIsNone(args.quantize)
+        with self.assertRaises(SystemExit):
+            parser.parse_args(["--float16", "--quantize"])
+        with self.assertRaises(SystemExit):
+            parser.parse_args(["--float16", "--no-quantize"])
+
+    def test_plan_float16_disables_quantize_for_engine(self):
+        pt = self._write_pt("m.pt")
+        self._write_sidecar(
+            pt, {"task": "detect", "nc": 1, "input_size": [640, 640]}
+        )
+        args = _opt._build_parser().parse_args(["--float16", "--format", "engine"])
+        jobs = _opt._plan_jobs(
+            [_opt._ModelUse(_opt._model_info(pt), settings={"quantize": True})],
+            ["engine"],
+            args,
+            True,
+        )
+        self.assertEqual(jobs[0].action, "build")
+        self.assertTrue(jobs[0].half)
+        self.assertFalse(jobs[0].quantize)
+
+    def test_plan_float16_ignored_for_non_engine(self):
+        pt = self._write_pt("m.pt")
+        self._write_sidecar(
+            pt, {"task": "detect", "nc": 1, "input_size": [640, 640]}
+        )
+        args = _opt._build_parser().parse_args(["--float16", "--format", "onnx"])
+        jobs = _opt._plan_jobs(
+            [_opt._ModelUse(_opt._model_info(pt))], ["onnx"], args, True
+        )
+        self.assertEqual(jobs[0].action, "build")
+        self.assertFalse(jobs[0].half)
+
+    def test_converter_receives_half_flag(self):
+        pt = self._write_pt("m.pt")
+        self._write_sidecar(
+            pt, {"task": "detect", "nc": 1, "input_size": [640, 640]}
+        )
+        art = _opt._artifact_path(pt, "engine")
+        art.parent.mkdir(parents=True, exist_ok=True)
+        captured = {}
+
+        def fake_converter(**kwargs):
+            captured.update(kwargs)
+            art.write_bytes(b"engine")
+            return art, None
+
+        with mock.patch(
+            "iSpy.vision.optimizer._convert_model_subprocess_report",
+            side_effect=fake_converter,
+        ), mock.patch("iSpy.validations.optimize._ensure_sidecar", return_value=True):
+            rc = self._run(
+                "--all", "--format", "engine", "--float16", "--no-verify"
+            )
+        self.assertEqual(rc, 0)
+        self.assertIs(captured["half"], True)
+        self.assertIs(captured["quantize"], False)
+
 
 # ---------------------------------------------------------------------------
 # Formats
@@ -541,7 +643,7 @@ class JsonTests(_OptBase):
         self.assertIn("summary", data)
         self.assertIn("exit_code", data)
         job = data["jobs"][0]
-        for key in ("model", "format", "status", "artifact", "size", "seconds", "quantize", "verify", "compare", "error"):
+        for key in ("model", "format", "status", "artifact", "size", "seconds", "quantize", "half", "verify", "compare", "error"):
             self.assertIn(key, job)
 
 

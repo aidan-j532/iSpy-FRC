@@ -1132,6 +1132,88 @@ class ConvertModelSubprocessTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(out, Path("models", "yolov8s.pt"))
 
+    def test_half_flag_forwarded_to_worker(self):
+        from iSpy.vision import optimizer as opt
+        from iSpy.vision.optimizer import _convert_model_subprocess
+
+        calls = []
+
+        with tempfile.TemporaryDirectory() as td:
+            engine = Path(td) / "model.engine"
+            engine.write_bytes(b"engine")
+
+            def fake_run(cmd, **kwargs):
+                args_path = Path(cmd[-1])
+                with open(args_path) as f:
+                    calls.append(json.load(f))
+                result_path = Path(str(args_path) + ".result.json")
+                result_path.write_text(json.dumps({"result": str(engine)}))
+                return mock.Mock(returncode=0, stdout="", stderr="")
+
+            with (
+                mock.patch(
+                    "iSpy.vision.optimizer.subprocess.run", side_effect=fake_run
+                ),
+                mock.patch.object(opt, "_engine_usable", return_value=True),
+            ):
+                out = _convert_model_subprocess(
+                    "models/model.pt",
+                    "engine",
+                    [640, 640],
+                    quantize=False,
+                    force=True,
+                    half=True,
+                )
+
+        self.assertEqual(out, engine)
+        self.assertEqual(len(calls), 1)
+        self.assertIs(calls[0]["half"], True)
+        self.assertIs(calls[0]["quantize"], False)
+
+    def test_convert_worker_forwards_half_flag(self):
+        import sys
+
+        from iSpy.boot import _convert_worker
+
+        captured = {}
+        with tempfile.TemporaryDirectory() as td:
+            args_path = Path(td) / "args.json"
+            args_path.write_text(
+                json.dumps(
+                    {
+                        "model_file": "m.pt",
+                        "target_format": "onnx",
+                        "input_size": [640, 640],
+                        "quantize": False,
+                        "force": True,
+                        "half": True,
+                    }
+                )
+            )
+
+            def fake_convert(*args, **kwargs):
+                captured.update(kwargs)
+                return "out.onnx"
+
+            with (
+                mock.patch("iSpy.vision._safe_imports.ensure_torch_imported"),
+                mock.patch(
+                    "iSpy.vision.optimizer.convert_model",
+                    side_effect=fake_convert,
+                ),
+                mock.patch.object(
+                    sys, "argv", ["_convert_worker", str(args_path)]
+                ),
+            ):
+                _convert_worker.main()
+
+            payload = json.loads(
+                Path(str(args_path) + ".result.json").read_text()
+            )
+
+        self.assertIs(captured["half"], True)
+        self.assertEqual(payload["result"], "out.onnx")
+
 
 class UserCalibrationDataYamlTests(unittest.TestCase):
     def test_data_yaml_written_with_metadata_classes(self):

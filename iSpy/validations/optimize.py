@@ -106,6 +106,7 @@ class Job:
     fmt: str
     quantize: bool
     input_size: tuple[int, int]
+    half: bool = False
     dataset_arg: str | None = None
     dataset: Path | None = None
     dataset_label: str = ""
@@ -709,7 +710,17 @@ def _stored_quantize(artifact: Path) -> bool | None:
     return bool(stored) if stored is not None else None
 
 
-def _freshness(source: Path, fmt: str, quantize: bool, artifact: Path) -> tuple[bool, str]:
+def _stored_half(artifact: Path) -> bool | None:
+    from iSpy.vision.metadata import read_metadata
+
+    meta = read_metadata(artifact) or {}
+    stored = meta.get("half")
+    return bool(stored) if stored is not None else None
+
+
+def _freshness(
+    source: Path, fmt: str, quantize: bool, artifact: Path, half: bool = False
+) -> tuple[bool, str]:
     if not artifact.exists():
         return False, "artifact missing"
     try:
@@ -728,6 +739,13 @@ def _freshness(source: Path, fmt: str, quantize: bool, artifact: Path) -> tuple[
             return False, "metadata sidecar missing or has no quantize flag"
         if stored != bool(quantize):
             return False, f"artifact quantize={stored} but {quantize} was requested"
+    if fmt == "engine":
+        # Legacy FP32 sidecars have no 'half' key and are treated as FP32.
+        stored_half = _stored_half(artifact)
+        if stored_half is None:
+            stored_half = False
+        if stored_half != bool(half):
+            return False, f"artifact half={stored_half} but {half} was requested"
     return True, "up to date"
 
 
@@ -801,6 +819,17 @@ def _plan_jobs(
                 )
                 quantize = False
 
+            half = bool(getattr(args, "float16", False))
+            if half and fmt != "engine":
+                logger.warning(
+                    "FP16 (--float16) is only supported for TensorRT engine "
+                    "builds; ignoring it for %s.",
+                    fmt,
+                )
+                half = False
+            if half:
+                quantize = False
+
             input_size = None
             input_explicit = False
             if args.input_size:
@@ -823,6 +852,7 @@ def _plan_jobs(
                 fmt=fmt,
                 quantize=quantize,
                 input_size=tuple(input_size),
+                half=half,
                 dataset_arg=dataset_arg,
                 camera=use.camera or "",
                 input_explicit=input_explicit,
@@ -843,7 +873,9 @@ def _plan_jobs(
 
             artifact = _artifact_path(info.path, fmt)
             if not args.force:
-                fresh, detail = _freshness(info.path, fmt, quantize, artifact)
+                fresh, detail = _freshness(
+                    info.path, fmt, quantize, artifact, half=half
+                )
                 if fresh:
                     job.action = "fresh"
                     job.reason = detail
@@ -1030,6 +1062,8 @@ def _call_converter(job: Job, timeout: float | None):
         "force": True,
         "dataset_path": str(job.dataset) if job.dataset else None,
     }
+    if job.half:
+        kwargs["half"] = True
     if not timeout:
         return _convert_model_subprocess_report(**kwargs)
 
@@ -1170,7 +1204,8 @@ def _build_job(job: Job, args, out: _Output) -> Job:
             return job
         if not args.force:
             fresh, detail = _freshness(
-                job.model.path, job.fmt, job.quantize, job.artifact
+                job.model.path, job.fmt, job.quantize, job.artifact,
+                half=job.half,
             )
             if fresh:
                 job.action = "fresh"
@@ -1662,6 +1697,7 @@ def _job_json(job: Job) -> dict:
         "size_bytes": job.size_bytes,
         "seconds": round(job.seconds, 2),
         "quantize": bool(job.quantize),
+        "half": bool(job.half),
         "verify": job.verify,
         "compare": job.compare,
         "speedup": job.speedup,
@@ -1725,7 +1761,7 @@ def _run_jobs(jobs: list[Job], args, out: _Output) -> list[Job]:
                 + (
                     f" (int8, calib={job.dataset_label or job.dataset_arg or 'auto'})"
                     if job.quantize
-                    else ""
+                    else (" (fp16)" if job.half else "")
                 )
                 + (" ..." if job.action == "build" else " ... skip")
             )
@@ -1882,6 +1918,12 @@ def _build_parser() -> argparse.ArgumentParser:
         dest="quantize",
         action="store_false",
         help="force float/unquantized builds",
+    )
+    quant.add_argument(
+        "--float16",
+        dest="float16",
+        action="store_true",
+        help="force float16 (half precision) TensorRT engine builds",
     )
     parser.add_argument(
         "--calib-dataset",
@@ -2047,7 +2089,9 @@ def _run_plan(args, out: _Output) -> int:
         out.info("plan:")
         for index, job in enumerate(jobs, 1):
             if job.action == "build":
-                mode = "int8" if job.quantize else "float"
+                mode = (
+                    "int8" if job.quantize else ("fp16" if job.half else "float")
+                )
                 calib = f", calib={job.dataset_label or job.dataset_arg or 'auto'}" if job.quantize else ""
                 detail = f"build ({mode}{calib})"
             elif job.action == "fresh":

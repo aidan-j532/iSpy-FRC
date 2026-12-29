@@ -29,6 +29,7 @@ METADATA_SCHEMA = {
     # Internal build-precision provenance (engine/rknn sidecars); NOT the
     # runtime I/O dtype - 'quantization' above stays the I/O contract.
     "quantize": bool,
+    "half": bool,
     "box_coord_scale": float,
     "kpt_coord_scale": float,
     "input_layout": str,

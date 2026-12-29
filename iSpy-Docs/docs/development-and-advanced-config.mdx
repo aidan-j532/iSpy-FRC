@@ -116,6 +116,8 @@ Model-backed pipelines can build optimized artifacts for supported formats inclu
 
 Optimization depends on the pipeline, installed runtime packages, and target hardware. `optimize` controls whether conversion runs; `target_format` chooses the output format or asks iSpy to select one. Optimization is off by default in the generated object-detection config. See [Vision Pipelines and Backends](./vision-pipelines) for supported targets and auto-selection behavior.
 
+For TensorRT engine targets, `ispy-optimize --format engine --float16` builds a half-precision engine without needing calibration images, and `--quantize` builds an explicit QDQ INT8 engine using calibration images from `--calib-dataset` or the camera's `quantization_dataset`. Both work with standard NMS models and NMS-free one-to-one models.
+
 ## Camera calibration in practice
 
 Calibration requirements depend on the pipeline. AprilTag pose estimation uses ChArUco intrinsics, while other pipelines may not expose or require the wizard. Camera mounting offsets are separate from lens calibration. Follow [Camera Calibration](./calibration) for the supported steps and measurement units.

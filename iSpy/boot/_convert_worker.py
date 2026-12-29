@@ -67,6 +67,7 @@ def main() -> None:
         force=args.get("force", False),
         dataset_path=args.get("dataset_path"),
         batch_size=args.get("batch_size"),
+        half=bool(args.get("half", False)),
     )
 
     if args.get("target_format") == "engine":
