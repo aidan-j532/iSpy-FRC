@@ -128,9 +128,9 @@ Two failure modes are worth separating:
 
 ### Profiles saved from the editor
 
-Profiles are opt-in. A camera save no longer writes a profile by itself; use the **Save Profile** button on the last step of the camera form. The runtime runs the pipeline's own profile check on the current settings, and only a configuration that passes is stored under `model_profiles.<pipeline>.<name>`, so a profile never contains settings that cannot run. The suggested name is the camera's name - keep it to name the profile after the camera, or type your own.
+The editor remembers validated model settings as a profile. When you save a camera that uses a model-backed pipeline, the runtime runs the pipeline's own profile check on the settings. If they pass, a snapshot is stored under `model_profiles.<pipeline>.<name>` and offered on the Load Profile tab of any camera using that pipeline. Because the check gates it, a profile never contains settings that cannot run; a broken configuration is simply not saved as a profile.
 
-The snapshot is deep-copied, so editing the original camera afterward does not change the stored profile. Saved profiles are offered when you add a new camera using the same pipeline: the picker is the first step of the add flow, and loading a profile fills the form with its settings. Editing an existing camera never shows the picker; these profiles are a convenience for reusing a good setup across new cameras, not a source of truth, and the camera's own settings win for that camera.
+The snapshot is deep-copied, so editing the original camera afterward does not change the stored profile. Loading a profile copies its settings onto the camera you are editing. These profiles are a convenience for reusing a good setup across cameras, not a source of truth; the camera's own settings win for that camera.
 
 Camera profiles are separate and keyed differently. A camera profile stores a camera's tuning and calibration under its `device_id` in `Save/camera_profiles.json`, which is also where boot cleanup parks the settings of a camera that was unplugged. Model profiles are keyed by pipeline and name.
 

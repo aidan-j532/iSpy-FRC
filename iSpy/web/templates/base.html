@@ -411,9 +411,6 @@
         const container = document.getElementById("toast-container");
         const toast = document.createElement("div");
         toast.className = "toast toast-" + type;
-        toast.role = "status";
-        toast.setAttribute("aria-live", "polite");
-        toast.setAttribute("aria-atomic", "true");
         toast.textContent = message;
         container.appendChild(toast);
         setTimeout(() => {
@@ -900,7 +897,7 @@
         <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>
       </button>
     </div>
-    <div class="toast-container" id="toast-container" role="status" aria-live="polite" aria-atomic="true"></div>
+    <div class="toast-container" id="toast-container"></div>
     {% block scripts %}{% endblock %}
     <script>
       (function () {
@@ -1338,8 +1335,8 @@
             task: {
               type: "click-sequence",
               selectors: [
-                "#tabs button:nth-of-type(3)",
                 "#tabs button:nth-of-type(2)",
+                "#tabs button:nth-of-type(1)",
               ],
               instruction: "Your turn: open Camera to find capture settings and the link to per-camera setup, then return to General. Don't save anything.",
               startMessage: "Check the Camera tab, then return to General.",

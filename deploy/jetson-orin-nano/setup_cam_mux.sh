@@ -822,7 +822,7 @@ echo "=== [4/4] Initializing v4l2loopback, udev rule, and syncing cameras ==="
 /usr/local/bin/ispy-pv-cams status
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-for cmd in vision-start vision-end; do
+for cmd in vision-start vision-end ispy-start ispy-stop pv-start pv-stop; do
   if [ -f "$SCRIPT_DIR/$cmd" ]; then
     cp "$SCRIPT_DIR/$cmd" "/usr/local/bin/$cmd"
     chmod +x "/usr/local/bin/$cmd"

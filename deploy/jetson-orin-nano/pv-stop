@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+set -euo pipefail
+[ "$(id -u)" -eq 0 ] || exec sudo -- "$0" "$@"
+
+systemctl stop photonvision.service 2>/dev/null || true
+printf "%-16s %s\n" "photonvision" "$(systemctl is-active photonvision.service 2>/dev/null || true)"
