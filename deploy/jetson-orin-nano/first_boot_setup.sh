@@ -143,13 +143,19 @@ main() {
     confirm_fresh_setup
     install_ispy
     run_setup
-    configure_max_performance
+    if [ "${ISPY_SKIP_POWER:-0}" != "1" ]; then
+        configure_max_performance
+    fi
     log ""
     log "Setup complete. iSpy is installed, running at max clocks, and auto-starts on boot."
     log "Dashboard: http://$(hostname).local:5000"
     log "If that address does not resolve, run tools/find_ispy.py from"
     log "another computer on the same network to discover this board."
     log ""
+    if [ "${ISPY_NO_REBOOT:-0}" = "1" ]; then
+        log "ISPY_NO_REBOOT=1 set; skipping reboot."
+        return 0
+    fi
     log "Rebooting in 15 seconds for a clean start (Ctrl+C to skip)."
     sleep 15 || true
     sudo reboot

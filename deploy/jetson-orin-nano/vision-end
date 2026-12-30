@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [ "$(id -u)" -ne 0 ]; then
+  exec sudo -- "$0" "$@"
+fi
+
+has_unit() {
+  systemctl cat "$1" >/dev/null 2>&1
+}
+
+echo "=== Stopping Vision Stack ==="
+
+# Stop consumers first so iSpy _device_guard never fights cam-mux shutdown
+if has_unit iSpy.service; then
+  echo "[1/3] Stopping iSpy..."
+  systemctl stop iSpy.service 2>/dev/null || true
+fi
+
+if has_unit photonvision.service; then
+  echo "[1/3] Stopping photonvision..."
+  systemctl stop photonvision.service 2>/dev/null || true
+fi
+
+echo "[2/3] Stopping camera mux..."
+for s in 0 1 2 3; do
+  systemctl stop "cam-mux@${s}.service" 2>/dev/null || true
+done
+pkill -TERM -x mjpg-tee 2>/dev/null || true
+
+if has_unit avahi-photonvision.service; then
+  echo "[3/3] Stopping avahi-photonvision..."
+  systemctl stop avahi-photonvision.service 2>/dev/null || true
+fi
+
+echo
+echo "=== Vision Status ==="
+for s in iSpy photonvision avahi-photonvision cam-mux@0 cam-mux@1 cam-mux@2 cam-mux@3; do
+  if has_unit "${s}.service" || systemctl is-active --quiet "$s" 2>/dev/null; then
+    printf "%-20s %s\n" "$s" "$(systemctl is-active "$s" 2>/dev/null || true)"
+  fi
+done

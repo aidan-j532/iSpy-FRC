@@ -1,4 +1,3 @@
-cat > ~/iSpy-FRC/deploy/jetson-orin-nano/setup_cam_mux.sh <<'CAM_MUX_OUTER'
 #!/usr/bin/env bash
 # Universal Jetson Orin Nano Camera-Mux Installer (Camera Mux ONLY — no iSpy or PV install)
 # Installs and configures:
@@ -691,8 +690,10 @@ generate_sim_jpeg() {
       ! "video/x-raw,width=${w},height=${h}" ! videoconvert ! jpegenc quality=85 \
       ! filesink location="$out" && [ -s "$out" ] && return 0
   fi
-  local py="${RUNTIME_HOME}/venvs/ispy/bin/python"
-  [ -x "$py" ] || py="$(command -v python3)"
+  local py=""
+  for cand in "${RUNTIME_HOME}/venvs/ispy/bin/python" "${RUNTIME_HOME}/iSpy-FRC/.venv/bin/python" "$(command -v python3)"; do
+    [ -x "$cand" ] && { py="$cand"; break; }
+  done
   "$py" - "$w" "$h" "$out" <<'PY'
 import sys
 w, h, out = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
@@ -819,6 +820,11 @@ echo "=== [4/4] Initializing v4l2loopback, udev rule, and syncing cameras ==="
 /usr/local/bin/ispy-pv-cams setup
 /usr/local/bin/ispy-pv-cams sync || true
 /usr/local/bin/ispy-pv-cams status
-CAM_MUX_OUTER
 
-chmod +x ~/iSpy-FRC/deploy/jetson-orin-nano/setup_cam_mux.sh
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+for cmd in vision-start vision-end; do
+  if [ -f "$SCRIPT_DIR/$cmd" ]; then
+    cp "$SCRIPT_DIR/$cmd" "/usr/local/bin/$cmd"
+    chmod +x "/usr/local/bin/$cmd"
+  fi
+done

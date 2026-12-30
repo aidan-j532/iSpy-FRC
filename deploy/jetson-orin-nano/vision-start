@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [ "$(id -u)" -ne 0 ]; then
+  exec sudo -- "$0" "$@"
+fi
+
+DO_SYNC=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --sync) DO_SYNC=1; shift ;;
+    -h|--help)
+      echo "Usage: vision-start [--sync]"
+      echo "  --sync   Re-scan physical USB cameras via ispy-pv-cams sync before starting"
+      exit 0
+      ;;
+    *) echo "Unknown option: $1" >&2; exit 1 ;;
+  esac
+done
+
+has_unit() {
+  systemctl cat "$1" >/dev/null 2>&1
+}
+
+echo "=== Starting Vision Stack ==="
+
+if command -v ispy-pv-cams >/dev/null 2>&1; then
+  if [ ! -e /dev/video10 ] || [ ! -e /dev/video23 ]; then
+    echo "[1/4] Initializing v4l2loopback + udev symlinks..."
+    ispy-pv-cams setup
+  else
+    mkdir -p /dev/v4l/by-path
+    for n in 20 21 22 23; do
+      [ -e "/dev/video${n}" ] && ln -sfn "../../video${n}" "/dev/v4l/by-path/platform-pv-loopback-video${n}"
+    done
+  fi
+
+  if [ "$DO_SYNC" -eq 1 ]; then
+    echo "[2/4] Syncing physical cameras and starting cam-mux..."
+    ispy-pv-cams sync || true
+  elif compgen -G "/etc/ispy-pv-mux/cam*.env" >/dev/null; then
+    echo "[2/4] Starting configured cam-mux slots..."
+    for f in /etc/ispy-pv-mux/cam*.env; do
+      slot="${f##*/cam}"
+      slot="${slot%.env}"
+      systemctl start "cam-mux@${slot}.service"
+    done
+  else
+    echo "[2/4] No cam*.env found; running ispy-pv-cams sync..."
+    ispy-pv-cams sync || true
+  fi
+
+  if systemctl is-active --quiet cam-mux@0 cam-mux@1 cam-mux@2 cam-mux@3 2>/dev/null; then
+    sleep 2
+  fi
+else
+  echo "[1-2/4] ispy-pv-cams not installed; skipping camera mux."
+fi
+
+if has_unit avahi-photonvision.service; then
+  echo "[3/4] Starting avahi-photonvision mDNS alias..."
+  systemctl start avahi-photonvision.service
+fi
+
+if has_unit photonvision.service; then
+  echo "[4/4] Starting photonvision (includes 15s startup delay)..."
+  systemctl start photonvision.service
+fi
+
+if has_unit iSpy.service; then
+  echo "[4/4] Starting iSpy..."
+  systemctl start iSpy.service
+fi
+
+echo
+echo "=== Vision Status ==="
+for s in cam-mux@0 cam-mux@1 cam-mux@2 cam-mux@3 avahi-photonvision photonvision iSpy; do
+  if has_unit "${s}.service" || systemctl is-active --quiet "$s" 2>/dev/null; then
+    printf "%-20s %s\n" "$s" "$(systemctl is-active "$s" 2>/dev/null || true)"
+  fi
+done
+echo "Dashboards: http://ispy.local:5000  |  http://photonvision.local:5800"
