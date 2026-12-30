@@ -80,12 +80,59 @@ static void ns_to_ts(uint64_t ns, struct timespec *ts) {
     ts->tv_nsec = (long)(ns % 1000000000ULL);
 }
 
-static int setup_outputs(int *out_fds, char **out_paths, int n_out,
+/* Outputs use the V4L2 streaming writer API instead of write(): v4l2loopback
+ * only restores exclusive_caps output capability on close when the opener
+ * started a VIDEO_OUTPUT stream. */
+typedef struct {
+    int fd;
+    const char *path;
+    void *buf_ptrs[REQ_BUFS];
+    size_t buf_lens[REQ_BUFS];
+    uint32_t n_bufs;
+    int streaming;
+} output_t;
+
+static void init_outputs(output_t *outs, int n_out) {
+    for (int i = 0; i < n_out; i++) {
+        memset(&outs[i], 0, sizeof(outs[i]));
+        outs[i].fd = -1;
+    }
+}
+
+static void close_outputs(output_t *outs, int n_out) {
+    for (int i = 0; i < n_out; i++) {
+        if (outs[i].fd >= 0 && outs[i].streaming) {
+            enum v4l2_buf_type type = V4L2_BUF_TYPE_VIDEO_OUTPUT;
+            xioctl(outs[i].fd, VIDIOC_STREAMOFF, &type);
+        }
+        for (uint32_t j = 0; j < outs[i].n_bufs; j++) {
+            if (outs[i].buf_ptrs[j])
+                munmap(outs[i].buf_ptrs[j], outs[i].buf_lens[j]);
+            outs[i].buf_ptrs[j] = NULL;
+        }
+        outs[i].n_bufs = 0;
+        outs[i].streaming = 0;
+        if (outs[i].fd >= 0) {
+            close(outs[i].fd);
+            outs[i].fd = -1;
+        }
+    }
+}
+
+static void output_error(const output_t *out, const char *what) {
+    fprintf(stderr, "output %s: %s: %s\n", out->path ? out->path : "?",
+            what, strerror(errno));
+}
+
+static int setup_outputs(output_t *outs, char **out_paths, int n_out,
                          uint32_t w, uint32_t h, uint32_t fps,
                          uint32_t sizeimage, uint32_t colorspace) {
     for (int i = 0; i < n_out; i++) {
-        out_fds[i] = open(out_paths[i], O_RDWR);
-        if (out_fds[i] < 0) { perror(out_paths[i]); return -1; }
+        output_t *out = &outs[i];
+        out->path = out_paths[i];
+        out->fd = open(out_paths[i], O_RDWR);
+        if (out->fd < 0) { perror(out_paths[i]); return -1; }
+
         struct v4l2_format ofmt;
         memset(&ofmt, 0, sizeof(ofmt));
         ofmt.type = V4L2_BUF_TYPE_VIDEO_OUTPUT;
@@ -95,16 +142,96 @@ static int setup_outputs(int *out_fds, char **out_paths, int n_out,
         ofmt.fmt.pix.field = V4L2_FIELD_NONE;
         ofmt.fmt.pix.sizeimage = sizeimage;
         ofmt.fmt.pix.colorspace = colorspace;
-        if (xioctl(out_fds[i], VIDIOC_S_FMT, &ofmt) < 0) {
-            perror("output VIDIOC_S_FMT");
+        if (xioctl(out->fd, VIDIOC_S_FMT, &ofmt) < 0) {
+            output_error(out, "VIDIOC_S_FMT");
             return -1;
         }
+
         struct v4l2_streamparm osp;
         memset(&osp, 0, sizeof(osp));
         osp.type = V4L2_BUF_TYPE_VIDEO_OUTPUT;
         osp.parm.output.timeperframe.numerator = 1;
         osp.parm.output.timeperframe.denominator = fps;
-        xioctl(out_fds[i], VIDIOC_S_PARM, &osp);
+        xioctl(out->fd, VIDIOC_S_PARM, &osp);
+
+        struct v4l2_requestbuffers req;
+        memset(&req, 0, sizeof(req));
+        req.count = REQ_BUFS;
+        req.type = V4L2_BUF_TYPE_VIDEO_OUTPUT;
+        req.memory = V4L2_MEMORY_MMAP;
+        if (xioctl(out->fd, VIDIOC_REQBUFS, &req) < 0) {
+            output_error(out, "VIDIOC_REQBUFS");
+            return -1;
+        }
+        if (req.count < 1) {
+            fprintf(stderr, "ERROR: output %s returned no buffers\n", out->path);
+            return -1;
+        }
+        out->n_bufs = req.count > REQ_BUFS ? REQ_BUFS : req.count;
+
+        for (uint32_t j = 0; j < out->n_bufs; j++) {
+            struct v4l2_buffer b;
+            memset(&b, 0, sizeof(b));
+            b.type = V4L2_BUF_TYPE_VIDEO_OUTPUT;
+            b.memory = V4L2_MEMORY_MMAP;
+            b.index = j;
+            if (xioctl(out->fd, VIDIOC_QUERYBUF, &b) < 0) {
+                output_error(out, "VIDIOC_QUERYBUF");
+                return -1;
+            }
+            out->buf_lens[j] = b.length;
+            out->buf_ptrs[j] = mmap(NULL, b.length, PROT_READ | PROT_WRITE,
+                                    MAP_SHARED, out->fd, b.m.offset);
+            if (out->buf_ptrs[j] == MAP_FAILED) {
+                out->buf_ptrs[j] = NULL;
+                output_error(out, "mmap");
+                return -1;
+            }
+        }
+
+        enum v4l2_buf_type type = V4L2_BUF_TYPE_VIDEO_OUTPUT;
+        if (xioctl(out->fd, VIDIOC_STREAMON, &type) < 0) {
+            output_error(out, "VIDIOC_STREAMON");
+            return -1;
+        }
+        out->streaming = 1;
+    }
+    return 0;
+}
+
+static int send_output_frame(output_t *out, const uint8_t *data, size_t len) {
+    struct v4l2_buffer b;
+    memset(&b, 0, sizeof(b));
+    b.type = V4L2_BUF_TYPE_VIDEO_OUTPUT;
+    b.memory = V4L2_MEMORY_MMAP;
+    if (xioctl(out->fd, VIDIOC_DQBUF, &b) < 0) {
+        if (errno == EAGAIN)
+            return 0;
+        output_error(out, "VIDIOC_DQBUF");
+        return -1;
+    }
+    if (b.index >= out->n_bufs || !out->buf_ptrs[b.index]) {
+        fprintf(stderr, "ERROR: output %s returned invalid buffer index %u\n",
+                out->path, b.index);
+        return -1;
+    }
+    size_t copy_len = len > out->buf_lens[b.index] ? out->buf_lens[b.index] : len;
+    memcpy(out->buf_ptrs[b.index], data, copy_len);
+    b.bytesused = (uint32_t)copy_len;
+    b.timestamp.tv_sec = 0;
+    b.timestamp.tv_usec = 0;
+    if (xioctl(out->fd, VIDIOC_QBUF, &b) < 0) {
+        output_error(out, "VIDIOC_QBUF");
+        return -1;
+    }
+    return 0;
+}
+
+static int send_output_frame_all(output_t *outs, int n_out,
+                                 const uint8_t *data, size_t len) {
+    for (int i = 0; i < n_out; i++) {
+        if (send_output_frame(&outs[i], data, len) < 0)
+            return -1;
     }
     return 0;
 }
@@ -164,8 +291,8 @@ int main(int argc, char **argv) {
     signal(SIGTERM, on_sig);
     signal(SIGPIPE, SIG_IGN);
 
-    int out_fds[MAX_OUT];
-    for (int i = 0; i < MAX_OUT; i++) out_fds[i] = -1;
+    output_t outs[MAX_OUT];
+    init_outputs(outs, MAX_OUT);
 
     /* Synthetic JPEG file playback mode (0 physical cameras required) */
     if (file_path != NULL) {
@@ -187,20 +314,22 @@ int main(int argc, char **argv) {
         uint32_t sizeimage = w * h;
         if (sizeimage < (uint32_t)(len + 4096)) sizeimage = (uint32_t)(len + 4096);
 
-        if (setup_outputs(out_fds, &argv[argi], n_out, w, h, out_fps,
+        if (setup_outputs(outs, &argv[argi], n_out, w, h, out_fps,
                           sizeimage, V4L2_COLORSPACE_JPEG) < 0) {
+            close_outputs(outs, n_out);
             free(jpg);
             return 1;
         }
         fprintf(stderr, "mjpg-tee (synthetic): %s (%zu B) -> %d outputs, MJPG %ux%u @ %u fps\n",
                 file_path, len, n_out, w, h, out_fps);
 
+        int failed = 0;
         uint64_t period_ns = 1000000000ULL / (uint64_t)out_fps;
         uint64_t next_ns = now_ns();
         while (running) {
-            for (int i = 0; i < n_out; i++) {
-                ssize_t wr = write(out_fds[i], jpg, len);
-                (void)wr;
+            if (send_output_frame_all(outs, n_out, jpg, len) < 0) {
+                failed = 1;
+                break;
             }
             next_ns += period_ns;
             uint64_t t = now_ns();
@@ -210,9 +339,9 @@ int main(int argc, char **argv) {
             if (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL) == EINTR && !running)
                 break;
         }
-        for (int i = 0; i < n_out; i++) close(out_fds[i]);
+        close_outputs(outs, n_out);
         free(jpg);
-        return 0;
+        return failed;
     }
 
     /* Live physical V4L2 camera tee mode (with optional --rate frame repetition) */
@@ -257,8 +386,9 @@ int main(int argc, char **argv) {
     if (xioctl(in_fd, VIDIOC_S_PARM, &sp) < 0) perror("input VIDIOC_S_PARM (continuing)");
 
     uint32_t out_fps = (rate > 0) ? (uint32_t)rate : req_fps;
-    if (setup_outputs(out_fds, &argv[argi], n_out, w, h, out_fps,
+    if (setup_outputs(outs, &argv[argi], n_out, w, h, out_fps,
                       sizeimage, fmt.fmt.pix.colorspace) < 0) {
+        close_outputs(outs, n_out);
         close(in_fd);
         return 1;
     }
@@ -268,7 +398,12 @@ int main(int argc, char **argv) {
     req.count = REQ_BUFS;
     req.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
     req.memory = V4L2_MEMORY_MMAP;
-    if (xioctl(in_fd, VIDIOC_REQBUFS, &req) < 0) { perror("VIDIOC_REQBUFS"); return 1; }
+    if (xioctl(in_fd, VIDIOC_REQBUFS, &req) < 0) {
+        perror("VIDIOC_REQBUFS");
+        close_outputs(outs, n_out);
+        close(in_fd);
+        return 1;
+    }
 
     void *buf_ptrs[REQ_BUFS];
     size_t buf_lens[REQ_BUFS];
@@ -291,6 +426,7 @@ int main(int argc, char **argv) {
     fprintf(stderr, "mjpg-tee: %s -> %d outputs, MJPG %ux%u (in=%u fps, out=%u fps, buf=%u B)\n",
             in_dev, n_out, w, h, req_fps, out_fps, sizeimage);
 
+    int failed = 0;
     uint8_t *last_frame = (rate > 0) ? (uint8_t *)malloc(sizeimage) : NULL;
     size_t last_len = 0;
     uint64_t period_ns = (rate > 0) ? (1000000000ULL / (uint64_t)rate) : 0;
@@ -308,6 +444,7 @@ int main(int argc, char **argv) {
         if (pr < 0) {
             if (errno == EINTR) continue;
             perror("poll");
+            failed = 1;
             break;
         }
         if (pr > 0 && (pfd.revents & POLLIN)) {
@@ -318,27 +455,26 @@ int main(int argc, char **argv) {
             if (xioctl(in_fd, VIDIOC_DQBUF, &b) < 0) {
                 if (errno == EAGAIN || errno == EINTR) continue;
                 perror("VIDIOC_DQBUF");
+                failed = 1;
                 break;
             }
             if (b.bytesused > 0 && b.bytesused <= sizeimage) {
                 if (rate > 0 && last_frame) {
                     memcpy(last_frame, buf_ptrs[b.index], b.bytesused);
                     last_len = b.bytesused;
-                } else {
-                    for (int i = 0; i < n_out; i++) {
-                        ssize_t wr = write(out_fds[i], buf_ptrs[b.index], b.bytesused);
-                        (void)wr;
-                    }
+                } else if (send_output_frame_all(outs, n_out, buf_ptrs[b.index], b.bytesused) < 0) {
+                    failed = 1;
                 }
             }
-            if (xioctl(in_fd, VIDIOC_QBUF, &b) < 0) { perror("VIDIOC_QBUF"); break; }
+            if (failed) break;
+            if (xioctl(in_fd, VIDIOC_QBUF, &b) < 0) { perror("VIDIOC_QBUF"); failed = 1; break; }
         }
         if (rate > 0 && last_len > 0) {
             uint64_t t = now_ns();
             if (t >= next_ns) {
-                for (int i = 0; i < n_out; i++) {
-                    ssize_t wr = write(out_fds[i], last_frame, last_len);
-                    (void)wr;
+                if (send_output_frame_all(outs, n_out, last_frame, last_len) < 0) {
+                    failed = 1;
+                    break;
                 }
                 next_ns += period_ns;
                 if (next_ns < t) next_ns = t + period_ns;
@@ -348,10 +484,10 @@ int main(int argc, char **argv) {
 
     xioctl(in_fd, VIDIOC_STREAMOFF, &type);
     for (uint32_t i = 0; i < req.count; i++) munmap(buf_ptrs[i], buf_lens[i]);
-    for (int i = 0; i < n_out; i++) close(out_fds[i]);
+    close_outputs(outs, n_out);
     close(in_fd);
     free(last_frame);
-    return 0;
+    return failed;
 }
 C_EOF
 
@@ -444,7 +580,7 @@ cmd_setup() {
 v4l2loopback
 EOF
   cat > /etc/modprobe.d/ispy-pv-loopback.conf <<'EOF'
-options v4l2loopback devices=8 video_nr=10,11,12,13,20,21,22,23 exclusive_caps=1 max_buffers=4 card_label="iSpy_Cam0","iSpy_Cam1","iSpy_Cam2","iSpy_Cam3","PV_Cam0","PV_Cam1","PV_Cam2","PV_Cam3"
+options v4l2loopback devices=8 video_nr=10,11,12,13,20,21,22,23 exclusive_caps=1 max_buffers=4 card_label=iSpy_Cam0,iSpy_Cam1,iSpy_Cam2,iSpy_Cam3,PV_Cam0,PV_Cam1,PV_Cam2,PV_Cam3
 EOF
   cat > "$UDEV_RULE" <<'EOF'
 SUBSYSTEM=="video4linux", KERNEL=="video2[0-3]", SYMLINK+="v4l/by-path/platform-pv-loopback-%k"
@@ -461,7 +597,7 @@ EOF
       video_nr=10,11,12,13,20,21,22,23 \
       exclusive_caps=1 \
       max_buffers=4 \
-      card_label="iSpy_Cam0","iSpy_Cam1","iSpy_Cam2","iSpy_Cam3","PV_Cam0","PV_Cam1","PV_Cam2","PV_Cam3"
+      card_label=iSpy_Cam0,iSpy_Cam1,iSpy_Cam2,iSpy_Cam3,PV_Cam0,PV_Cam1,PV_Cam2,PV_Cam3
   fi
 
   ensure_pv_bypath_symlinks

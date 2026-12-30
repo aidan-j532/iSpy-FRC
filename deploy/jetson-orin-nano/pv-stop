@@ -3,4 +3,6 @@ set -euo pipefail
 [ "$(id -u)" -eq 0 ] || exec sudo -- "$0" "$@"
 
 systemctl stop photonvision.service 2>/dev/null || true
-printf "%-16s %s\n" "photonvision" "$(systemctl is-active photonvision.service 2>/dev/null || true)"
+printf "%-20s %s\n" "photonvision" "$(systemctl is-active photonvision.service 2>/dev/null || true)"
+systemctl stop avahi-photonvision.service 2>/dev/null || true
+printf "%-20s %s\n" "avahi-photonvision" "$(systemctl is-active avahi-photonvision.service 2>/dev/null || true)"
