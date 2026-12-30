@@ -1,0 +1,703 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Jetson Orin Nano — iSpy + PhotonVision + Camera Mux Reference</title>
+<style>
+  :root {
+    --bg: #0f172a;
+    --panel: #1e293b;
+    --panel-alt: #162032;
+    --border: #334155;
+    --text: #e2e8f0;
+    --muted: #94a3b8;
+    --accent: #38bdf8;
+    --green: #4ade80;
+    --amber: #fbbf24;
+    --purple: #c084fc;
+    --red: #f87171;
+    --code-bg: #0b1120;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Ubuntu, Cantarell, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.55;
+  }
+  header {
+    background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
+    border-bottom: 1px solid var(--border);
+    padding: 24px 32px;
+    position: sticky;
+    top: 0;
+    z-index: 20;
+  }
+  .header-row {
+    max-width: 1220px;
+    margin: 0 auto;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 16px;
+    align-items: center;
+    justify-content: space-between;
+  }
+  h1 { margin: 0 0 4px 0; font-size: 1.45rem; color: #f8fafc; }
+  .subtitle { color: var(--muted); font-size: 0.92rem; }
+  .toolbar { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+  .btn {
+    background: var(--accent);
+    color: #082f49;
+    border: none;
+    border-radius: 8px;
+    padding: 9px 14px;
+    font-weight: 700;
+    cursor: pointer;
+    font-size: 0.88rem;
+  }
+  .btn:hover { filter: brightness(1.08); }
+  .btn-secondary {
+    background: var(--panel);
+    color: var(--text);
+    border: 1px solid var(--border);
+  }
+  .search-box {
+    background: var(--code-bg);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 12px;
+    width: 260px;
+    font-size: 0.9rem;
+  }
+  nav.tabs {
+    max-width: 1220px;
+    margin: 14px auto 0;
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  nav.tabs a {
+    color: var(--muted);
+    text-decoration: none;
+    font-size: 0.86rem;
+    padding: 5px 11px;
+    border-radius: 6px;
+    background: rgba(15, 23, 42, 0.55);
+    border: 1px solid var(--border);
+  }
+  nav.tabs a:hover { color: var(--accent); border-color: var(--accent); }
+  main {
+    max-width: 1220px;
+    margin: 0 auto;
+    padding: 26px 32px 64px;
+  }
+  section {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 22px 24px;
+    margin-bottom: 24px;
+  }
+  h2 {
+    margin: 0 0 14px 0;
+    font-size: 1.2rem;
+    color: var(--accent);
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 8px;
+  }
+  h3 { margin: 18px 0 8px; font-size: 1.02rem; color: #f1f5f9; }
+  p, li { color: var(--text); font-size: 0.94rem; }
+  .muted { color: var(--muted); }
+  .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; }
+  .card {
+    background: var(--panel-alt);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 14px 16px;
+  }
+  .badge {
+    display: inline-block;
+    font-size: 0.74rem;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 999px;
+    margin-right: 6px;
+    vertical-align: middle;
+  }
+  .b-blue { background: rgba(56,189,248,.16); color: var(--accent); border: 1px solid rgba(56,189,248,.4); }
+  .b-green { background: rgba(74,222,128,.16); color: var(--green); border: 1px solid rgba(74,222,128,.4); }
+  .b-amber { background: rgba(251,191,36,.16); color: var(--amber); border: 1px solid rgba(251,191,36,.4); }
+  .b-purple { background: rgba(192,132,252,.16); color: var(--purple); border: 1px solid rgba(192,132,252,.4); }
+  table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 0.89rem; }
+  th, td {
+    text-align: left;
+    padding: 9px 10px;
+    border-bottom: 1px solid var(--border);
+    vertical-align: top;
+  }
+  th { color: var(--muted); font-weight: 600; font-size: 0.82rem; text-transform: uppercase; letter-spacing: .04em; }
+  code {
+    background: var(--code-bg);
+    color: #bae6fd;
+    padding: 2px 6px;
+    border-radius: 5px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.86em;
+  }
+  .cmd-card {
+    background: var(--code-bg);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 11px 14px;
+    margin: 9px 0;
+    position: relative;
+  }
+  .cmd-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 6px;
+  }
+  .cmd-title { font-weight: 600; font-size: 0.88rem; color: #f8fafc; }
+  .cmd-desc { font-size: 0.83rem; color: var(--muted); margin-bottom: 6px; }
+  pre {
+    margin: 0;
+    overflow-x: auto;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.85rem;
+    color: #e0f2fe;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .copy-btn {
+    background: #1e293b;
+    color: var(--muted);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 3px 9px;
+    font-size: 0.76rem;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .copy-btn:hover { color: var(--accent); border-color: var(--accent); }
+  .diagram-wrap {
+    background: var(--code-bg);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 14px;
+    overflow-x: auto;
+  }
+  .hidden { display: none !important; }
+  .callout {
+    border-left: 4px solid var(--amber);
+    background: rgba(251, 191, 36, 0.08);
+    padding: 11px 14px;
+    border-radius: 0 8px 8px 0;
+    margin: 12px 0;
+    font-size: 0.9rem;
+  }
+  .callout-green {
+    border-left-color: var(--green);
+    background: rgba(74, 222, 128, 0.08);
+  }
+  @media print {
+    body { background: #ffffff; color: #0f172a; }
+    header { position: static; background: #ffffff; border-bottom: 2px solid #cbd5e1; padding: 12px 0; }
+    .toolbar, nav.tabs, .copy-btn { display: none !important; }
+    h1, h2, h3, .cmd-title { color: #0f172a !important; }
+    .subtitle, .muted, .cmd-desc, th { color: #475569 !important; }
+    section, .card, .cmd-card, .diagram-wrap {
+      background: #ffffff !important;
+      border: 1px solid #cbd5e1 !important;
+      break-inside: avoid;
+    }
+    code, pre { background: #f8fafc !important; color: #0f172a !important; }
+    section { break-inside: auto; }
+    .card, .cmd-card { break-inside: avoid; }
+    svg text { fill: #0f172a !important; }
+    svg rect.box { fill: #f8fafc !important; }
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="header-row">
+    <div>
+      <h1>Jetson Orin Nano Vision Stack — iSpy + PhotonVision + Pure-MJPEG Camera Mux</h1>
+      <div class="subtitle">Team 2207 Field &amp; Fleet Reference • JetPack 7.2 / CUDA 13.2 / TensorRT 10.16 / Ubuntu 24.04</div>
+    </div>
+    <div class="toolbar">
+      <input id="cmdFilter" class="search-box" type="search" placeholder="Filter commands (e.g. sim, cuda, float16)...">
+      <button class="btn" onclick="window.print()">Print / Save as PDF</button>
+    </div>
+  </div>
+  <nav class="tabs">
+    <a href="#graph">Conceptual Graph</a>
+    <a href="#session">What We Built</a>
+    <a href="#locations">File Locations</a>
+    <a href="#commands-mux">ispy-pv-cams &amp; Mux</a>
+    <a href="#commands-ispy">iSpy Commands</a>
+    <a href="#commands-pv">PhotonVision &amp; mDNS</a>
+    <a href="#commands-hw">Jetson / V4L2 Checks</a>
+    <a href="#fleet">New Jetson SOP</a>
+  </nav>
+</header>
+
+<main>
+
+  <section id="graph">
+    <h2>1. Conceptual Architecture Graph (How Everything Works Together)</h2>
+    <p>Linux V4L2 only lets <strong>one</strong> process open a physical USB camera (<code>/dev/video0..3</code>). Our camera multiplexer opens each physical camera once, copies raw MJPEG packets with zero decoding/re-encoding (&lt;0.1 ms latency, 0% GPU, &lt;2% CPU), and feeds isolated virtual V4L2 devices to both <strong>iSpy</strong> and <strong>PhotonVision</strong> simultaneously.</p>
+
+    <div class="diagram-wrap">
+      <svg viewBox="0 0 1120 560" width="100%" style="min-width:860px;height:auto;display:block;">
+        <defs>
+          <marker id="arrowBlue" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+            <polygon points="0 0, 10 3.5, 0 7" fill="#38bdf8"/>
+          </marker>
+          <marker id="arrowGreen" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+            <polygon points="0 0, 10 3.5, 0 7" fill="#4ade80"/>
+          </marker>
+          <marker id="arrowAmber" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+            <polygon points="0 0, 10 3.5, 0 7" fill="#fbbf24"/>
+          </marker>
+          <marker id="arrowPurple" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+            <polygon points="0 0, 10 3.5, 0 7" fill="#c084fc"/>
+          </marker>
+        </defs>
+
+        <!-- Physical Cameras / Sim -->
+        <rect class="box" x="16" y="42" width="215" height="190" rx="10" fill="#0f172a" stroke="#38bdf8" stroke-width="2"/>
+        <text x="123" y="68" text-anchor="middle" fill="#38bdf8" font-size="13" font-weight="700">Physical USB Cameras</text>
+        <text x="123" y="88" text-anchor="middle" fill="#94a3b8" font-size="11">Bus 001 (480 Mbps USB 2.0 Hub)</text>
+        <text x="30" y="114" fill="#e2e8f0" font-size="12">• Slot 0: /dev/video0 (or by-path)</text>
+        <text x="30" y="136" fill="#e2e8f0" font-size="12">• Slot 1..3: Arducam OV9782</text>
+        <text x="30" y="158" fill="#94a3b8" font-size="11">MJPG 1280x800 @ 100/60 fps</text>
+        <text x="30" y="176" fill="#94a3b8" font-size="11">LifeCam: MJPG 1280x720 @ 30 fps</text>
+        <text x="30" y="198" fill="#fbbf24" font-size="11">Port-pinned in port_map.json</text>
+        <text x="30" y="216" fill="#fbbf24" font-size="11">exposure_dynamic_framerate=0</text>
+
+        <!-- Sim Input -->
+        <rect class="box" x="16" y="268" width="215" height="110" rx="10" fill="#0f172a" stroke="#fbbf24" stroke-width="1.8" stroke-dasharray="6 4"/>
+        <text x="123" y="294" text-anchor="middle" fill="#fbbf24" font-size="13" font-weight="700">Simulator Mode (sim)</text>
+        <text x="30" y="318" fill="#e2e8f0" font-size="11.5">ispy-pv-cams sim --cams 4 --fps 120</text>
+        <text x="30" y="338" fill="#94a3b8" font-size="11">• --source synthetic (0 cams needed)</text>
+        <text x="30" y="356" fill="#94a3b8" font-size="11">• --source live (clones real cam)</text>
+        <text x="30" y="372" fill="#94a3b8" font-size="11">• --image custom_tag_fuel.jpg</text>
+
+        <!-- mjpg-tee / cam-mux -->
+        <rect class="box" x="278" y="88" width="210" height="230" rx="10" fill="#0f172a" stroke="#4ade80" stroke-width="2"/>
+        <text x="383" y="114" text-anchor="middle" fill="#4ade80" font-size="13" font-weight="700">Camera Multiplexer</text>
+        <text x="383" y="133" text-anchor="middle" fill="#e2e8f0" font-size="12">/usr/local/bin/mjpg-tee</text>
+        <text x="383" y="151" text-anchor="middle" fill="#94a3b8" font-size="11">systemd: cam-mux@0..3.service</text>
+        <rect x="294" y="168" width="178" height="62" rx="6" fill="#162032" stroke="#334155"/>
+        <text x="383" y="187" text-anchor="middle" fill="#e2e8f0" font-size="11.5" font-weight="600">Zero-Decode Packet Copy</text>
+        <text x="383" y="205" text-anchor="middle" fill="#94a3b8" font-size="11">No YUYV • No GStreamer • 0% GPU</text>
+        <text x="383" y="221" text-anchor="middle" fill="#94a3b8" font-size="11">&lt;0.1 ms latency • ~110 KB/frame</text>
+        <rect x="294" y="244" width="178" height="58" rx="6" fill="#162032" stroke="#334155"/>
+        <text x="383" y="263" text-anchor="middle" fill="#fbbf24" font-size="11.5" font-weight="600">v4l2loopback Driver</text>
+        <text x="383" y="280" text-anchor="middle" fill="#94a3b8" font-size="11">8 devices • exclusive_caps=1</text>
+        <text x="383" y="295" text-anchor="middle" fill="#94a3b8" font-size="11">max_buffers=4 (for cscore 0..3)</text>
+
+        <!-- Arrows in -->
+        <line x1="231" y1="138" x2="274" y2="160" stroke="#38bdf8" stroke-width="2.2" marker-end="url(#arrowBlue)"/>
+        <line x1="231" y1="322" x2="274" y2="272" stroke="#fbbf24" stroke-width="2" stroke-dasharray="5 3" marker-end="url(#arrowAmber)"/>
+
+        <!-- Virtual iSpy branch -->
+        <rect class="box" x="542" y="34" width="248" height="164" rx="10" fill="#0f172a" stroke="#38bdf8" stroke-width="2"/>
+        <text x="666" y="59" text-anchor="middle" fill="#38bdf8" font-size="13" font-weight="700">iSpy Virtual Cameras</text>
+        <text x="666" y="78" text-anchor="middle" fill="#e2e8f0" font-size="12">/dev/video10 .. /dev/video13</text>
+        <text x="556" y="102" fill="#94a3b8" font-size="11">• Card labels: iSpy_Cam0..3</text>
+        <text x="556" y="120" fill="#94a3b8" font-size="11">• NO /dev/v4l/by-path symlink</text>
+        <text x="556" y="138" fill="#4ade80" font-size="11">  → Automatically hidden from PV</text>
+        <text x="556" y="158" fill="#e2e8f0" font-size="11.5">App: iSpy.service (TensorRT INT8/FP16)</text>
+        <text x="556" y="177" fill="#94a3b8" font-size="11">• Uses Orin GPU Tensor Cores (~201 FPS raw)</text>
+
+        <!-- Virtual PV branch -->
+        <rect class="box" x="542" y="232" width="248" height="198" rx="10" fill="#0f172a" stroke="#c084fc" stroke-width="2"/>
+        <text x="666" y="257" text-anchor="middle" fill="#c084fc" font-size="13" font-weight="700">PhotonVision Virtual Cameras</text>
+        <text x="666" y="276" text-anchor="middle" fill="#e2e8f0" font-size="12">/dev/video20 .. /dev/video23</text>
+        <text x="556" y="300" fill="#94a3b8" font-size="11">• Card labels: PV_Cam0..3</text>
+        <text x="556" y="318" fill="#4ade80" font-size="11">• udev rule adds /dev/v4l/by-path/*</text>
+        <text x="556" y="336" fill="#94a3b8" font-size="11">  → Passes VisionSourceManager.java:437</text>
+        <text x="556" y="356" fill="#e2e8f0" font-size="11.5">App: photonvision.service (Team 4143)</text>
+        <text x="556" y="375" fill="#94a3b8" font-size="11">• AprilTag (CPU) OR ApriltagCuda (GPU)</text>
+        <text x="556" y="393" fill="#94a3b8" font-size="11">• lib971apriltag.so (CUDA 13 + wpiutil)</text>
+        <text x="556" y="411" fill="#fbbf24" font-size="11">• Runs as team2207 (hostname stays ispy)</text>
+
+        <!-- Arrows out of mux -->
+        <line x1="488" y1="168" x2="538" y2="116" stroke="#38bdf8" stroke-width="2.2" marker-end="url(#arrowBlue)"/>
+        <line x1="488" y1="242" x2="538" y2="305" stroke="#c084fc" stroke-width="2.2" marker-end="url(#arrowPurple)"/>
+
+        <!-- Outputs / Network / Dashboards -->
+        <rect class="box" x="842" y="34" width="260" height="164" rx="10" fill="#0f172a" stroke="#38bdf8" stroke-width="1.8"/>
+        <text x="972" y="60" text-anchor="middle" fill="#38bdf8" font-size="13" font-weight="700">iSpy Dashboard &amp; Outputs</text>
+        <text x="858" y="88" fill="#e2e8f0" font-size="12">• Web UI: http://ispy.local:5000</text>
+        <text x="858" y="110" fill="#94a3b8" font-size="11">• Object detection (Fuel / Game pieces)</text>
+        <text x="858" y="130" fill="#94a3b8" font-size="11">• NetworkTables / driver view</text>
+        <text x="858" y="152" fill="#4ade80" font-size="11">• Boot: After=cam-mux@0..3.service</text>
+        <text x="858" y="172" fill="#94a3b8" font-size="11">• Config: ~/iSpy-FRC/Config/config.json</text>
+
+        <rect class="box" x="842" y="232" width="260" height="198" rx="10" fill="#0f172a" stroke="#c084fc" stroke-width="1.8"/>
+        <text x="972" y="258" text-anchor="middle" fill="#c084fc" font-size="13" font-weight="700">PV Dashboard &amp; mDNS Alias</text>
+        <text x="858" y="286" fill="#e2e8f0" font-size="12">• Web UI: http://photonvision.local:5800</text>
+        <text x="858" y="308" fill="#94a3b8" font-size="11">• avahi-photonvision.service publishes</text>
+        <text x="858" y="325" fill="#94a3b8" font-size="11">  photonvision.local (-a -R, tracks IP)</text>
+        <text x="858" y="348" fill="#94a3b8" font-size="11">• AprilTag poses → NT4 → roboRIO</text>
+        <text x="858" y="370" fill="#4ade80" font-size="11">• Boot: After=cam-mux@0..3 + 15s delay</text>
+        <text x="858" y="390" fill="#94a3b8" font-size="11">• Config: /opt/photonvision/photonvision_config</text>
+
+        <line x1="790" y1="116" x2="838" y2="116" stroke="#38bdf8" stroke-width="2.2" marker-end="url(#arrowBlue)"/>
+        <line x1="790" y1="322" x2="838" y2="322" stroke="#c084fc" stroke-width="2.2" marker-end="url(#arrowPurple)"/>
+
+        <!-- Bottom bar: Management CLI & Power -->
+        <rect class="box" x="16" y="454" width="1086" height="86" rx="10" fill="#162032" stroke="#334155" stroke-width="1.5"/>
+        <text x="34" y="480" fill="#4ade80" font-size="13" font-weight="700">Operator CLI: /usr/local/bin/ispy-pv-cams</text>
+        <text x="34" y="502" fill="#e2e8f0" font-size="12">setup (driver + udev)  •  sync (auto-detect USB bus, pick MJPG sweet spot, pin slots, start cam-mux@)  •  probe (measure KB/frame &amp; USB MB/s)  •  sim (4 cams @ 120 FPS)  •  status</text>
+        <text x="34" y="524" fill="#94a3b8" font-size="11.5">Power safety: 25W mode (nvpmodel -m 1) avoids oc3_event_cnt trips • Simultaneous iSpy + PV + cam-mux@0 measured ~8.7–10.3 W, ~46°C, ~2.0 GB headless RAM</text>
+      </svg>
+    </div>
+  </section>
+
+  <section id="session">
+    <h2>2. Everything Done in This Session</h2>
+    <div class="grid-3">
+      <div class="card">
+        <span class="badge b-blue">Part 1 — iSpy INT8 &amp; FP16</span>
+        <h3>Model Optimization &amp; Profiling</h3>
+        <ul>
+          <li>Fixed QDQ INT8 TensorRT export in <code>iSpy/vision/optimizer.py</code> so <strong>both</strong> NMS-free one-to-one models (<code>nms=False</code>) and standard NMS models (<code>nms=True</code>) work.</li>
+          <li>Added <code>--float16</code> to <code>ispy-optimize</code> (sidecar <code>half: bool</code>, caching, worker, tests: 1307 passed).</li>
+          <li>Built &amp; validated <code>READY</code> INT8 engines for both <code>_default_v26_detect_for_fuel.pt</code> (~201 FPS raw kernel) and <code>_default_detect.pt</code> (~167 FPS raw).</li>
+          <li>Pushed cleanup commit to <code>origin/main</code> at <code>8ca54af</code>.</li>
+        </ul>
+      </div>
+      <div class="card">
+        <span class="badge b-purple">Part 2 — PhotonVision + CUDA 13</span>
+        <h3>Orin Fork &amp; Dual Hostnames</h3>
+        <ul>
+          <li>Built <code>allwpilib v2025.2.1</code> (C++ <code>wpiutil</code>, avoiding WPILib 2027 C++23 GCC 13 error &amp; OpenCV 4.6 conflict).</li>
+          <li>Patched <code>FRC-Team-4143/GpuDetectorJNI</code> for CUDA 13 CCCL 3 (Thrust iterators + <code>TransformOutputIterator::operator+</code>) → <code>/usr/lib/lib971apriltag.so</code>.</li>
+          <li>Built <code>FRC-Team-4143/photonvision</code> (<code>jetson-orin</code>) with <code>pnpm 12.31</code> <code>allowBuilds</code> fix → <code>/opt/photonvision/photonvision.jar</code>.</li>
+          <li>Verified <code>ApriltagCuda</code> live (auto-resizes <code>640×480</code> → <code>1280×720</code>/<code>800</code>) + added <code>photonvision.local:5800</code> via <code>avahi-photonvision.service</code>.</li>
+        </ul>
+      </div>
+      <div class="card">
+        <span class="badge b-green">Part 3 — Pure-MJPEG Mux &amp; Fleet</span>
+        <h3>Zero-Decode Splitter &amp; 120 FPS Sim</h3>
+        <ul>
+          <li>Replaced GStreamer/stripped Jetson <code>ffmpeg</code> with pure-C <code>mjpg-tee</code> (raw MJPG copy, no YUYV).</li>
+          <li>Configured <code>v4l2loopback</code> with <code>max_buffers=4</code> (fixes <code>cscore</code> <code>VIDIOC_QUERYBUF</code> buffer 3 failure) + <code>udev</code> rule for <code>video20..23</code> only.</li>
+          <li>Built <code>ispy-pv-cams</code> with USB-port pinning, USB-bus bandwidth probing, and <code>sim</code> (4-cam 120 FPS testing with 0 or 1 physical camera).</li>
+          <li>Enabled boot auto-start across <code>iSpy</code>, <code>photonvision</code>, <code>avahi-photonvision</code>, and <code>cam-mux@0</code>.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section id="locations">
+    <h2>3. Where Everything Lives (File &amp; Directory Map)</h2>
+    <p>This explains why files live outside <code>~/iSpy-FRC</code> and exactly where <strong><code>ispy-pv-cams</code></strong> and the universal camera-mux installer live:</p>
+    <table>
+      <thead>
+        <tr>
+          <th>File / Directory</th>
+          <th>Purpose</th>
+          <th>Owner / Layer</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>/usr/local/bin/ispy-pv-cams</code></td>
+          <td><strong>Main camera mux CLI</strong> (<code>setup</code>, <code>sync</code>, <code>probe</code>, <code>sim</code>, <code>status</code>). On everyone's <code>PATH</code>.</td>
+          <td><span class="badge b-green">Mux</span></td>
+        </tr>
+        <tr>
+          <td><code>/usr/local/bin/mjpg-tee</code></td>
+          <td>Compiled pure-C binary reading raw MJPEG via mmap and writing to virtual cameras (live or <code>--file</code> sim).</td>
+          <td><span class="badge b-green">Mux</span></td>
+        </tr>
+        <tr>
+          <td><code>/usr/local/bin/cam-mux-worker.sh</code></td>
+          <td>Wrapper launched by <code>cam-mux@%i.service</code>; reads <code>cam&lt;N&gt;.env</code> and locks <code>exposure_dynamic_framerate=0</code>.</td>
+          <td><span class="badge b-green">Mux</span></td>
+        </tr>
+        <tr>
+          <td><code>/etc/ispy-pv-mux/</code></td>
+          <td><code>port_map.json</code> (persistent USB-port → slot 0..3 pinning), <code>cam0..3.env</code>, and cached <code>sim_*.jpg</code>.</td>
+          <td><span class="badge b-green">Mux</span></td>
+        </tr>
+        <tr>
+          <td><code>/etc/modules-load.d/ispy-pv-loopback.conf</code><br><code>/etc/modprobe.d/ispy-pv-loopback.conf</code></td>
+          <td>Auto-loads <code>v4l2loopback</code> on boot with 8 devices (<code>video10..13</code>, <code>20..23</code>), <code>exclusive_caps=1</code>, <code>max_buffers=4</code>.</td>
+          <td><span class="badge b-green">Mux</span></td>
+        </tr>
+        <tr>
+          <td><code>/etc/udev/rules.d/99-pv-loopback-bypath.rules</code></td>
+          <td>Creates <code>/dev/v4l/by-path/platform-pv-loopback-video20..23</code> so PhotonVision detects <code>PV_Cam0..3</code> while hiding <code>10..13</code>.</td>
+          <td><span class="badge b-green">Mux</span></td>
+        </tr>
+        <tr>
+          <td><code>/etc/systemd/system/cam-mux@.service</code></td>
+          <td>Systemd template service for slots <code>0..3</code> (auto-restarts in 2s if a USB camera resets).</td>
+          <td><span class="badge b-green">Mux</span></td>
+        </tr>
+        <tr>
+          <td><code>~/iSpy-FRC/deploy/jetson-orin-nano/setup_cam_mux.sh</code></td>
+          <td>Universal standalone camera-mux-only installer script for brand-new Jetson Orin Nanos.</td>
+          <td><span class="badge b-green">Repo / Mux</span></td>
+        </tr>
+        <tr>
+          <td><code>~/iSpy-FRC/</code> &amp; <code>~/venvs/ispy/</code></td>
+          <td>iSpy repo, <code>Config/config.json</code>, <code>YoloModels/engine/*.engine</code>, and Python TensorRT venv.</td>
+          <td><span class="badge b-blue">iSpy</span></td>
+        </tr>
+        <tr>
+          <td><code>/opt/photonvision/</code></td>
+          <td><code>photonvision.jar</code> + <code>photonvision_config/photon.sqlite</code> (standard third-party app folder).</td>
+          <td><span class="badge b-purple">PhotonVision</span></td>
+        </tr>
+        <tr>
+          <td><code>/usr/lib/lib971apriltag.so</code> &amp; <code>/usr/local/lib/libwpiutil.so</code></td>
+          <td>Compiled CUDA 13 AprilTag JNI library and WPILib C++ runtime library.</td>
+          <td><span class="badge b-purple">PhotonVision</span></td>
+        </tr>
+        <tr>
+          <td><code>/usr/local/bin/avahi-photonvision-alias.sh</code><br><code>/etc/systemd/system/avahi-photonvision.service</code></td>
+          <td>Publishes <code>photonvision.local</code> alongside <code>ispy.local</code> and updates automatically when IP changes.</td>
+          <td><span class="badge b-purple">mDNS</span></td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section id="commands-mux">
+    <h2>4. Camera Mux &amp; <code>ispy-pv-cams</code> Commands (<code>/usr/local/bin/ispy-pv-cams</code>)</h2>
+    <p>Location on every Jetson: <code>/usr/local/bin/ispy-pv-cams</code> (in <code>PATH</code>, so you can run <code>ispy-pv-cams ...</code> from any directory).</p>
+
+    <div class="cmd-card" data-tags="mux setup install cam_mux">
+      <div class="cmd-head"><span class="cmd-title">Universal Camera-Mux-Only Installer (for a brand-new Jetson)</span><button class="copy-btn" onclick="copyCmd(this)">Copy</button></div>
+      <div class="cmd-desc">Installs ONLY v4l2loopback (max_buffers=4), udev rules, mjpg-tee, cam-mux@.service, and ispy-pv-cams. Does NOT touch iSpy or PV.</div>
+      <pre>sudo ./setup_cam_mux.sh --user team2207</pre>
+    </div>
+
+    <div class="cmd-card" data-tags="mux sync plug new camera arducam">
+      <div class="cmd-head"><span class="cmd-title">Sync / Activate Plugged-In Cameras (Run Whenever You Add or Swap a Camera)</span><button class="copy-btn" onclick="copyCmd(this)">Copy</button></div>
+      <div class="cmd-desc">Scans physical cameras via /dev/v4l/by-path/, pins USB ports in /etc/ispy-pv-mux/port_map.json, caps at 60 FPS if ≥3 cameras share Bus 001, and starts cam-mux@0..3.</div>
+      <pre>sudo ispy-pv-cams sync</pre>
+    </div>
+
+    <div class="cmd-card" data-tags="mux sync override fps res rebind">
+      <div class="cmd-head"><span class="cmd-title">Sync with Explicit FPS / Resolution / Port Rebind</span><button class="copy-btn" onclick="copyCmd(this)">Copy</button></div>
+      <div class="cmd-desc">Force 100 FPS (to test USB 2.0 limits), force 640x480, or reset slot assignments after rearranging USB cables.</div>
+      <pre>sudo ispy-pv-cams sync --fps 100
+sudo ispy-pv-cams sync --fps 60 --res 1280x800
+sudo ispy-pv-cams sync --rebind</pre>
+    </div>
+
+    <div class="cmd-card" data-tags="mux probe bandwidth usb mbps">
+      <div class="cmd-head"><span class="cmd-title">Probe Real USB Camera Bandwidth (Run When 4 Arducams Arrive)</span><button class="copy-btn" onclick="copyCmd(this)">Copy</button></div>
+      <div class="cmd-desc">Temporarily stops cam-mux, captures 100 frames per camera, and prints exact KB/frame, FPS, and total USB 2.0 MB/s (vs ~40 MB/s ceiling). Run sync afterward.</div>
+      <pre>sudo ispy-pv-cams probe
+sudo ispy-pv-cams sync</pre>
+    </div>
+
+    <div class="cmd-card" data-tags="mux sim simulate 120 fps synthetic 4 cameras test">
+      <div class="cmd-head"><span class="cmd-title">Simulate 4 Cameras @ 120 FPS (Zero Physical Cameras Required)</span><button class="copy-btn" onclick="copyCmd(this)">Copy</button></div>
+      <div class="cmd-desc">Generates a 1280x800 JPEG and feeds all 8 virtual slots (/dev/video10..13 and /dev/video20..23) at 120 FPS. Press Ctrl+C to stop, then run sync.</div>
+      <pre>sudo ispy-pv-cams sim --cams 4 --fps 120 --res 1280x800 --source synthetic</pre>
+    </div>
+
+    <div class="cmd-card" data-tags="mux sim image live stress-test 120 fps">
+      <div class="cmd-head"><span class="cmd-title">Simulate Using a Custom Tag+Fuel Photo or a Live Camera</span><button class="copy-btn" onclick="copyCmd(this)">Copy</button></div>
+      <div class="cmd-desc">Feed a real photo (great for testing both AprilTag and YOLO detections simultaneously at 120 FPS) or clone 1 live USB camera across all 4 pairs.</div>
+      <pre>sudo ispy-pv-cams sim --cams 4 --fps 120 --res 1280x800 --image ~/tag_and_fuel.jpg
+sudo ispy-pv-cams sim --cams 4 --fps 120 --source live</pre>
+    </div>
+
+    <div class="cmd-card" data-tags="mux status check services">
+      <div class="cmd-head"><span class="cmd-title">Check Mux Status, Power Mode, USB Topology &amp; Services</span><button class="copy-btn" onclick="copyCmd(this)">Copy</button></div>
+      <div class="cmd-desc">Read-only overview (no sudo needed).</div>
+      <pre>ispy-pv-cams status
+journalctl -u cam-mux@0 -n 30 --no-pager</pre>
+    </div>
+
+    <div class="cmd-card" data-tags="mux mjpg-tee direct raw">
+      <div class="cmd-head"><span class="cmd-title">Manual mjpg-tee Invocation (Underlying C Splitter)</span><button class="copy-btn" onclick="copyCmd(this)">Copy</button></div>
+      <div class="cmd-desc">What cam-mux-worker.sh and sim run under the hood.</div>
+      <pre>/usr/local/bin/mjpg-tee /dev/video0 1280 720 30 /dev/video10 /dev/video20
+/usr/local/bin/mjpg-tee --file /etc/ispy-pv-mux/sim_1280x800.jpg --rate 120 1280 800 /dev/video10 /dev/video20</pre>
+    </div>
+  </section>
+
+  <section id="commands-ispy">
+    <h2>5. iSpy Commands &amp; Model Optimization</h2>
+
+    <div class="cmd-card" data-tags="ispy service systemd start stop restart logs">
+      <div class="cmd-head"><span class="cmd-title">iSpy Service Control &amp; Logs (Note Capital "S" in iSpy)</span><button class="copy-btn" onclick="copyCmd(this)">Copy</button></div>
+      <div class="cmd-desc">Manage the iSpy background service and watch live logs.</div>
+      <pre>sudo systemctl enable --now iSpy
+sudo systemctl restart iSpy
+sudo systemctl status iSpy --no-pager
+journalctl -u iSpy -f</pre>
+    </div>
+
+    <div class="cmd-card" data-tags="ispy venv python optimize int8 quantize float16 tensorrt">
+      <div class="cmd-head"><span class="cmd-title">Optimize Models to INT8 or FP16 TensorRT Engines (Always Use Venv!)</span><button class="copy-btn" onclick="copyCmd(this)">Copy</button></div>
+      <div class="cmd-desc">System python lacks CUDA / TRT 10.16 — always use /home/team2207/venvs/ispy/bin/. Works for both one-to-one (fuel) and standard NMS models.</div>
+      <pre>cd ~/iSpy-FRC
+# Fuel one-to-one model -> INT8 (use fuel calibration dataset!)
+/home/team2207/venvs/ispy/bin/ispy-optimize YoloModels/pytorch/_default_v26_detect_for_fuel.pt \
+  --format engine --quantize --calib-dataset QuantizeDataset/default --force
+
+# Standard NMS COCO model -> INT8
+/home/team2207/venvs/ispy/bin/ispy-optimize YoloModels/pytorch/_default_detect.pt \
+  --format engine --quantize --calib-dataset QuantizeDataset/coco128 --force
+
+# FP16 TensorRT engine (no calibration dataset needed)
+/home/team2207/venvs/ispy/bin/ispy-optimize YoloModels/pytorch/_default_detect.pt \
+  --format engine --float16 --force</pre>
+    </div>
+
+    <div class="cmd-card" data-tags="ispy config camera source dev video10">
+      <div class="cmd-head"><span class="cmd-title">Check / Set iSpy Camera Sources (Must Use /dev/video10..13, NOT /dev/video0)</span><button class="copy-btn" onclick="copyCmd(this)">Copy</button></div>
+      <div class="cmd-desc">Pointing iSpy to /dev/video0 causes _device_guard to fight cam-mux@0. Use /dev/video10..13.</div>
+      <pre>grep -n -C 5 -E '"source"|"camera"' ~/iSpy-FRC/Config/config.json
+# Web dashboard: http://ispy.local:5000</pre>
+    </div>
+
+    <div class="cmd-card" data-tags="ispy pytest tests">
+      <div class="cmd-head"><span class="cmd-title">Run iSpy Test Suite</span><button class="copy-btn" onclick="copyCmd(this)">Copy</button></div>
+      <pre>cd ~/iSpy-FRC
+/home/team2207/venvs/ispy/bin/python -m pytest -q</pre>
+    </div>
+  </section>
+
+  <section id="commands-pv">
+    <h2>6. PhotonVision (CUDA Fork) &amp; mDNS Commands</h2>
+
+    <div class="cmd-card" data-tags="photonvision pv service systemd start stop logs">
+      <div class="cmd-head"><span class="cmd-title">PhotonVision Service Control &amp; Logs</span><button class="copy-btn" onclick="copyCmd(this)">Copy</button></div>
+      <div class="cmd-desc">Runs as team2207 in /opt/photonvision with a 15s boot delay so cam-mux@0..3 initializes first and PV cannot overwrite the "ispy" OS hostname.</div>
+      <pre>sudo systemctl enable --now photonvision
+sudo systemctl restart photonvision
+sudo systemctl status photonvision --no-pager
+journalctl -u photonvision -f</pre>
+    </div>
+
+    <div class="cmd-card" data-tags="photonvision avahi mdns hostname photonvision.local ispy.local">
+      <div class="cmd-head"><span class="cmd-title">mDNS Alias Service (photonvision.local:5800 + ispy.local:5000)</span><button class="copy-btn" onclick="copyCmd(this)">Copy</button></div>
+      <div class="cmd-desc">Publishes photonvision.local alongside ispy.local and automatically tracks DHCP / robot-radio IP changes.</div>
+      <pre>sudo systemctl enable --now avahi-photonvision
+avahi-resolve -4 -n ispy.local
+avahi-resolve -4 -n photonvision.local
+# PV UI: http://photonvision.local:5800  |  iSpy UI: http://ispy.local:5000</pre>
+    </div>
+
+    <div class="cmd-card" data-tags="photonvision gradle daemon stop ram">
+      <div class="cmd-head"><span class="cmd-title">Stop Leftover Gradle Build Daemon (Frees ~918 MB RAM)</span><button class="copy-btn" onclick="copyCmd(this)">Copy</button></div>
+      <pre>~/photonvision/gradlew --stop</pre>
+    </div>
+
+    <div class="callout">
+      <strong>PhotonVision UI Rules:</strong>
+      In <em>Camera Matching</em>, only activate <code>PV_Cam0..3</code> (<code>/dev/video20..23</code>) — leave raw <code>/dev/video0</code> Unassigned.
+      In <em>Settings</em>, set your Team Number (<code>2207</code>) and keep <strong>Manage Device Networking OFF</strong>.
+      On <code>AprilTagCuda</code>, sliders do nothing in Team 4143's fork, and <code>971 library image size mismatch</code> on the first frame is normal auto-resizing.
+    </div>
+  </section>
+
+  <section id="commands-hw">
+    <h2>7. Jetson Power, V4L2, Udev &amp; Quality-Check Commands</h2>
+
+    <div class="cmd-card" data-tags="jetson power 25w maxn tegrastats oc3 overcurrent">
+      <div class="cmd-head"><span class="cmd-title">Power Mode &amp; Hardware Telemetry (Watch for Over-Current Trips)</span><button class="copy-btn" onclick="copyCmd(this)">Copy</button></div>
+      <div class="cmd-desc">25W mode (1) avoids oc3_event_cnt trips seen in MAXN_SUPER (2). Cut back to 25W immediately if oc3 trips.</div>
+      <pre>nvpmodel -q
+sudo nvpmodel -m 1    # Safe 25W mode
+sudo nvpmodel -m 2    # MAXN_SUPER (watch oc3_event_cnt!)
+tegrastats --interval 1000</pre>
+    </div>
+
+    <div class="cmd-card" data-tags="v4l2 lsusb udev loopback max_buffers check">
+      <div class="cmd-head"><span class="cmd-title">Inspect V4L2 Loopback, Formats, USB Bus &amp; Udev Symlinks</span><button class="copy-btn" onclick="copyCmd(this)">Copy</button></div>
+      <pre>cat /sys/module/v4l2loopback/parameters/max_buffers   # Must be 4
+ls -l /dev/v4l/by-path/platform-pv-loopback-*         # Must list video20..23 ONLY
+v4l2-ctl --list-devices
+v4l2-ctl -d /dev/video20 --list-formats-ext           # Must show MJPG
+lsusb -t</pre>
+    </div>
+
+    <div class="cmd-card" data-tags="headless desktop ram free ps">
+      <div class="cmd-head"><span class="cmd-title">Free Extra RAM/CPU on Competition Robot (Headless Boot &amp; Process Check)</span><button class="copy-btn" onclick="copyCmd(this)">Copy</button></div>
+      <div class="cmd-desc">Switching to multi-user.target disables Ubuntu desktop (~550 MB RAM saved; view UIs from laptop instead).</div>
+      <pre>ps -eo pid,pcpu,pmem,rss,comm --sort=-pcpu | head -n 15
+free -h
+sudo systemctl set-default multi-user.target   # Headless boot (graphical.target to undo)</pre>
+    </div>
+  </section>
+
+  <section id="fleet">
+    <h2>8. New Jetson SOP &amp; Final Quality Checklist</h2>
+    <div class="grid-2">
+      <div class="card">
+        <h3>Deploying to Each of the 4 New Jetsons</h3>
+        <ol>
+          <li>Run your base iSpy setup (<code>deploy/jetson-orin-nano/first_boot_setup.sh</code>).</li>
+          <li><strong>If you want camera mux only:</strong> run <code>sudo ./setup_cam_mux.sh</code>.</li>
+          <li><strong>If you want full PV (CUDA AprilTag) + mDNS + camera mux:</strong> run <code>sudo ./setup_pv_and_cam_mux.sh</code> (at 25W mode so builds never trip over-current).</li>
+          <li>Point iSpy cameras to <code>/dev/video10..13</code>, activate <code>PV_Cam0..3</code> (<code>/dev/video20..23</code>) in PV UI, and set Team Number.</li>
+          <li>Test <code>sudo ispy-pv-cams sim --cams 4 --fps 120 --res 1280x800 --source synthetic</code>, then reboot to confirm auto-start.</li>
+        </ol>
+      </div>
+      <div class="card">
+        <h3>All-in-One Quality Check (Run After Reboot)</h3>
+        <div class="cmd-card" data-tags="quality check verify reboot">
+          <div class="cmd-head"><span class="cmd-title">Copy-Paste Verification Suite</span><button class="copy-btn" onclick="copyCmd(this)">Copy</button></div>
+          <pre>ispy-pv-cams status
+cat /sys/module/v4l2loopback/parameters/max_buffers
+ls -l /dev/v4l/by-path/platform-pv-loopback-*
+v4l2-ctl -d /dev/video10 --all | grep -E "Width/Height|Pixel Format"
+v4l2-ctl -d /dev/video20 --all | grep -E "Width/Height|Pixel Format"
+avahi-resolve -4 -n ispy.local
+avahi-resolve -4 -n photonvision.local
+ldd /usr/lib/lib971apriltag.so | grep -E "not found|wpiutil"
+free -h && swapon --show
+timeout 2 tegrastats --interval 1000 || true</pre>
+        </div>
+        <div class="callout callout-green">
+          <strong>Pass criteria:</strong> All services <code>active</code> &amp; <code>enabled</code>, <code>max_buffers=4</code>, both <code>/dev/video10</code> &amp; <code>20</code> show <code>MJPG</code>, 0 <code>not found</code> in <code>ldd</code>, empty swap, <code>oc3_event_cnt 0</code>, and live video in both <code>:5000</code> and <code>:5800</code>.
+        </div>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<script>
+  function copyCmd(btn) {
+    const pre = btn.closest('.cmd-card').querySelector('pre');
+    navigator.clipboard.writeText(pre.innerText).then(() => {
+      const old = btn.textContent;
+      btn.textContent = 'Copied!';
+      setTimeout(() => btn.textContent = old, 1200);
+    });
+  }
+  const filter = document.getElementById('cmdFilter');
+  filter.addEventListener('input', () => {
+    const q = filter.value.trim().toLowerCase();
+    document.querySelectorAll('.cmd-card').forEach(card => {
+      const text = (card.innerText + ' ' + (card.dataset.tags || '')).toLowerCase();
+      card.classList.toggle('hidden', q !== '' && !text.includes(q));
+    });
+  });
+</script>
+
+</body>
+</html>
