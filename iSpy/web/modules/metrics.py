@@ -67,15 +67,9 @@ class MetricsModule(WebModule):
             val = frame_data.get(key)
             if val is not None:
                 self._timeline[key].append((t, val))
-        # Prefer the honest detections-per-second FPS that iSpy.py computes
-        # (new detections over the last second). Only fall back to the raw
-        # loop-rate reciprocal when no live FPS is available, so the chart
-        # never reports implausible multi-thousand-FPS values.
-        fps = frame_data.get("fps")
-        if fps is None:
-            loop_s = frame_data.get("loop_s")
-            fps = 1.0 / loop_s if loop_s else 0
-        self._fps_timeline.append((t, fps))
+        loop_s = frame_data.get("loop_s")
+        if loop_s:
+            self._fps_timeline.append((t, 1.0 / loop_s if loop_s > 0 else 0))
         code_times = frame_data.get("code_times") or {}
         for key in self._code_parts:
             val = code_times.get(key)

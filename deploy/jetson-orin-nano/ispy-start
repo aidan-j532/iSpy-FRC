@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+[ "$(id -u)" -eq 0 ] || exec sudo -- "$0" "$@"
+
+if [ "${1:-}" = "--mux" ]; then
+  if ! pgrep -x mjpg-tee >/dev/null 2>&1 && compgen -G "/etc/ispy-pv-mux/cam*.env" >/dev/null; then
+    for f in /etc/ispy-pv-mux/cam*.env; do
+      slot="${f##*/cam}"; slot="${slot%.env}"
+      systemctl start "cam-mux@${slot}.service"
+    done
+    sleep 2
+  fi
+elif [ -n "${1:-}" ]; then
+  echo "Usage: ispy-start [--mux]" >&2; exit 1
+fi
+
+systemctl start iSpy.service
+printf "%-16s %s\n" "iSpy" "$(systemctl is-active iSpy.service 2>/dev/null || true)"

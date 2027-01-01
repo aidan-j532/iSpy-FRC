@@ -29,7 +29,6 @@ const sidebars = {
         'configuration-cookbook',
         'cli-reference',
         'ai-usage-policy',
-        'how-i-use-ai',
       ],
     },
     {

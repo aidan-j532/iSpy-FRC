@@ -86,13 +86,7 @@ async function loadDatasets() {
 async function createDataset() {
   const input = document.getElementById('new-dataset-name');
   const name = input.value.trim();
-  if (!name) {
-    showToast('Enter a dataset name.', 'error');
-    input.focus();
-    return;
-  }
-  if (window.__dsCreating) return; // in-flight guard: ignore double-clicks
-  window.__dsCreating = true;
+  if (!name) return;
   try {
     const resp = await fetch('/api/datasets', {
       method: 'POST',
@@ -108,8 +102,6 @@ async function createDataset() {
     }
   } catch(e) {
     showToast('Failed to create dataset', 'error');
-  } finally {
-    window.__dsCreating = false;
   }
   loadDatasets();
 }
@@ -165,20 +157,10 @@ async function confirmDelImg() {
   const btn = document.getElementById('confirm-del-img');
   btn.disabled = true;
   try {
-    const resp = await fetch(`/api/datasets/${encodeURIComponent(currentDataset)}/images/${encodeURIComponent(pendingDelImg)}`, { method: 'DELETE' });
-    if (!resp.ok) {
-      const j = await resp.json().catch(() => ({}));
-      showToast(`Delete failed: ${j.error || resp.status}`, 'error');
-      btn.disabled = false;
-      return;
-    }
-    showToast('Image deleted.', 'success');
-  } catch(e) {
-    showToast('Delete failed: ' + (e && e.message ? e.message : String(e)), 'error');
-  } finally {
-    btn.disabled = false;
-  }
+    await fetch(`/api/datasets/${encodeURIComponent(currentDataset)}/images/${encodeURIComponent(pendingDelImg)}`, { method: 'DELETE' });
+  } catch(e) { console.error(e); }
   closeDelImgModal();
+  btn.disabled = false;
   loadImages();
 }
 
@@ -201,26 +183,14 @@ fileInput.addEventListener('change', () => handleFiles(fileInput.files));
 
 async function handleFiles(files) {
   if (!currentDataset) return;
-  let anyFailed = false;
   for (const file of files) {
     const form = new FormData();
     form.append('file', file);
     try {
-      const resp = await fetch(`/api/datasets/${encodeURIComponent(currentDataset)}/images`, { method: 'POST', body: form });
-      if (!resp.ok) {
-        const j = await resp.json().catch(() => ({}));
-        showToast(`Upload failed: ${j.error || resp.status}`, 'error');
-        anyFailed = true;
-        continue;
-      }
-    } catch(e) {
-      showToast('Upload failed: ' + (e && e.message ? e.message : String(e)), 'error');
-      anyFailed = true;
-      continue;
-    }
+      await fetch(`/api/datasets/${encodeURIComponent(currentDataset)}/images`, { method: 'POST', body: form });
+    } catch(e) { console.error('Upload failed:', e); }
   }
   fileInput.value = '';
-  if (!anyFailed) showToast('Images uploaded.', 'success');
   loadImages();
 }
 

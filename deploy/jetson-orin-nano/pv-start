@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+set -euo pipefail
+[ "$(id -u)" -eq 0 ] || exec sudo -- "$0" "$@"
+
+if [ "${1:-}" = "--mux" ]; then
+  mkdir -p /dev/v4l/by-path
+  for n in 20 21 22 23; do
+    [ -e "/dev/video${n}" ] && ln -sfn "../../video${n}" "/dev/v4l/by-path/platform-pv-loopback-video${n}"
+  done
+  if ! pgrep -x mjpg-tee >/dev/null 2>&1 && compgen -G "/etc/ispy-pv-mux/cam*.env" >/dev/null; then
+    for f in /etc/ispy-pv-mux/cam*.env; do
+      slot="${f##*/cam}"; slot="${slot%.env}"
+      systemctl start "cam-mux@${slot}.service"
+    done
+    sleep 2
+  fi
+elif [ -n "${1:-}" ]; then
+  echo "Usage: pv-start [--mux]" >&2; exit 1
+fi
+
+echo "Starting avahi-photonvision mDNS alias..."
+systemctl start avahi-photonvision.service
+echo "Starting photonvision (includes 15s startup delay)..."
+systemctl start photonvision.service
+printf "%-20s %s\n" "avahi-photonvision" "$(systemctl is-active avahi-photonvision.service 2>/dev/null || true)"
+printf "%-20s %s\n" "photonvision" "$(systemctl is-active photonvision.service 2>/dev/null || true)"

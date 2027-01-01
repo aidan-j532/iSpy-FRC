@@ -131,45 +131,5 @@ class TestCalibrationClassChoices(unittest.TestCase):
         self.assertIn("horizontal plane at that elevation", body)
 
 
-class TestModelProfileFlow(unittest.TestCase):
-    """Profile picker is add-only; saving is explicit via Save Profile."""
-
-    def test_no_profile_tabs_remain(self):
-        self.assertNotIn("model-profile-tabs", HTML)
-        self.assertNotIn("setProfileTab", HTML)
-
-    def test_profile_picker_only_renders_when_adding(self):
-        body = func_body("renderProfilePicker")
-        guard = body.index("if (!usesProfile || camModal.mode !== 'add') return;")
-        panel = body.index("renderSection('Saved Profiles'")
-        self.assertLess(guard, panel)
-
-    def test_add_flow_awaits_picker_before_starting_steps(self):
-        body = func_body("openCameraModal")
-        self.assertLess(
-            body.index("await renderProfilePicker()"),
-            body.index("initSettingsFlow()"),
-        )
-
-    def test_save_profile_button_hidden_except_on_last_add_step(self):
-        self.assertIn('id="camera-modal-save-profile"', HTML)
-        body = func_body("updateSubmitLabel")
-        self.assertIn("camera-modal-save-profile", body)
-        self.assertIn("camModal.mode === 'add'", body)
-        self.assertIn("last", body)
-        self.assertIn("uses_model_profile", body)
-
-    def test_save_profile_prompts_with_camera_name_default(self):
-        body = func_body("saveCurrentProfile")
-        self.assertIn("readField('name')", body)
-        self.assertIn("window.prompt('Profile name', camName)", body)
-        self.assertIn("POST", body)
-        self.assertIn("/api/model_profiles/", body)
-
-    def test_loading_profile_advances_into_the_form(self):
-        body = func_body("loadProfileByName")
-        self.assertIn("advanceSettingsFlow()", body)
-
-
 if __name__ == "__main__":
     unittest.main()

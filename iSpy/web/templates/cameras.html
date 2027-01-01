@@ -50,10 +50,14 @@
       <span id="camera-modal-note" class="restart-badge">Restart vision to apply</span>
       <span id="pipeline-warning" class="pill warning-pill hidden"></span>
 </div>
+    
+    <div id="model-profile-tabs" class="settings-tabs" style="display:none;">
+      <button type="button" class="settings-tab" id="profile-tab-new" onclick="setProfileTab('new')">New Profile</button>
+      <button type="button" class="settings-tab" id="profile-tab-load" onclick="setProfileTab('load')">Load Profile</button>
+    </div>
     <div id="camera-modal-body"></div>
     <div class="modal-actions">
       <button class="btn-secondary" onclick="closeCameraModal()">Cancel</button>
-      <button id="camera-modal-save-profile" class="btn-secondary" style="display:none;" onclick="saveCurrentProfile()">Save Profile</button>
       <button id="camera-modal-submit" onclick="handleCameraSubmit()" class="btn-ok">Save and Continue</button>
     </div>
   </div>
@@ -526,10 +530,10 @@ const camModal = {
   pipeline: 'object_detection',
   fields: new Map(), // fieldKey -> { el, def, source: 'common' | 'schema' }
   flow: { index: 0 }, // index into the modal's stepped section flow
+  profileTab: 'new', // 'new' | 'load' - model profile tabs on model-backed pipelines
   profiles: [],      // /api/model_profiles/<pipeline> items
   classNames: [],    // detected classes of the camera's vision model
   availableSources: {},
-  dirty: false,      // true when the user has changed a field but not saved
 };
 
 /* Common (non-schema) field definitions */
@@ -561,7 +565,7 @@ async function _syncUnit() {
 const COMMON_FIELDS = {
   device: { label: 'Device', type: 'device', required: true, help: 'A physical camera detected on this machine.' },
   source: { label: 'Source', type: 'text', required: true, help: 'Camera index (e.g. 0), a /dev/video path, or an RTSP / MJPEG URL.' },
-  camera_type: { label: 'Camera Type', type: 'select', required: true, default: 'opencv', options: CAMERA_ADMIN ? ['opencv', 'tello'] : ['opencv'], help: 'Select the camera source type (most likely OpenCV). Replay cameras are not created here - use ispy-boot --replay <session folder>.' },
+  camera_type: { label: 'Camera Type', type: 'select', required: true, default: 'opencv', options: CAMERA_ADMIN ? ['opencv', 'tello'] : ['opencv'], help: 'Select the camera source type (most likely OpenCV). Replay cameras are not created here - use `ispy-boot --replay <session folder>`.' },
   name: { label: 'Name', type: 'text', required: true, default: '', help: 'Short unique name used on the dashboard and in code (e.g. front_cam).' },
   pipeline: { label: 'Pipeline', type: 'pipeline', required: true },
   replay_cam: { label: 'Recorded Camera', type: 'text', default: '', help: 'Which camera to replay out of a session folder. Leave blank to take the first one found.' },
@@ -1181,26 +1185,11 @@ function readField(key) {
 }
 
 function closeCameraModal() {
-  if (camModal.dirty && typeof showConfirmDialog === 'function') {
-    showConfirmDialog({
-      header: 'Discard changes?',
-      description: 'You have unsaved camera settings. Leave without saving?',
-      continueMessage: 'Discard',
-      onClose: discardCameraModal,
-      onCancel: () => {},
-    });
-    return;
-  }
-  discardCameraModal();
-}
-
-function discardCameraModal() {
   $id('camera-modal').style.display = 'none';
   $id('camera-modal-body').innerHTML = '';
   camModal.fields.clear();
   camModal.data = null;
   camModal.flow.index = 0;
-  camModal.dirty = false;
 }
 
 async function loadPipelines() {
@@ -1352,7 +1341,6 @@ async function openCameraModal(mode, arg) {
   COMMON_FIELDS.y.unit = _posUnit();
   COMMON_FIELDS.height.unit = _posUnit();
   camModal.mode = mode;
-  camModal.dirty = false;
   camModal.data = null;
   camModal.discoverPath = arg;
   camModal.availableSources = {};
@@ -1454,10 +1442,10 @@ async function openCameraModal(mode, arg) {
 
   populatePipelineSelect();
   const pipelineSel = $id(fieldId('pipeline'));
-  pipelineSel.onchange = async () => {
+  pipelineSel.onchange = () => {
     camModal.pipeline = pipelineSel.value;
     renderPipelineSections();
-    await renderProfilePicker();
+    renderModelProfileTabs();
     if (mode === 'add') prefillFirstModel();
     initSettingsFlow();
     showPipelineWarning();
@@ -1488,20 +1476,11 @@ async function openCameraModal(mode, arg) {
 
   // device profile (add mode) fills on top so saved mount values dont get clobbered
   renderPipelineSections();
-  await renderProfilePicker();
+  renderModelProfileTabs();
   fillCommonValues();
   if (mode === 'add') { prefillFirstModel(); }
   initSettingsFlow();
   $id('camera-modal').style.display = 'flex';
-
-  // Mark the modal dirty whenever the user changes a field, so Cancel /
-  // backdrop / Escape can't silently discard unsaved work.
-  const modalBody = $id('camera-modal-body');
-  const markDirty = () => { camModal.dirty = true; };
-  modalBody.removeEventListener('input', markDirty);
-  modalBody.removeEventListener('change', markDirty);
-  modalBody.addEventListener('input', markDirty);
-  modalBody.addEventListener('change', markDirty);
 }
 
 /* stepped flow, one section at a time. the last one says "Save and Quit" instead
@@ -1633,19 +1612,9 @@ function updateSubmitLabel() {
   if (!btn) return;
   const sections = flowSections();
   const last = camModal.flow.index >= sections.length - 1;
-  const sec = currentFlowSection();
-  const onPicker = !!(sec && sec.dataset && sec.dataset.profileSection === 'true');
-  btn.textContent = onPicker
-    ? 'Continue'
-    : last
-      ? (camModal.mode === 'add' ? 'Add Camera' : 'Save and Quit')
-      : 'Save and Continue';
-  const saveProfileBtn = $id('camera-modal-save-profile');
-  if (saveProfileBtn) {
-    const usesProfile = !!(pipelineSchemas[camModal.pipeline] || {}).uses_model_profile;
-    const show = camModal.mode === 'add' && last && usesProfile && !onPicker;
-    saveProfileBtn.style.display = show ? '' : 'none';
-  }
+  btn.textContent = last
+    ? (camModal.mode === 'add' ? 'Add Camera' : 'Save and Quit')
+    : 'Save and Continue';
 }
 
 function validateCurrentSection() {
@@ -1737,9 +1706,8 @@ function setFieldModelValue(key) {
   refreshModalClassNames();
 }
 
-/* model-backed pipelines offer saved profiles. the picker only appears when
-   adding a camera; editing one never shows profile UI. saving a profile is
-   explicit via the Save Profile button on the last form step */
+/* model-backed pipelines offer New/Load Profile. both tabs share one form state,
+   load just swaps which sections are visible so fields never change identity lol */
 
 function renderProfileDetailRows(details) {
   if (!details || typeof details !== 'object') return '';
@@ -1753,7 +1721,7 @@ function renderProfileList() {
   if (!list) return;
   list.innerHTML = '';
   if (!camModal.profiles.length) {
-    list.innerHTML = '<div class="empty-state">No saved profiles yet. Save one with the Save Profile button on the last step.</div>';
+    list.innerHTML = '<div class="empty-state">No saved profiles yet - save a camera and its settings become a profile.</div>';
     return;
   }
   camModal.profiles.forEach(p => {
@@ -1814,8 +1782,8 @@ function loadProfileByName(name) {
   });
   showToast(`Loaded profile "${name}"`, 'success');
   syncFieldGates();
-  // the picker is the first step of the add flow - jump to the form
-  advanceSettingsFlow();
+  setProfileTab('new');
+  $id('camera-modal-body').scrollIntoView({ block: 'start' });
 }
 
 function confirmDeleteProfile(name) {
@@ -1835,18 +1803,35 @@ async function deleteProfile(name) {
     camModal.profiles = camModal.profiles.filter(p => p.name !== name);
     showToast('Profile deleted', 'success');
     renderProfileList();
+    const hasValid = camModal.profiles.some(p => p.status && p.status.valid === true);
+    setProfileTab(hasValid ? 'load' : 'new');
   } catch (e) {
     showToast(e.message || 'Delete failed', 'error');
   }
 }
 
-async function renderProfilePicker() {
+function setProfileTab(tab) {
+  camModal.profileTab = tab;
+  $id('profile-tab-new').classList.toggle('active', tab === 'new');
+  $id('profile-tab-load').classList.toggle('active', tab === 'load');
   const body = $id('camera-modal-body');
   if (!body) return;
+  body.querySelectorAll('.settings-section').forEach(sec => {
+    const isProfileList = sec.dataset.profileSection === 'true';
+    sec.classList.toggle('camera-hidden', isProfileList ? tab !== 'load' : tab === 'load');
+  });
+  initSettingsFlow();
+}
+
+async function renderModelProfileTabs() {
+  const body = $id('camera-modal-body');
+  const tabs = $id('model-profile-tabs');
+  if (!body || !tabs) return;
   body.querySelectorAll('[data-profile-section]').forEach(n => n.remove());
   camModal.profiles = [];
   const usesProfile = !!(pipelineSchemas[camModal.pipeline] || {}).uses_model_profile;
-  if (!usesProfile || camModal.mode !== 'add') return;
+  tabs.style.display = usesProfile ? '' : 'none';
+  if (!usesProfile) return;
 
   // status is re-checked on every open so saved profiles reflect the current
   // machine + files, not whatever state they were saved under
@@ -1858,54 +1843,20 @@ async function renderProfilePicker() {
   } catch (_) {}
   camModal.profiles = profiles;
 
-  const panel = renderSection('Saved Profiles', {});
+  const panel = renderSection('Load Profile', {});
   panel.holder.dataset.profileSection = 'true';
   const list = document.createElement('div');
   list.className = 'folder-picker-list';
   list.id = 'model-profile-list';
   list.style.marginBottom = '0';
   panel.body.appendChild(list);
-  // place the picker right after the Camera section so it is the first
-  // optional step of the add flow
-  const identity = body.querySelector('.settings-section');
-  if (identity && identity.nextSibling) {
-    body.insertBefore(panel.holder, identity.nextSibling);
-  } else {
-    body.appendChild(panel.holder);
-  }
+  body.insertBefore(panel.holder, $id('schema-anchor'));
 
   renderProfileList();
-}
 
-async function saveCurrentProfile() {
-  const payload = { pipeline: { name: camModal.pipeline, settings: {} } };
-  collectSchemaFields(payload);
-  const settings = payload.pipeline.settings;
-  const camName = String(readField('name') || '').trim();
-  let profileName = window.prompt('Profile name', camName);
-  if (profileName === null) return; // cancelled
-  profileName = String(profileName).trim() || camName;
-  if (!profileName) {
-    showToast('A camera name is needed to default the profile name', 'error');
-    return;
-  }
-  try {
-    const r = await fetch(`/api/model_profiles/${encodeURIComponent(camModal.pipeline)}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: profileName, camera_name: camName, settings }),
-    });
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(j.error || 'Save failed');
-    const entry = { name: j.name, settings, status: j.status };
-    const idx = camModal.profiles.findIndex(p => p.name === j.name);
-    if (idx >= 0) camModal.profiles[idx] = entry;
-    else camModal.profiles.push(entry);
-    renderProfileList();
-    showToast(`Profile "${j.name}" saved`, 'success');
-  } catch (e) {
-    showToast(e.message || 'Save failed', 'error');
-  }
+  // default: a saved profile is most useful, otherwise start a fresh one
+  const hasValid = profiles.some(p => p.status && p.status.valid === true);
+  setProfileTab(hasValid ? 'load' : 'new');
 }
 
 function fillCommonValues() {
@@ -2707,11 +2658,6 @@ function toggleLightboxMax() {
 // esc backs out one step at a time, max view first then the whole lightbox
 function lightboxKey(e) {
   if (e.key !== 'Escape') return;
-  const modal = $id('camera-modal');
-  if (modal.style.display !== 'none') {
-    closeCameraModal();
-    return;
-  }
   if ($id('camera-lightbox').style.display === 'none') return;
   if ($id('camera-lightbox').classList.contains('camera-lightbox-max')) exitLightboxMax();
   else closeCameraLightbox();
